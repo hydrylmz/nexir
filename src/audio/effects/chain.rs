@@ -158,14 +158,8 @@ impl AudioProcessor for LegacySoftLimiterProcessor {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        // The bypass wrapper uses the equal-power wet endpoint. Compensate its
-        // finite-precision dry coefficient so the legacy path remains exactly
-        // compatible with the existing sample helper when fully enabled.
-        let dry_gain = std::f32::consts::FRAC_PI_2.cos();
-        let wet_gain = std::f32::consts::FRAC_PI_2.sin();
         for sample in left.iter_mut().chain(right.iter_mut()) {
-            let input = sanitize_sample(*sample);
-            *sample = sanitize_sample((soft_limiter(input) - input * dry_gain) / wet_gain);
+            *sample = soft_limiter(sanitize_sample(*sample));
         }
     }
 
@@ -247,6 +241,68 @@ mod tests {
         }
     }
 
+    struct TestDelayProcessor {
+        delay_frames: usize,
+        left_ring: Vec<f32>,
+        right_ring: Vec<f32>,
+        write_index: usize,
+    }
+
+    impl TestDelayProcessor {
+        fn new(delay_frames: usize) -> Self {
+            Self {
+                delay_frames,
+                left_ring: Vec::new(),
+                right_ring: Vec::new(),
+                write_index: 0,
+            }
+        }
+    }
+
+    impl AudioProcessor for TestDelayProcessor {
+        fn prepare(&mut self, spec: ProcessSpec) -> Result<(), AudioProcessError> {
+            spec.validate()?;
+            let ring_len = self.delay_frames.max(1);
+            self.left_ring = vec![0.0; ring_len];
+            self.right_ring = vec![0.0; ring_len];
+            self.reset();
+            Ok(())
+        }
+
+        fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+            for frame in 0..left.len() {
+                if self.delay_frames == 0 {
+                    continue;
+                }
+                let input_left = left[frame];
+                let input_right = right[frame];
+                left[frame] = self.left_ring[self.write_index];
+                right[frame] = self.right_ring[self.write_index];
+                self.left_ring[self.write_index] = input_left;
+                self.right_ring[self.write_index] = input_right;
+                self.write_index = (self.write_index + 1) % self.delay_frames;
+            }
+        }
+
+        fn update_config(&mut self, _config: &AudioEffectConfig) -> Result<(), AudioProcessError> {
+            Ok(())
+        }
+
+        fn reset(&mut self) {
+            self.left_ring.fill(0.0);
+            self.right_ring.fill(0.0);
+            self.write_index = 0;
+        }
+
+        fn latency_frames(&self) -> usize {
+            self.delay_frames
+        }
+
+        fn tail_frames(&self) -> usize {
+            0
+        }
+    }
+
     fn test_chain(processors: Vec<(AudioEffectId, TestProcessor, bool)>) -> AudioEffectChain {
         let spec = ProcessSpec::internal();
         let mut slots = Vec::new();
@@ -269,37 +325,85 @@ mod tests {
     }
 
     fn test_chain_with_latencies(latencies: &[usize]) -> AudioEffectChain {
-        test_chain(
-            latencies
-                .iter()
-                .enumerate()
-                .map(|(index, latency)| {
-                    (
-                        AudioEffectId(index as u64),
-                        TestProcessor::new(*latency, 0, 1.0, 0.0),
-                        true,
-                    )
-                })
-                .collect(),
-        )
+        let spec = ProcessSpec::internal();
+        let mut slots = Vec::new();
+        let mut latency_frames = 0;
+        for (index, latency) in latencies.iter().copied().enumerate() {
+            let processor = TestDelayProcessor::new(latency);
+            latency_frames += latency;
+            slots.push(ChainSlot {
+                id: AudioEffectId(index as u64),
+                config: AudioEffectConfig::LegacySoftLimiter,
+                processor: BypassedProcessor::prepare(Box::new(processor), spec, true).unwrap(),
+                enabled: true,
+                transition_frames_remaining: 0,
+            });
+        }
+        AudioEffectChain {
+            spec,
+            slots,
+            latency_frames,
+        }
     }
 
     #[test]
     fn legacy_processor_matches_existing_sample_function() {
         let config = AudioEffectChainConfig::legacy_default_master();
         let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
-        let mut left = vec![-2.0, -0.8, 0.0, 0.8, 2.0];
+        let mut left = vec![
+            -f32::MAX,
+            -1.0e30,
+            -2.0,
+            -0.8,
+            0.0,
+            0.8,
+            2.0,
+            1.0e30,
+            f32::MAX,
+        ];
         let mut right = left.clone();
-        let expected = left.iter().copied().map(soft_limiter).collect::<Vec<_>>();
+        let expected = left
+            .iter()
+            .copied()
+            .map(|sample| soft_limiter(sanitize_sample(sample)))
+            .collect::<Vec<_>>();
         chain.process(&mut left, &mut right);
         assert_eq!(left, expected);
         assert_eq!(right, expected);
     }
 
     #[test]
+    fn legacy_bypass_transition_mixes_actual_limiter_output() {
+        let config = AudioEffectChainConfig::legacy_default_master();
+        let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+        chain.set_enabled(AudioEffectId(0), false).unwrap();
+        let mut left = vec![2.0; 241];
+        let mut right = left.clone();
+        chain.process(&mut left, &mut right);
+
+        let angle = std::f32::consts::FRAC_PI_2 * (1.0 - 240.0 / 479.0);
+        let expected = 2.0 * angle.cos() + soft_limiter(2.0) * angle.sin();
+        assert!((left[240] - expected).abs() <= 1.0e-6);
+        assert!((right[240] - expected).abs() <= 1.0e-6);
+    }
+
+    #[test]
     fn chain_reports_summed_serial_latency() {
-        let chain = test_chain_with_latencies(&[3, 5, 11]);
+        let mut chain = test_chain_with_latencies(&[3, 5, 11]);
         assert_eq!(chain.latency_frames(), 19);
+        let mut left = vec![0.0; 32];
+        let mut right = vec![0.0; 32];
+        left[0] = 1.0;
+        right[0] = 1.0;
+        chain.process(&mut left, &mut right);
+        assert_eq!(
+            left.iter().position(|sample| sample.abs() > 1.0e-6),
+            Some(19)
+        );
+        assert_eq!(
+            right.iter().position(|sample| sample.abs() > 1.0e-6),
+            Some(19)
+        );
     }
 
     #[test]
