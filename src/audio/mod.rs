@@ -1,5 +1,6 @@
 pub mod audio_decoder;
 pub mod audio_mixer;
+pub mod effects;
 pub mod ffi;
 pub mod output_stream;
 pub mod ring_buffer;
