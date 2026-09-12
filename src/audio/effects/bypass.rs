@@ -73,7 +73,13 @@ fn enabled_angle(enabled: bool) -> f32 {
 }
 
 fn angle_gains(angle: f32) -> (f32, f32) {
-    (angle.cos(), angle.sin())
+    if angle == 0.0 {
+        (1.0, 0.0)
+    } else if angle == std::f32::consts::FRAC_PI_2 {
+        (0.0, 1.0)
+    } else {
+        (angle.cos(), angle.sin())
+    }
 }
 
 pub struct BypassedProcessor {
@@ -320,6 +326,34 @@ mod tests {
         left.iter()
             .position(|sample| sample.abs() > 1e-6)
             .expect("impulse should be emitted")
+    }
+
+    #[test]
+    fn fully_wet_and_dry_endpoints_are_exact_for_large_inputs() {
+        let spec = ProcessSpec::internal();
+        let mut wet = BypassedProcessor::prepare(
+            Box::new(TestWetProcessor { output: 1.0 }),
+            spec,
+            true,
+        )
+        .unwrap();
+        let mut wet_left = [f32::MAX];
+        let mut wet_right = [-f32::MAX];
+        wet.process(&mut wet_left, &mut wet_right);
+        assert_eq!(wet_left, [1.0]);
+        assert_eq!(wet_right, [1.0]);
+
+        let mut dry = BypassedProcessor::prepare(
+            Box::new(TestWetProcessor { output: 1.0 }),
+            spec,
+            false,
+        )
+        .unwrap();
+        let mut dry_left = [f32::MAX];
+        let mut dry_right = [-f32::MAX];
+        dry.process(&mut dry_left, &mut dry_right);
+        assert_eq!(dry_left, [f32::MAX]);
+        assert_eq!(dry_right, [-f32::MAX]);
     }
 
     #[test]
