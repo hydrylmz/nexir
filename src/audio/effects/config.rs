@@ -439,6 +439,44 @@ mod tests {
     }
 
     #[test]
+    fn defaults_match_the_specification() {
+        let compressor = CompressorConfig::default();
+        assert_eq!(compressor.detector, DetectorMode::Rms);
+        assert_eq!(compressor.threshold_db, -18.0);
+        assert_eq!(compressor.ratio, 4.0);
+        assert_eq!(compressor.knee_db, 6.0);
+        assert_eq!(compressor.attack_ms, 10.0);
+        assert_eq!(compressor.release_ms, 100.0);
+        assert_eq!(compressor.makeup_db, 0.0);
+
+        let limiter = TruePeakLimiterConfig::default();
+        assert_eq!(limiter.ceiling_dbtp, -1.0);
+        assert_eq!(limiter.release_ms, 100.0);
+
+        let noise_reduction = NoiseReductionConfig::default();
+        assert_eq!(noise_reduction.threshold_above_estimate_db, 6.0);
+        assert_eq!(noise_reduction.maximum_reduction_db, 18.0);
+        assert_eq!(noise_reduction.gain_attack_ms, 10.0);
+        assert_eq!(noise_reduction.gain_release_ms, 120.0);
+        assert_eq!(noise_reduction.frequency_smoothing_radius, 2);
+        assert_eq!(noise_reduction.mix_ratio, 1.0);
+
+        let reverb = ReverbConfig::default();
+        assert_eq!(reverb.room_size, 0.5);
+        assert_eq!(reverb.damping, 0.5);
+        assert_eq!(reverb.stereo_width, 1.0);
+        assert_eq!(reverb.mix_ratio, 0.25);
+
+        let delay = DelayConfig::default();
+        assert_eq!(delay.left_delay_ms, 250.0);
+        assert_eq!(delay.right_delay_ms, 375.0);
+        assert_eq!(delay.feedback, 0.35);
+        assert_eq!(delay.feedback_low_pass_hz, 8_000.0);
+        assert_eq!(delay.mix_ratio, 0.25);
+        assert!(!delay.ping_pong);
+    }
+
+    #[test]
     fn every_default_and_inclusive_range_boundary_validates() {
         let effects = [
             AudioEffectConfig::Compressor(CompressorConfig::default()),
@@ -499,16 +537,34 @@ mod tests {
         .unwrap();
         AudioEffectConfig::Reverb(ReverbConfig {
             room_size: 0.0,
-            damping: 1.0,
+            damping: 0.0,
             stereo_width: 0.0,
+            mix_ratio: 0.0,
+        })
+        .validate()
+        .unwrap();
+        AudioEffectConfig::Reverb(ReverbConfig {
+            room_size: 1.0,
+            damping: 1.0,
+            stereo_width: 1.0,
             mix_ratio: 1.0,
         })
         .validate()
         .unwrap();
         AudioEffectConfig::Delay(DelayConfig {
             left_delay_ms: 1.0,
-            right_delay_ms: 2_000.0,
+            right_delay_ms: 1.0,
             feedback: 0.0,
+            feedback_low_pass_hz: 200.0,
+            mix_ratio: 0.0,
+            ping_pong: false,
+        })
+        .validate()
+        .unwrap();
+        AudioEffectConfig::Delay(DelayConfig {
+            left_delay_ms: 2_000.0,
+            right_delay_ms: 2_000.0,
+            feedback: 0.9,
             feedback_low_pass_hz: 20_000.0,
             mix_ratio: 1.0,
             ping_pong: true,
