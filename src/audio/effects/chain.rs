@@ -1,0 +1,473 @@
+use super::bypass::BypassedProcessor;
+use super::config::{AudioEffectChainConfig, AudioEffectConfig, AudioEffectId};
+use super::processor::{
+    sanitize_sample, AudioProcessError, AudioProcessor, ProcessSpec, MAX_TAIL_FRAMES,
+};
+use crate::audio::audio_mixer::soft_limiter;
+
+struct ChainSlot {
+    id: AudioEffectId,
+    config: AudioEffectConfig,
+    processor: BypassedProcessor,
+    enabled: bool,
+    transition_frames_remaining: usize,
+}
+
+pub struct AudioEffectChain {
+    spec: ProcessSpec,
+    slots: Vec<ChainSlot>,
+    latency_frames: usize,
+}
+
+impl AudioEffectChain {
+    pub fn prepare(
+        config: &AudioEffectChainConfig,
+        spec: ProcessSpec,
+    ) -> Result<Self, AudioProcessError> {
+        spec.validate()?;
+        config
+            .validate()
+            .map_err(|_| AudioProcessError::InvalidConfiguration("invalid effect chain"))?;
+        let mut slots = Vec::with_capacity(config.slots.len());
+        let mut latency_frames = 0usize;
+        for slot in &config.slots {
+            let processor = processor_for_config(&slot.effect)?;
+            let processor = BypassedProcessor::prepare(processor, spec, slot.enabled)?;
+            latency_frames = latency_frames
+                .checked_add(processor.latency_frames())
+                .ok_or(AudioProcessError::InvalidConfiguration(
+                    "effect chain latency overflow",
+                ))?;
+            slots.push(ChainSlot {
+                id: slot.id,
+                config: slot.effect.clone(),
+                processor,
+                enabled: slot.enabled,
+                transition_frames_remaining: 0,
+            });
+        }
+        Ok(Self {
+            spec,
+            slots,
+            latency_frames,
+        })
+    }
+
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        assert_eq!(left.len(), right.len(), "stereo channel lengths must match");
+        assert!(
+            (1..=self.spec.max_block_frames).contains(&left.len()),
+            "audio block length is outside the prepared range"
+        );
+        for slot in &mut self.slots {
+            slot.processor.process(left, right);
+            slot.transition_frames_remaining =
+                slot.transition_frames_remaining.saturating_sub(left.len());
+        }
+    }
+
+    pub fn update_slot(
+        &mut self,
+        id: AudioEffectId,
+        config: &AudioEffectConfig,
+    ) -> Result<(), AudioProcessError> {
+        let slot = self.slot_mut(id)?;
+        if !same_effect_variant(&slot.config, config) {
+            return Err(AudioProcessError::InvalidConfiguration(
+                "effect configuration variant does not match prepared slot",
+            ));
+        }
+        slot.processor.update_config(config)?;
+        slot.config = config.clone();
+        Ok(())
+    }
+
+    pub fn set_enabled(
+        &mut self,
+        id: AudioEffectId,
+        enabled: bool,
+    ) -> Result<(), AudioProcessError> {
+        let transition_frames = self.spec.sample_rate as usize / 100;
+        let slot = self.slot_mut(id)?;
+        if slot.enabled != enabled {
+            slot.enabled = enabled;
+            slot.transition_frames_remaining = transition_frames;
+            slot.processor.set_enabled(enabled);
+        }
+        Ok(())
+    }
+
+    pub fn reset(&mut self) {
+        for slot in &mut self.slots {
+            slot.processor.reset();
+            slot.transition_frames_remaining = 0;
+        }
+    }
+
+    pub fn latency_frames(&self) -> usize {
+        self.latency_frames
+    }
+
+    pub fn tail_frames(&self) -> usize {
+        self.slots
+            .iter()
+            .fold(0usize, |tail, slot| {
+                let audible_tail = if slot.enabled || slot.transition_frames_remaining > 0 {
+                    slot.processor.tail_frames()
+                } else {
+                    0
+                };
+                tail.saturating_add(audible_tail)
+            })
+            .min(MAX_TAIL_FRAMES)
+    }
+
+    fn slot_mut(&mut self, id: AudioEffectId) -> Result<&mut ChainSlot, AudioProcessError> {
+        self.slots.iter_mut().find(|slot| slot.id == id).ok_or(
+            AudioProcessError::InvalidConfiguration("audio effect slot id was not found"),
+        )
+    }
+}
+
+fn same_effect_variant(left: &AudioEffectConfig, right: &AudioEffectConfig) -> bool {
+    std::mem::discriminant(left) == std::mem::discriminant(right)
+}
+
+fn processor_for_config(
+    config: &AudioEffectConfig,
+) -> Result<Box<dyn AudioProcessor>, AudioProcessError> {
+    match config {
+        AudioEffectConfig::LegacySoftLimiter => Ok(Box::new(LegacySoftLimiterProcessor)),
+        AudioEffectConfig::Compressor(_) => Err(AudioProcessError::UnsupportedEffect("compressor")),
+        AudioEffectConfig::TruePeakLimiter(_) => {
+            Err(AudioProcessError::UnsupportedEffect("true_peak_limiter"))
+        }
+        AudioEffectConfig::NoiseReduction(_) => {
+            Err(AudioProcessError::UnsupportedEffect("noise_reduction"))
+        }
+        AudioEffectConfig::Reverb(_) => Err(AudioProcessError::UnsupportedEffect("reverb")),
+        AudioEffectConfig::Delay(_) => Err(AudioProcessError::UnsupportedEffect("delay")),
+    }
+}
+
+struct LegacySoftLimiterProcessor;
+
+impl AudioProcessor for LegacySoftLimiterProcessor {
+    fn prepare(&mut self, spec: ProcessSpec) -> Result<(), AudioProcessError> {
+        spec.validate()
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        // The bypass wrapper uses the equal-power wet endpoint. Compensate its
+        // finite-precision dry coefficient so the legacy path remains exactly
+        // compatible with the existing sample helper when fully enabled.
+        let dry_gain = std::f32::consts::FRAC_PI_2.cos();
+        let wet_gain = std::f32::consts::FRAC_PI_2.sin();
+        for sample in left.iter_mut().chain(right.iter_mut()) {
+            let input = sanitize_sample(*sample);
+            *sample = sanitize_sample((soft_limiter(input) - input * dry_gain) / wet_gain);
+        }
+    }
+
+    fn update_config(&mut self, config: &AudioEffectConfig) -> Result<(), AudioProcessError> {
+        match config {
+            AudioEffectConfig::LegacySoftLimiter => Ok(()),
+            _ => Err(AudioProcessError::InvalidConfiguration(
+                "legacy limiter requires legacy limiter configuration",
+            )),
+        }
+    }
+
+    fn reset(&mut self) {}
+
+    fn latency_frames(&self) -> usize {
+        0
+    }
+
+    fn tail_frames(&self) -> usize {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::effects::{AudioEffectSlot, CompressorConfig};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct TestProcessor {
+        latency: usize,
+        tail: usize,
+        gain: f32,
+        offset: f32,
+        resets: Arc<AtomicUsize>,
+        entries: Arc<AtomicUsize>,
+    }
+
+    impl TestProcessor {
+        fn new(latency: usize, tail: usize, gain: f32, offset: f32) -> Self {
+            Self {
+                latency,
+                tail,
+                gain,
+                offset,
+                resets: Arc::new(AtomicUsize::new(0)),
+                entries: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+    }
+
+    impl AudioProcessor for TestProcessor {
+        fn prepare(&mut self, spec: ProcessSpec) -> Result<(), AudioProcessError> {
+            spec.validate()
+        }
+
+        fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+            self.entries.fetch_add(1, Ordering::Relaxed);
+            for sample in left.iter_mut().chain(right.iter_mut()) {
+                *sample = *sample * self.gain + self.offset;
+            }
+        }
+
+        fn update_config(&mut self, _config: &AudioEffectConfig) -> Result<(), AudioProcessError> {
+            Ok(())
+        }
+
+        fn reset(&mut self) {
+            self.resets.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn latency_frames(&self) -> usize {
+            self.latency
+        }
+
+        fn tail_frames(&self) -> usize {
+            self.tail
+        }
+    }
+
+    fn test_chain(processors: Vec<(AudioEffectId, TestProcessor, bool)>) -> AudioEffectChain {
+        let spec = ProcessSpec::internal();
+        let mut slots = Vec::new();
+        let mut latency_frames = 0;
+        for (id, processor, enabled) in processors {
+            latency_frames += processor.latency;
+            slots.push(ChainSlot {
+                id,
+                config: AudioEffectConfig::LegacySoftLimiter,
+                processor: BypassedProcessor::prepare(Box::new(processor), spec, enabled).unwrap(),
+                enabled,
+                transition_frames_remaining: 0,
+            });
+        }
+        AudioEffectChain {
+            spec,
+            slots,
+            latency_frames,
+        }
+    }
+
+    fn test_chain_with_latencies(latencies: &[usize]) -> AudioEffectChain {
+        test_chain(
+            latencies
+                .iter()
+                .enumerate()
+                .map(|(index, latency)| {
+                    (
+                        AudioEffectId(index as u64),
+                        TestProcessor::new(*latency, 0, 1.0, 0.0),
+                        true,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn legacy_processor_matches_existing_sample_function() {
+        let config = AudioEffectChainConfig::legacy_default_master();
+        let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+        let mut left = vec![-2.0, -0.8, 0.0, 0.8, 2.0];
+        let mut right = left.clone();
+        let expected = left.iter().copied().map(soft_limiter).collect::<Vec<_>>();
+        chain.process(&mut left, &mut right);
+        assert_eq!(left, expected);
+        assert_eq!(right, expected);
+    }
+
+    #[test]
+    fn chain_reports_summed_serial_latency() {
+        let chain = test_chain_with_latencies(&[3, 5, 11]);
+        assert_eq!(chain.latency_frames(), 19);
+    }
+
+    #[test]
+    fn missing_slot_updates_return_unknown_id() {
+        let mut chain = AudioEffectChain::prepare(
+            &AudioEffectChainConfig::legacy_default_master(),
+            ProcessSpec::internal(),
+        )
+        .unwrap();
+        let missing = AudioEffectId(99);
+        assert!(matches!(
+            chain.update_slot(missing, &AudioEffectConfig::LegacySoftLimiter),
+            Err(AudioProcessError::InvalidConfiguration(_))
+        ));
+        assert!(chain.set_enabled(missing, false).is_err());
+    }
+
+    #[test]
+    fn wrong_config_variant_is_rejected_without_mutating_slot() {
+        let mut chain = AudioEffectChain::prepare(
+            &AudioEffectChainConfig::legacy_default_master(),
+            ProcessSpec::internal(),
+        )
+        .unwrap();
+        assert!(chain
+            .update_slot(
+                AudioEffectId(0),
+                &AudioEffectConfig::Compressor(CompressorConfig::default()),
+            )
+            .is_err());
+        let mut left = [2.0];
+        let mut right = [2.0];
+        chain.process(&mut left, &mut right);
+        assert_eq!(left[0], soft_limiter(2.0));
+    }
+
+    #[test]
+    fn processors_run_in_serial_slot_order() {
+        let mut chain = test_chain(vec![
+            (AudioEffectId(0), TestProcessor::new(0, 0, 2.0, 0.0), true),
+            (AudioEffectId(1), TestProcessor::new(0, 0, 1.0, 1.0), true),
+        ]);
+        let mut left = [2.0];
+        let mut right = [2.0];
+        chain.process(&mut left, &mut right);
+        assert_eq!(left, [5.0]);
+        assert_eq!(right, [5.0]);
+    }
+
+    #[test]
+    fn reset_reaches_every_processor() {
+        let first = TestProcessor::new(0, 0, 1.0, 0.0);
+        let second = TestProcessor::new(0, 0, 1.0, 0.0);
+        let first_resets = Arc::clone(&first.resets);
+        let second_resets = Arc::clone(&second.resets);
+        let mut chain = test_chain(vec![
+            (AudioEffectId(0), first, true),
+            (AudioEffectId(1), second, true),
+        ]);
+        let before_first = first_resets.load(Ordering::Relaxed);
+        let before_second = second_resets.load(Ordering::Relaxed);
+        chain.reset();
+        assert_eq!(first_resets.load(Ordering::Relaxed), before_first + 1);
+        assert_eq!(second_resets.load(Ordering::Relaxed), before_second + 1);
+    }
+
+    #[test]
+    fn disabled_slots_contribute_no_tail_after_bypass_finishes() {
+        let mut chain = test_chain(vec![(
+            AudioEffectId(0),
+            TestProcessor::new(0, 73, 1.0, 0.0),
+            true,
+        )]);
+        assert_eq!(chain.tail_frames(), 73);
+        chain.set_enabled(AudioEffectId(0), false).unwrap();
+        let mut left = vec![0.0; 480];
+        let mut right = vec![0.0; 480];
+        chain.process(&mut left, &mut right);
+        assert_eq!(chain.tail_frames(), 0);
+    }
+
+    #[test]
+    fn aggregate_tail_is_capped_at_1440000_frames() {
+        let chain = test_chain(vec![
+            (
+                AudioEffectId(0),
+                TestProcessor::new(0, usize::MAX, 1.0, 0.0),
+                true,
+            ),
+            (
+                AudioEffectId(1),
+                TestProcessor::new(0, usize::MAX, 1.0, 0.0),
+                true,
+            ),
+        ]);
+        assert_eq!(chain.tail_frames(), 1_440_000);
+    }
+
+    #[test]
+    fn empty_chain_passes_audio_through_and_has_no_timing() {
+        let mut chain =
+            AudioEffectChain::prepare(&AudioEffectChainConfig::default(), ProcessSpec::internal())
+                .unwrap();
+        let mut left = [0.25];
+        let mut right = [-0.5];
+        chain.process(&mut left, &mut right);
+        assert_eq!(left, [0.25]);
+        assert_eq!(right, [-0.5]);
+        assert_eq!(chain.latency_frames(), 0);
+        assert_eq!(chain.tail_frames(), 0);
+    }
+
+    #[test]
+    fn unsupported_effect_and_duplicate_ids_are_rejected() {
+        let mut unsupported = AudioEffectChainConfig::default();
+        unsupported.slots.push(AudioEffectSlot {
+            id: AudioEffectId(0),
+            enabled: true,
+            effect: AudioEffectConfig::Compressor(CompressorConfig::default()),
+        });
+        assert!(matches!(
+            AudioEffectChain::prepare(&unsupported, ProcessSpec::internal()),
+            Err(AudioProcessError::UnsupportedEffect("compressor"))
+        ));
+        let mut duplicate = AudioEffectChainConfig::legacy_default_master();
+        duplicate.slots.push(duplicate.slots[0].clone());
+        assert!(matches!(
+            AudioEffectChain::prepare(&duplicate, ProcessSpec::internal()),
+            Err(AudioProcessError::InvalidConfiguration(_))
+        ));
+    }
+
+    #[test]
+    fn legal_minimum_and_maximum_blocks_process() {
+        let mut chain = AudioEffectChain::prepare(
+            &AudioEffectChainConfig::legacy_default_master(),
+            ProcessSpec::internal(),
+        )
+        .unwrap();
+        let mut one_left = [0.0];
+        let mut one_right = [0.0];
+        chain.process(&mut one_left, &mut one_right);
+        let mut max_left = vec![0.0; 2_048];
+        let mut max_right = vec![0.0; 2_048];
+        chain.process(&mut max_left, &mut max_right);
+    }
+
+    #[test]
+    fn invalid_process_shape_is_rejected_before_slot_entry() {
+        let processor = TestProcessor::new(0, 0, 1.0, 0.0);
+        let entries = Arc::clone(&processor.entries);
+        let mut chain = test_chain(vec![(AudioEffectId(0), processor, true)]);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut left = [0.0];
+            let mut right = [0.0, 0.0];
+            chain.process(&mut left, &mut right);
+        }));
+        assert!(result.is_err());
+        assert_eq!(entries.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn legacy_processor_sanitizes_non_finite_values() {
+        let config = AudioEffectChainConfig::legacy_default_master();
+        let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+        let mut left = [f32::NAN, f32::INFINITY];
+        let mut right = [f32::NEG_INFINITY, 0.0];
+        chain.process(&mut left, &mut right);
+        assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+    }
+}
