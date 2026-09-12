@@ -1,8 +1,80 @@
 use super::config::AudioEffectConfig;
 use super::processor::{sanitize_sample, AudioProcessError, AudioProcessor, ProcessSpec};
-use super::smoothing::EqualPowerTransition;
 
 const BYPASS_TRANSITION_MILLISECONDS: usize = 10;
+
+#[derive(Clone, Copy, Debug)]
+struct BypassTransition {
+    total_frames: usize,
+    current_frame: usize,
+    start_angle: f32,
+    end_angle: f32,
+    current_angle: f32,
+}
+
+impl BypassTransition {
+    fn new(total_frames: usize, enabled: bool) -> Self {
+        let angle = enabled_angle(enabled);
+        Self {
+            total_frames,
+            current_frame: total_frames,
+            start_angle: angle,
+            end_angle: angle,
+            current_angle: angle,
+        }
+    }
+
+    fn start(&mut self, enabled: bool) {
+        let target = enabled_angle(enabled);
+        self.start_angle = self.current_angle;
+        self.end_angle = target;
+        self.current_frame = if self.current_angle == target {
+            self.total_frames
+        } else {
+            0
+        };
+    }
+
+    fn next(&mut self) -> (f32, f32) {
+        if !self.is_transitioning() {
+            self.current_angle = self.end_angle;
+            return angle_gains(self.end_angle);
+        }
+
+        if self.current_frame + 1 >= self.total_frames {
+            self.current_angle = self.end_angle;
+        } else {
+            let progress = self.current_frame as f32 / (self.total_frames - 1) as f32;
+            self.current_angle = self.start_angle + (self.end_angle - self.start_angle) * progress;
+        }
+        self.current_frame += 1;
+        angle_gains(self.current_angle)
+    }
+
+    fn reset(&mut self, enabled: bool) {
+        let angle = enabled_angle(enabled);
+        self.start_angle = angle;
+        self.end_angle = angle;
+        self.current_angle = angle;
+        self.current_frame = self.total_frames;
+    }
+
+    fn is_transitioning(&self) -> bool {
+        self.current_frame < self.total_frames
+    }
+}
+
+fn enabled_angle(enabled: bool) -> f32 {
+    if enabled {
+        std::f32::consts::FRAC_PI_2
+    } else {
+        0.0
+    }
+}
+
+fn angle_gains(angle: f32) -> (f32, f32) {
+    (angle.cos(), angle.sin())
+}
 
 pub struct BypassedProcessor {
     processor: Box<dyn AudioProcessor>,
@@ -12,7 +84,7 @@ pub struct BypassedProcessor {
     dry_write_index: usize,
     enabled: bool,
     initial_enabled: bool,
-    transition: EqualPowerTransition,
+    transition: BypassTransition,
 }
 
 impl BypassedProcessor {
@@ -30,8 +102,7 @@ impl BypassedProcessor {
                 "bypass dry delay size overflow",
             ))?;
         let transition_frames = spec.sample_rate as usize * BYPASS_TRANSITION_MILLISECONDS / 1_000;
-        let mut transition = EqualPowerTransition::new(transition_frames);
-        transition.reset(enabled);
+        let transition = BypassTransition::new(transition_frames, enabled);
         Ok(Self {
             processor,
             spec,
@@ -84,9 +155,8 @@ impl BypassedProcessor {
 
     pub fn set_enabled(&mut self, enabled: bool) {
         if enabled != self.enabled {
-            let previous = self.enabled;
             self.enabled = enabled;
-            self.transition.start(previous, enabled);
+            self.transition.start(enabled);
         }
     }
 
@@ -212,6 +282,35 @@ mod tests {
         }
     }
 
+    struct TestWetProcessor {
+        output: f32,
+    }
+
+    impl AudioProcessor for TestWetProcessor {
+        fn prepare(&mut self, _spec: ProcessSpec) -> Result<(), AudioProcessError> {
+            Ok(())
+        }
+
+        fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+            left.fill(self.output);
+            right.fill(self.output);
+        }
+
+        fn update_config(&mut self, _config: &AudioEffectConfig) -> Result<(), AudioProcessError> {
+            Ok(())
+        }
+
+        fn reset(&mut self) {}
+
+        fn latency_frames(&self) -> usize {
+            0
+        }
+
+        fn tail_frames(&self) -> usize {
+            0
+        }
+    }
+
     fn render_impulse_peak(processor: &mut BypassedProcessor, frames: usize) -> usize {
         let mut left = vec![0.0; frames];
         let mut right = vec![0.0; frames];
@@ -221,6 +320,50 @@ mod tests {
         left.iter()
             .position(|sample| sample.abs() > 1e-6)
             .expect("impulse should be emitted")
+    }
+
+    #[test]
+    fn coalesced_enable_then_disable_does_not_leak_wet_output() {
+        let mut wrapped = BypassedProcessor::prepare(
+            Box::new(TestWetProcessor { output: 1.0 }),
+            ProcessSpec::internal(),
+            false,
+        )
+        .unwrap();
+        wrapped.set_enabled(true);
+        wrapped.set_enabled(false);
+
+        let mut left = [0.0];
+        let mut right = [0.0];
+        wrapped.process(&mut left, &mut right);
+
+        assert_eq!(left, [0.0]);
+        assert_eq!(right, [0.0]);
+        assert!(wrapped.is_fully_dry());
+    }
+
+    #[test]
+    fn reversing_transition_starts_from_current_mix() {
+        let mut wrapped = BypassedProcessor::prepare(
+            Box::new(TestWetProcessor { output: 0.0 }),
+            ProcessSpec::internal(),
+            false,
+        )
+        .unwrap();
+        wrapped.set_enabled(true);
+
+        let mut left = vec![1.0; 240];
+        let mut right = vec![1.0; 240];
+        wrapped.process(&mut left, &mut right);
+        let before_reversal = left[239];
+
+        wrapped.set_enabled(false);
+        let mut left = [1.0];
+        let mut right = [1.0];
+        wrapped.process(&mut left, &mut right);
+
+        assert!((left[0] - before_reversal).abs() <= 1e-6);
+        assert!((right[0] - before_reversal).abs() <= 1e-6);
     }
 
     #[test]
