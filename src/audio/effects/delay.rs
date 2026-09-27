@@ -13,6 +13,9 @@ const MAX_FEEDBACK: f32 = 0.9;
 /// 20 ms equal-power crossfade between the normal and cross-feed routing
 /// matrices, matching the compressor's mode-transition length.
 const ROUTING_TRANSITION_FRAMES: usize = 960;
+/// 50 ms equal-power crossfade between the old and new delay taps, long enough
+/// to keep a delay-time edit click-free.
+const TIME_TRANSITION_FRAMES: usize = 2_400;
 /// -80 dB residual: the echo train is considered finished once its peak decays
 /// below this, giving the tail-length estimate.
 const TAIL_DECAY_TARGET: f64 = 1.0e-4;
@@ -127,16 +130,23 @@ impl OnePoleLowPass {
 }
 
 /// Stereo delay with independent left/right times, filtered feedback, and a
-/// crossfaded normal/ping-pong routing matrix. Latency is zero; the audible
-/// tail depends on feedback and the longer delay time.
+/// crossfaded normal/ping-pong routing matrix. Delay-time edits crossfade
+/// between two taps per channel so they never click. Latency is zero; the
+/// audible tail depends on feedback and the longer delay time.
 #[derive(Debug)]
 pub struct DelayProcessor {
     config: DelayConfig,
     prepared: bool,
     left_line: FractionalDelayLine,
     right_line: FractionalDelayLine,
-    left_delay_samples: f32,
-    right_delay_samples: f32,
+    // Two delay taps per channel. `active_tap` is read at unity when settled;
+    // an edit fades to the other tap over `TIME_TRANSITION_FRAMES`, then swaps.
+    left_tap_samples: [f32; 2],
+    right_tap_samples: [f32; 2],
+    active_tap: usize,
+    time_transition: EqualPowerTransition,
+    target_ms: (f32, f32),
+    pending_ms: Option<(f32, f32)>,
     feedback: f32,
     left_feedback_filter: OnePoleLowPass,
     right_feedback_filter: OnePoleLowPass,
@@ -155,9 +165,17 @@ impl DelayProcessor {
         right_feedback_filter.set_cutoff(config.feedback_low_pass_hz);
         let mut routing = EqualPowerTransition::new(ROUTING_TRANSITION_FRAMES);
         routing.reset(config.ping_pong);
+        let mut time_transition = EqualPowerTransition::new(TIME_TRANSITION_FRAMES);
+        time_transition.reset(false);
+        let left_samples = config.left_delay_ms * SAMPLES_PER_MS;
+        let right_samples = config.right_delay_ms * SAMPLES_PER_MS;
         Self {
-            left_delay_samples: config.left_delay_ms * SAMPLES_PER_MS,
-            right_delay_samples: config.right_delay_ms * SAMPLES_PER_MS,
+            left_tap_samples: [left_samples; 2],
+            right_tap_samples: [right_samples; 2],
+            active_tap: 0,
+            time_transition,
+            target_ms: (config.left_delay_ms, config.right_delay_ms),
+            pending_ms: None,
             feedback: config.feedback.clamp(0.0, MAX_FEEDBACK),
             left_feedback_filter,
             right_feedback_filter,
@@ -177,17 +195,56 @@ impl DelayProcessor {
         self.routing.is_transitioning()
     }
 
+    /// True while a delay-time crossfade between taps is in progress.
+    pub fn time_transition_active(&self) -> bool {
+        self.time_transition.is_transitioning()
+    }
+
+    /// The delay time the processor is heading toward but has not yet settled
+    /// as active: a queued edit, or the destination of an in-flight crossfade.
+    /// `None` once fully settled.
+    pub fn pending_time_ms(&self) -> Option<(f32, f32)> {
+        if self.pending_ms.is_some() {
+            self.pending_ms
+        } else if self.time_transition.is_transitioning() {
+            Some(self.target_ms)
+        } else {
+            None
+        }
+    }
+
+    /// Begin (or queue) a crossfade toward a new delay time. A change requested
+    /// mid-crossfade is coalesced into a single pending target (latest wins) and
+    /// started when the current crossfade completes.
+    fn start_time_change(&mut self, left_ms: f32, right_ms: f32) {
+        if self.time_transition.is_transitioning() {
+            self.pending_ms = Some((left_ms, right_ms));
+        } else {
+            let inactive = 1 - self.active_tap;
+            self.left_tap_samples[inactive] = left_ms * SAMPLES_PER_MS;
+            self.right_tap_samples[inactive] = right_ms * SAMPLES_PER_MS;
+            self.target_ms = (left_ms, right_ms);
+            self.time_transition.start(false, true);
+        }
+    }
+
     fn reset_state(&mut self) {
         self.left_line.clear();
         self.right_line.clear();
         self.left_feedback_filter.reset();
         self.right_feedback_filter.reset();
         self.routing.reset(self.ping_pong);
+        let left_samples = self.config.left_delay_ms * SAMPLES_PER_MS;
+        let right_samples = self.config.right_delay_ms * SAMPLES_PER_MS;
+        self.left_tap_samples = [left_samples; 2];
+        self.right_tap_samples = [right_samples; 2];
+        self.active_tap = 0;
+        self.target_ms = (self.config.left_delay_ms, self.config.right_delay_ms);
+        self.pending_ms = None;
+        self.time_transition.reset(false);
     }
 
     fn apply_config(&mut self, config: &DelayConfig) {
-        self.left_delay_samples = config.left_delay_ms * SAMPLES_PER_MS;
-        self.right_delay_samples = config.right_delay_ms * SAMPLES_PER_MS;
         self.feedback = config.feedback.clamp(0.0, MAX_FEEDBACK);
         self.left_feedback_filter.set_cutoff(config.feedback_low_pass_hz);
         self.right_feedback_filter.set_cutoff(config.feedback_low_pass_hz);
@@ -198,7 +255,21 @@ impl DelayProcessor {
         let (dry_gain, wet_gain) = constant_power_gains(config.mix_ratio);
         self.dry_gain = dry_gain;
         self.wet_gain = wet_gain;
+        if (config.left_delay_ms, config.right_delay_ms) != self.target_ms {
+            self.start_time_change(config.left_delay_ms, config.right_delay_ms);
+        }
         self.config = config.clone();
+    }
+
+    #[cfg(test)]
+    fn set_time_immediate(&mut self, left_ms: f32, right_ms: f32) {
+        self.left_tap_samples = [left_ms * SAMPLES_PER_MS; 2];
+        self.right_tap_samples = [right_ms * SAMPLES_PER_MS; 2];
+        self.target_ms = (left_ms, right_ms);
+        self.pending_ms = None;
+        self.time_transition.reset(false);
+        self.config.left_delay_ms = left_ms;
+        self.config.right_delay_ms = right_ms;
     }
 }
 
@@ -225,8 +296,41 @@ impl AudioProcessor for DelayProcessor {
         for (left, right) in left.iter_mut().zip(right.iter_mut()) {
             let input_left = sanitize_sample(*left);
             let input_right = sanitize_sample(*right);
-            let delayed_left = self.left_line.read(self.left_delay_samples);
-            let delayed_right = self.right_line.read(self.right_delay_samples);
+            // Read the active tap; during a time edit, equal-power crossfade to
+            // the incoming tap. The blended read feeds both wet output and
+            // feedback, so an edit stays click-free in the echoes too.
+            let transitioning = self.time_transition.is_transitioning();
+            let (delayed_left, delayed_right) = if transitioning {
+                let (active_gain, incoming_gain) = self.time_transition.next();
+                let incoming = 1 - self.active_tap;
+                let delayed_left = active_gain
+                    * self.left_line.read(self.left_tap_samples[self.active_tap])
+                    + incoming_gain * self.left_line.read(self.left_tap_samples[incoming]);
+                let delayed_right = active_gain
+                    * self.right_line.read(self.right_tap_samples[self.active_tap])
+                    + incoming_gain * self.right_line.read(self.right_tap_samples[incoming]);
+                if !self.time_transition.is_transitioning() {
+                    // Crossfade finished on this sample: the incoming tap is now
+                    // the active one; launch any coalesced pending edit.
+                    self.active_tap = incoming;
+                    match self.pending_ms.take() {
+                        Some((left_ms, right_ms)) => {
+                            let next_incoming = 1 - self.active_tap;
+                            self.left_tap_samples[next_incoming] = left_ms * SAMPLES_PER_MS;
+                            self.right_tap_samples[next_incoming] = right_ms * SAMPLES_PER_MS;
+                            self.target_ms = (left_ms, right_ms);
+                            self.time_transition.start(false, true);
+                        }
+                        None => self.time_transition.reset(false),
+                    }
+                }
+                (delayed_left, delayed_right)
+            } else {
+                (
+                    self.left_line.read(self.left_tap_samples[self.active_tap]),
+                    self.right_line.read(self.right_tap_samples[self.active_tap]),
+                )
+            };
             // Filter both feedback paths every sample so both stay warm across a
             // routing crossfade.
             let filtered_left = self.left_feedback_filter.process(delayed_left);
@@ -362,6 +466,39 @@ mod tests {
         let mut left = vec![0.0_f32; frames];
         let mut right = vec![0.0_f32; frames];
         process_repeated(processor, &mut left, &mut right, &[2_048]);
+    }
+
+    /// 442 Hz is deliberate: at 48 kHz a 250 ms delay is `442 * 0.25 = 110.5`
+    /// cycles and a 500 ms delay is `221.0`, so the two taps read exactly half a
+    /// cycle apart (`read_500 == -read_250`). That makes a 250 ->500 ms switch a
+    /// genuine discontinuity to measure against. A 440 Hz tone lands on integer
+    /// cycle counts (110.0 / 220.0), where both taps read identical phase and no
+    /// click exists at all. A cosine puts the 250 ms read at its negative peak on
+    /// the switch sample, so the immediate jump is a deterministic ~1.0.
+    fn sine_channel(start: usize, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .map(|n| {
+                let phase =
+                    (start + n) as f32 * 442.0 * 2.0 * std::f32::consts::PI / SAMPLE_RATE_HZ;
+                phase.cos() * 0.5
+            })
+            .collect()
+    }
+
+    fn feed_sine(processor: &mut DelayProcessor, frames: usize) {
+        let mut left = sine_channel(0, frames);
+        let mut right = left.clone();
+        process_repeated(processor, &mut left, &mut right, &[2_048]);
+    }
+
+    fn set_time(processor: &mut DelayProcessor, milliseconds: f32) {
+        processor
+            .update_config(&AudioEffectConfig::Delay(DelayConfig {
+                left_delay_ms: milliseconds,
+                right_delay_ms: milliseconds,
+                ..Default::default()
+            }))
+            .unwrap();
     }
 
     /// Magnitude response of the feedback one-pole low-pass
@@ -587,5 +724,82 @@ mod tests {
             assert!((a - b).abs() <= 1e-6);
             assert!((c - d).abs() <= 1e-6);
         }
+    }
+
+    #[test]
+    fn delay_time_change_crossfades_for_exactly_2400_frames() {
+        let mut delay = prepared_default();
+        feed_sine(&mut delay, 4096);
+        delay
+            .update_config(&AudioEffectConfig::Delay(DelayConfig {
+                left_delay_ms: 500.0,
+                right_delay_ms: 500.0,
+                ..Default::default()
+            }))
+            .unwrap();
+        assert!(delay.time_transition_active());
+        process_silence(&mut delay, 2_399);
+        assert!(delay.time_transition_active());
+        process_silence(&mut delay, 1);
+        assert!(!delay.time_transition_active());
+    }
+
+    #[test]
+    fn rapid_updates_keep_only_latest_pending_time() {
+        let mut delay = prepared_default();
+        set_time(&mut delay, 300.0);
+        set_time(&mut delay, 400.0);
+        set_time(&mut delay, 700.0);
+        process_silence(&mut delay, 2_400);
+        assert_eq!(delay.pending_time_ms(), Some((700.0, 700.0)));
+    }
+
+    #[test]
+    fn time_crossfade_reduces_adjacent_sample_jump_by_12db() {
+        fn max_adjacent_jump(immediate: bool) -> f32 {
+            let config = DelayConfig {
+                feedback: 0.0,
+                mix_ratio: 1.0,
+                ..Default::default()
+            };
+            let mut delay = DelayProcessor::new(config);
+            delay.prepare(ProcessSpec::internal()).unwrap();
+            // Fill the line past the 500 ms tap so both taps read real signal.
+            feed_sine(&mut delay, 24_000);
+            let frames = 4_800;
+            let mut left = sine_channel(24_000, frames);
+            let mut right = left.clone();
+            // Render one sample on the original 250 ms tap so the switch
+            // discontinuity lands *inside* the measured buffer (the first sample
+            // reads the negative peak), then change the left channel to 500 ms.
+            delay.process(&mut left[..1], &mut right[..1]);
+            if immediate {
+                delay.set_time_immediate(500.0, 500.0);
+            } else {
+                // Change only the delay time; keep feedback/mix identical to the
+                // immediate arm so the two differ solely in how the tap switches.
+                delay
+                    .update_config(&AudioEffectConfig::Delay(DelayConfig {
+                        left_delay_ms: 500.0,
+                        right_delay_ms: 500.0,
+                        feedback: 0.0,
+                        mix_ratio: 1.0,
+                        ..Default::default()
+                    }))
+                    .unwrap();
+            }
+            process_repeated(&mut delay, &mut left[1..], &mut right[1..], &[2_048]);
+            left.windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0_f32, f32::max)
+        }
+
+        let crossfade = max_adjacent_jump(false);
+        let immediate = max_adjacent_jump(true);
+        assert!(
+            20.0 * (crossfade / immediate).log10() <= -12.0,
+            "crossfade={crossfade} immediate={immediate} ratio_db={}",
+            20.0 * (crossfade / immediate).log10()
+        );
     }
 }
