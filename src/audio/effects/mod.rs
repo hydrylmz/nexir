@@ -4,6 +4,7 @@ pub mod compressor;
 pub mod config;
 pub mod processor;
 pub mod smoothing;
+pub mod true_peak_limiter;
 
 pub use bypass::*;
 pub use chain::*;
