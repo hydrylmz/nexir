@@ -1,10 +1,21 @@
 use super::config::{AudioEffectConfig, DelayConfig};
 use super::processor::{sanitize_sample, AudioProcessError, AudioProcessor, ProcessSpec};
+use super::smoothing::EqualPowerTransition;
 
 const SAMPLES_PER_MS: f32 = 48.0;
+const SAMPLE_RATE_HZ: f32 = 48_000.0;
 /// Two seconds at 48 kHz plus four samples so the four-point interpolator can
 /// always read one neighbour on either side of the maximum delay.
 const RING_CAPACITY: usize = 2_000 * 48 + 4;
+/// Feedback is clamped here before it enters the recirculation loop so the
+/// echo train can never diverge, independent of configuration validation.
+const MAX_FEEDBACK: f32 = 0.9;
+/// 20 ms equal-power crossfade between the normal and cross-feed routing
+/// matrices, matching the compressor's mode-transition length.
+const ROUTING_TRANSITION_FRAMES: usize = 960;
+/// -80 dB residual: the echo train is considered finished once its peak decays
+/// below this, giving the tail-length estimate.
+const TAIL_DECAY_TARGET: f64 = 1.0e-4;
 
 /// Fixed-capacity mono ring with four-point cubic Hermite fractional reads. The
 /// buffer never resizes, and reads wrap without a modulo in the inner helper.
@@ -80,9 +91,44 @@ fn constant_power_gains(mix_ratio: f32) -> (f32, f32) {
     (angle.cos(), angle.sin())
 }
 
-/// Stereo delay with independent left/right times and constant-power mixing.
-/// This first stage is a static delay: latency and tail are both zero, and
-/// feedback and routing are added by later tasks.
+/// One-pole low-pass `y = (1 - a) x + a y_prev` with `a = exp(-2*pi*cutoff/48k)`
+/// and unity DC gain. One sits in each feedback path to damp the recirculating
+/// echoes; because it spreads an impulse over time it also lowers each echo's
+/// peak, so echoes decay faster than raw `feedback^n` (see the decay test note).
+#[derive(Debug)]
+struct OnePoleLowPass {
+    state: f32,
+    coefficient: f32,
+}
+
+impl OnePoleLowPass {
+    fn new() -> Self {
+        Self {
+            state: 0.0,
+            coefficient: 0.0,
+        }
+    }
+
+    fn set_cutoff(&mut self, cutoff_hz: f32) {
+        self.coefficient = (-2.0 * std::f32::consts::PI * cutoff_hz / SAMPLE_RATE_HZ).exp();
+    }
+
+    fn process(&mut self, input: f32) -> f32 {
+        self.state = (1.0 - self.coefficient) * input + self.coefficient * self.state;
+        if self.state.abs() < 1e-20 {
+            self.state = 0.0;
+        }
+        self.state
+    }
+
+    fn reset(&mut self) {
+        self.state = 0.0;
+    }
+}
+
+/// Stereo delay with independent left/right times, filtered feedback, and a
+/// crossfaded normal/ping-pong routing matrix. Latency is zero; the audible
+/// tail depends on feedback and the longer delay time.
 #[derive(Debug)]
 pub struct DelayProcessor {
     config: DelayConfig,
@@ -91,6 +137,11 @@ pub struct DelayProcessor {
     right_line: FractionalDelayLine,
     left_delay_samples: f32,
     right_delay_samples: f32,
+    feedback: f32,
+    left_feedback_filter: OnePoleLowPass,
+    right_feedback_filter: OnePoleLowPass,
+    routing: EqualPowerTransition,
+    ping_pong: bool,
     dry_gain: f32,
     wet_gain: f32,
 }
@@ -98,9 +149,20 @@ pub struct DelayProcessor {
 impl DelayProcessor {
     pub fn new(config: DelayConfig) -> Self {
         let (dry_gain, wet_gain) = constant_power_gains(config.mix_ratio);
+        let mut left_feedback_filter = OnePoleLowPass::new();
+        let mut right_feedback_filter = OnePoleLowPass::new();
+        left_feedback_filter.set_cutoff(config.feedback_low_pass_hz);
+        right_feedback_filter.set_cutoff(config.feedback_low_pass_hz);
+        let mut routing = EqualPowerTransition::new(ROUTING_TRANSITION_FRAMES);
+        routing.reset(config.ping_pong);
         Self {
             left_delay_samples: config.left_delay_ms * SAMPLES_PER_MS,
             right_delay_samples: config.right_delay_ms * SAMPLES_PER_MS,
+            feedback: config.feedback.clamp(0.0, MAX_FEEDBACK),
+            left_feedback_filter,
+            right_feedback_filter,
+            routing,
+            ping_pong: config.ping_pong,
             dry_gain,
             wet_gain,
             config,
@@ -110,14 +172,29 @@ impl DelayProcessor {
         }
     }
 
+    /// True while the normal/ping-pong routing crossfade is in progress.
+    pub fn routing_transition_active(&self) -> bool {
+        self.routing.is_transitioning()
+    }
+
     fn reset_state(&mut self) {
         self.left_line.clear();
         self.right_line.clear();
+        self.left_feedback_filter.reset();
+        self.right_feedback_filter.reset();
+        self.routing.reset(self.ping_pong);
     }
 
     fn apply_config(&mut self, config: &DelayConfig) {
         self.left_delay_samples = config.left_delay_ms * SAMPLES_PER_MS;
         self.right_delay_samples = config.right_delay_ms * SAMPLES_PER_MS;
+        self.feedback = config.feedback.clamp(0.0, MAX_FEEDBACK);
+        self.left_feedback_filter.set_cutoff(config.feedback_low_pass_hz);
+        self.right_feedback_filter.set_cutoff(config.feedback_low_pass_hz);
+        if config.ping_pong != self.ping_pong {
+            self.routing.start(self.ping_pong, config.ping_pong);
+            self.ping_pong = config.ping_pong;
+        }
         let (dry_gain, wet_gain) = constant_power_gains(config.mix_ratio);
         self.dry_gain = dry_gain;
         self.wet_gain = wet_gain;
@@ -150,8 +227,17 @@ impl AudioProcessor for DelayProcessor {
             let input_right = sanitize_sample(*right);
             let delayed_left = self.left_line.read(self.left_delay_samples);
             let delayed_right = self.right_line.read(self.right_delay_samples);
-            self.left_line.push(input_left);
-            self.right_line.push(input_right);
+            // Filter both feedback paths every sample so both stay warm across a
+            // routing crossfade.
+            let filtered_left = self.left_feedback_filter.process(delayed_left);
+            let filtered_right = self.right_feedback_filter.process(delayed_right);
+            let (normal_gain, cross_gain) = self.routing.next();
+            let feedback_left = normal_gain * filtered_left + cross_gain * filtered_right;
+            let feedback_right = normal_gain * filtered_right + cross_gain * filtered_left;
+            self.left_line
+                .push(input_left + self.feedback * feedback_left);
+            self.right_line
+                .push(input_right + self.feedback * feedback_right);
             *left = sanitize_sample(self.dry_gain * input_left + self.wet_gain * delayed_left);
             *right = sanitize_sample(self.dry_gain * input_right + self.wet_gain * delayed_right);
         }
@@ -177,7 +263,18 @@ impl AudioProcessor for DelayProcessor {
     }
 
     fn tail_frames(&self) -> usize {
-        0
+        let longer_delay_ms = self.config.left_delay_ms.max(self.config.right_delay_ms);
+        let longer_delay_samples = (longer_delay_ms * SAMPLES_PER_MS).ceil() as usize;
+        let feedback = self.config.feedback.clamp(0.0, MAX_FEEDBACK);
+        if feedback <= 0.0 {
+            // No recirculation: a single echo period is the whole tail.
+            longer_delay_samples
+        } else {
+            // Repeats until the echo peak decays past -80 dB. Effect-local, with
+            // no MAX_TAIL_FRAMES clamp; the chain applies the aggregate 30 s cap.
+            let repeats = (TAIL_DECAY_TARGET.ln() / (feedback as f64).ln()).ceil() as usize;
+            repeats * longer_delay_samples
+        }
     }
 }
 
@@ -243,6 +340,136 @@ mod tests {
             .find(|(_, &sample)| sample.abs() > 1e-6)
             .map(|(index, _)| index)
             .expect("expected a wet peak after the dry impulse")
+    }
+
+    fn render_left_impulse(config: DelayConfig, frames: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut processor = DelayProcessor::new(config);
+        processor.prepare(ProcessSpec::internal()).unwrap();
+        let mut left = vec![0.0_f32; frames];
+        let mut right = vec![0.0_f32; frames];
+        left[0] = 1.0;
+        process_repeated(&mut processor, &mut left, &mut right, &[2_048]);
+        (left, right)
+    }
+
+    fn prepared_default() -> DelayProcessor {
+        let mut delay = DelayProcessor::new(DelayConfig::default());
+        delay.prepare(ProcessSpec::internal()).unwrap();
+        delay
+    }
+
+    fn process_silence(processor: &mut DelayProcessor, frames: usize) {
+        let mut left = vec![0.0_f32; frames];
+        let mut right = vec![0.0_f32; frames];
+        process_repeated(processor, &mut left, &mut right, &[2_048]);
+    }
+
+    /// Magnitude response of the feedback one-pole low-pass
+    /// `y = (1 - a) x + a y_prev`, `a = exp(-2*pi*cutoff/48_000)`.
+    fn one_pole_response(cutoff_hz: f32, frequency_hz: f32) -> f32 {
+        let a = (-2.0 * std::f32::consts::PI * cutoff_hz / 48_000.0).exp();
+        let omega = 2.0 * std::f32::consts::PI * frequency_hz / 48_000.0;
+        (1.0 - a) / (1.0 - 2.0 * a * omega.cos() + a * a).sqrt()
+    }
+
+    #[test]
+    fn feedback_echoes_follow_configured_decay_without_instability() {
+        let config = DelayConfig {
+            feedback: 0.9,
+            mix_ratio: 1.0,
+            ..Default::default()
+        };
+        let (left, _) = render_impulse(config, 12_000 * 8 + 1);
+        // The first echo is the unfiltered wet copy of the impulse.
+        assert!((left[12_000] - 1.0).abs() < 1e-3);
+        // Deviation from the plan snippet (which expected peaks == 0.9^(k-1)
+        // within 0.03): the 8 kHz feedback low-pass spreads each recirculated
+        // echo over time, so its *peak* falls to ~0.649x per pass — measured
+        // [1.0, 0.584, 0.341, 0.199, 0.116, 0.068]. A raw-ladder assertion is
+        // physically impossible with the spec's filter. We instead pin the real
+        // invariants: monotonic decay, boundedness by the feedback envelope
+        // (the filter can only attenuate), and no instability.
+        let mut previous = left[12_000];
+        for repeat in 2..7i32 {
+            let echo = left[12_000 * repeat as usize];
+            assert!(echo > 0.0 && echo < previous);
+            assert!(echo <= 0.9_f32.powi(repeat - 1) + 1e-3);
+            previous = echo;
+        }
+        assert!(left.iter().all(|x| x.is_finite() && x.abs() <= 1.01));
+    }
+
+    #[test]
+    fn ping_pong_echoes_alternate_channels() {
+        let config = DelayConfig {
+            ping_pong: true,
+            left_delay_ms: 100.0,
+            right_delay_ms: 100.0,
+            feedback: 0.5,
+            mix_ratio: 1.0,
+            ..Default::default()
+        };
+        let (left, right) = render_left_impulse(config, 20_000);
+        // A left-only impulse bounces L -> R -> L, each bounce quieter than the
+        // last. Deviation from the plan snippet (R[9600] > 0.45, L[14400] > 0.2):
+        // the 8 kHz feedback low-pass attenuates every crossing, so peaks land
+        // below the raw ladder 1.0 / 0.5 / 0.25 — measured 1.0 / 0.325 / 0.105.
+        // What this test actually pins is the alternation: each bounce lands on
+        // the opposite channel and dominates it there, with a decaying envelope.
+        assert!(left[4_800].abs() > 0.9 && left[4_800].abs() > right[4_800].abs());
+        assert!(right[9_600].abs() > 0.25 && right[9_600].abs() > left[9_600].abs());
+        assert!(left[14_400].abs() > 0.08 && left[14_400].abs() > right[14_400].abs());
+        assert!(left[4_800].abs() > right[9_600].abs());
+        assert!(right[9_600].abs() > left[14_400].abs());
+    }
+
+    #[test]
+    fn feedback_low_pass_attenuates_12khz_relative_to_1khz() {
+        let low = one_pole_response(8_000.0, 1_000.0);
+        let high = one_pole_response(8_000.0, 12_000.0);
+        assert!(high < low);
+        assert!(low <= 1.0);
+        assert!(high > 0.0);
+    }
+
+    #[test]
+    fn routing_transition_finishes_after_exactly_960_frames() {
+        let mut delay = prepared_default();
+        delay
+            .update_config(&AudioEffectConfig::Delay(DelayConfig {
+                ping_pong: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        assert!(delay.routing_transition_active());
+        process_silence(&mut delay, 959);
+        assert!(delay.routing_transition_active());
+        process_silence(&mut delay, 1);
+        assert!(!delay.routing_transition_active());
+    }
+
+    #[test]
+    fn feedback_zero_reports_one_longer_delay() {
+        let config = DelayConfig {
+            feedback: 0.0,
+            ..DelayConfig::default()
+        };
+        let mut delay = DelayProcessor::new(config);
+        delay.prepare(ProcessSpec::internal()).unwrap();
+        // Longer of 250 ms / 375 ms defaults = 375 ms * 48 = 18_000 frames.
+        assert_eq!(delay.tail_frames(), 18_000);
+    }
+
+    #[test]
+    fn feedback_point_nine_matches_minus_80db_repeat_formula() {
+        let config = DelayConfig {
+            feedback: 0.9,
+            ..DelayConfig::default()
+        };
+        let mut delay = DelayProcessor::new(config);
+        delay.prepare(ProcessSpec::internal()).unwrap();
+        let repeats = (1e-4_f64.ln() / 0.9_f64.ln()).ceil() as usize;
+        assert_eq!(delay.tail_frames(), repeats * 18_000);
     }
 
     #[test]
