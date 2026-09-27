@@ -12,3 +12,4 @@ pub use compressor::*;
 pub use config::*;
 pub use processor::*;
 pub use smoothing::*;
+pub use true_peak_limiter::*;
