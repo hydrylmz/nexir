@@ -38,7 +38,7 @@
 - Consumes: `CompressorConfig`, `DetectorMode`, `AudioProcessor`, `ProcessSpec`, and smoothers from the foundation.
 - Produces: `CompressorProcessor::new`, `gain_reduction_db`, and `AudioProcessor` implementation.
 
-- [ ] **Step 1: Write failing mathematical and behavior tests**
+- [x] **Step 1: Write failing mathematical and behavior tests**
 
 ```rust
 #[test]
@@ -64,23 +64,23 @@ fn stereo_linking_preserves_channel_ratio() {
 
 Define `prepared_default()` in the test module by constructing `CompressorProcessor::new(CompressorConfig::default())`, calling `prepare(ProcessSpec::internal())`, and returning it. Add named tests `ratio_one_is_unity`, `settled_full_scale_matches_minus_fifteen_dbfs`, `attack_reduces_and_release_restores_gain`, `peak_reacts_faster_than_rms`, `soft_knee_is_continuous_at_both_edges`, `silence_denormals_and_non_finite_input_stay_finite`, `legal_partitions_match_one_block_within_1e_6`, and `reset_repeats_the_same_render`. The partition test renders the same 48,000-frame deterministic stereo vector once in 2,048-frame chunks and once with repeating `[1, 17, 511, 2_048]` chunks, then compares every output sample; the reset test renders, resets, rerenders the same input, and requires exact equality.
 
-- [ ] **Step 2: Run and confirm the processor is absent**
+- [x] **Step 2: Run and confirm the processor is absent**
 
 Run: `cargo test -p nexir --lib audio::effects::compressor`
 
 Expected: FAIL because `compressor.rs`/`CompressorProcessor` do not exist.
 
-- [ ] **Step 3: Implement the transfer function and processing loop**
+- [x] **Step 3: Implement the transfer function and processing loop**
 
 Implement peak input `max(abs(L), abs(R))`, RMS power integration at 10 ms, detector-mode crossfade over 960 samples, attack/release envelope coefficients, dB conversion with `1e-12` floor, exact soft-knee equation, makeup gain, one shared channel gain, and 20 ms parameter smoothers. `update_config` rejects the wrong enum variant and changes targets without resetting state. Latency and tail return zero.
 
-- [ ] **Step 4: Run focused tests**
+- [x] **Step 4: Run focused tests**
 
 Run: `cargo test -p nexir --lib audio::effects::compressor`
 
 Expected: PASS for every transfer, transient, linking, finite-output, partition, and reset case.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/audio/effects/compressor.rs src/audio/effects/mod.rs
@@ -98,7 +98,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 - Consumes: completed `CompressorProcessor`.
 - Produces: chain preparation and scalar updates for compressor slots.
 
-- [ ] **Step 1: Add a failing chain integration test**
+- [x] **Step 1: Add a failing chain integration test**
 
 ```rust
 #[test]
@@ -116,23 +116,23 @@ fn compressor_slot_prepares_processes_and_updates_in_place() {
 }
 ```
 
-- [ ] **Step 2: Run and observe unsupported variant**
+- [x] **Step 2: Run and observe unsupported variant**
 
 Run: `cargo test -p nexir --lib audio::effects::chain::tests::compressor_slot_prepares_processes_and_updates_in_place`
 
 Expected: FAIL with unsupported effect/factory variant.
 
-- [ ] **Step 3: Add the factory arm and typed update path**
+- [x] **Step 3: Add the factory arm and typed update path**
 
 Construct, prepare, and bypass-wrap `CompressorProcessor` for the compressor enum arm. Preserve all existing legacy behavior and wrong-type errors.
 
-- [ ] **Step 4: Run compressor and chain suites**
+- [x] **Step 4: Run compressor and chain suites**
 
 Run: `cargo test -p nexir --lib audio::effects::compressor && cargo test -p nexir --lib audio::effects::chain`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/audio/effects/chain.rs
@@ -140,3 +140,10 @@ git commit -m "feat(audio): register compressor processor
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>"
 ```
+
+---
+
+## Execution notes
+
+- **Status:** complete. Commits `1c48c6f` (Task 1: processor + module export) and `ec04b90` (Task 2: chain-factory registration). Focused `audio::effects` suite 66/66 PASS; full `nexir` lib 356/356 PASS.
+- **Block-size adaptation (Task 2 Step 1):** the chain-level test drives the sustained 0 dBFS signal through repeated legal 1,024-frame blocks instead of one 48,000-frame `process` call. `AudioEffectChain::process` asserts a block length within `1..=max_block_frames` (2,048), so the single-shot form in the snippet above would panic at the chain boundary. The processor's own tests still exercise the 48,000-frame single-call form directly, where no chain assertion applies. The test also asserts the wrong-variant (`LegacySoftLimiter`) update is rejected.
