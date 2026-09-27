@@ -1,6 +1,7 @@
 use super::bypass::BypassedProcessor;
 use super::compressor::CompressorProcessor;
 use super::config::{AudioEffectChainConfig, AudioEffectConfig, AudioEffectId};
+use super::delay::DelayProcessor;
 use super::true_peak_limiter::TruePeakLimiterProcessor;
 use super::processor::{
     sanitize_sample, AudioProcessError, AudioProcessor, ProcessSpec, MAX_TAIL_FRAMES,
@@ -150,7 +151,7 @@ fn processor_for_config(
             Err(AudioProcessError::UnsupportedEffect("noise_reduction"))
         }
         AudioEffectConfig::Reverb(_) => Err(AudioProcessError::UnsupportedEffect("reverb")),
-        AudioEffectConfig::Delay(_) => Err(AudioProcessError::UnsupportedEffect("delay")),
+        AudioEffectConfig::Delay(config) => Ok(Box::new(DelayProcessor::new(config.clone()))),
     }
 }
 
@@ -191,7 +192,7 @@ impl AudioProcessor for LegacySoftLimiterProcessor {
 mod tests {
     use super::*;
     use crate::audio::effects::{
-        AudioEffectKind, AudioEffectSlot, CompressorConfig, NoiseReductionConfig,
+        AudioEffectKind, AudioEffectSlot, CompressorConfig, DelayConfig, NoiseReductionConfig,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -626,5 +627,38 @@ mod tests {
         // disabled would tear the export's compensation on every toggle.
         chain.set_enabled(id, false).unwrap();
         assert_eq!(chain.latency_frames(), 248);
+    }
+
+    #[test]
+    fn enabled_delay_contributes_tail_and_updates_without_reprepare() {
+        let mut config = AudioEffectChainConfig::default();
+        let id = config.add(AudioEffectKind::Delay).unwrap();
+        let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+        let before = chain.tail_frames();
+        let mut next = DelayConfig::default();
+        next.feedback = 0.8;
+        chain
+            .update_slot(id, &AudioEffectConfig::Delay(next))
+            .unwrap();
+        assert!(chain.tail_frames() > before);
+    }
+
+    #[test]
+    fn chain_caps_multiple_long_tails_at_1440000_frames() {
+        let mut config = AudioEffectChainConfig::default();
+        let first = config.add(AudioEffectKind::Delay).unwrap();
+        let second = config.add(AudioEffectKind::Delay).unwrap();
+        let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+        // Two maximum-length, high-feedback delays each estimate a multi-second
+        // tail; summed they dwarf the 30 s (1,440,000-frame) aggregate ceiling.
+        let long = || AudioEffectConfig::Delay(DelayConfig {
+            left_delay_ms: 2_000.0,
+            right_delay_ms: 2_000.0,
+            feedback: 0.9,
+            ..Default::default()
+        });
+        chain.update_slot(first, &long()).unwrap();
+        chain.update_slot(second, &long()).unwrap();
+        assert_eq!(chain.tail_frames(), 1_440_000);
     }
 }
