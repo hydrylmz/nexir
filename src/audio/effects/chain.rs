@@ -1,4 +1,5 @@
 use super::bypass::BypassedProcessor;
+use super::compressor::CompressorProcessor;
 use super::config::{AudioEffectChainConfig, AudioEffectConfig, AudioEffectId};
 use super::processor::{
     sanitize_sample, AudioProcessError, AudioProcessor, ProcessSpec, MAX_TAIL_FRAMES,
@@ -138,7 +139,9 @@ fn processor_for_config(
 ) -> Result<Box<dyn AudioProcessor>, AudioProcessError> {
     match config {
         AudioEffectConfig::LegacySoftLimiter => Ok(Box::new(LegacySoftLimiterProcessor)),
-        AudioEffectConfig::Compressor(_) => Err(AudioProcessError::UnsupportedEffect("compressor")),
+        AudioEffectConfig::Compressor(config) => {
+            Ok(Box::new(CompressorProcessor::new(config.clone())))
+        }
         AudioEffectConfig::TruePeakLimiter(_) => {
             Err(AudioProcessError::UnsupportedEffect("true_peak_limiter"))
         }
@@ -186,7 +189,9 @@ impl AudioProcessor for LegacySoftLimiterProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::effects::{AudioEffectSlot, CompressorConfig};
+    use crate::audio::effects::{
+        AudioEffectKind, AudioEffectSlot, CompressorConfig, TruePeakLimiterConfig,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -522,11 +527,11 @@ mod tests {
         unsupported.slots.push(AudioEffectSlot {
             id: AudioEffectId(0),
             enabled: true,
-            effect: AudioEffectConfig::Compressor(CompressorConfig::default()),
+            effect: AudioEffectConfig::TruePeakLimiter(TruePeakLimiterConfig::default()),
         });
         assert!(matches!(
             AudioEffectChain::prepare(&unsupported, ProcessSpec::internal()),
-            Err(AudioProcessError::UnsupportedEffect("compressor"))
+            Err(AudioProcessError::UnsupportedEffect("true_peak_limiter"))
         ));
         let mut duplicate = AudioEffectChainConfig::legacy_default_master();
         duplicate.slots.push(duplicate.slots[0].clone());
@@ -573,5 +578,36 @@ mod tests {
         let mut right = [f32::NEG_INFINITY, 0.0];
         chain.process(&mut left, &mut right);
         assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn compressor_slot_prepares_processes_and_updates_in_place() {
+        let mut config = AudioEffectChainConfig::default();
+        let id = config.add(AudioEffectKind::Compressor).unwrap();
+        let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+
+        // Drive a sustained 0 dBFS signal through legal-sized blocks until the
+        // detector settles; the default compressor pulls this well below unity.
+        let mut settled = 1.0f32;
+        for _ in 0..64 {
+            let mut left = vec![1.0f32; 1_024];
+            let mut right = left.clone();
+            chain.process(&mut left, &mut right);
+            settled = left[left.len() - 1];
+        }
+        assert!(
+            settled < 0.5,
+            "compressor slot did not reduce a sustained 0 dBFS input (settled at {settled})"
+        );
+
+        // The typed update path accepts a matching variant and rejects a mismatch.
+        let mut replacement = CompressorConfig::default();
+        replacement.ratio = 1.0;
+        chain
+            .update_slot(id, &AudioEffectConfig::Compressor(replacement))
+            .unwrap();
+        assert!(chain
+            .update_slot(id, &AudioEffectConfig::LegacySoftLimiter)
+            .is_err());
     }
 }
