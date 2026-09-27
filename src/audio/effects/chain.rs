@@ -1,6 +1,7 @@
 use super::bypass::BypassedProcessor;
 use super::compressor::CompressorProcessor;
 use super::config::{AudioEffectChainConfig, AudioEffectConfig, AudioEffectId};
+use super::true_peak_limiter::TruePeakLimiterProcessor;
 use super::processor::{
     sanitize_sample, AudioProcessError, AudioProcessor, ProcessSpec, MAX_TAIL_FRAMES,
 };
@@ -142,8 +143,8 @@ fn processor_for_config(
         AudioEffectConfig::Compressor(config) => {
             Ok(Box::new(CompressorProcessor::new(config.clone())))
         }
-        AudioEffectConfig::TruePeakLimiter(_) => {
-            Err(AudioProcessError::UnsupportedEffect("true_peak_limiter"))
+        AudioEffectConfig::TruePeakLimiter(config) => {
+            Ok(Box::new(TruePeakLimiterProcessor::new(config.clone())))
         }
         AudioEffectConfig::NoiseReduction(_) => {
             Err(AudioProcessError::UnsupportedEffect("noise_reduction"))
@@ -190,7 +191,7 @@ impl AudioProcessor for LegacySoftLimiterProcessor {
 mod tests {
     use super::*;
     use crate::audio::effects::{
-        AudioEffectKind, AudioEffectSlot, CompressorConfig, TruePeakLimiterConfig,
+        AudioEffectKind, AudioEffectSlot, CompressorConfig, NoiseReductionConfig,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -524,14 +525,17 @@ mod tests {
     #[test]
     fn unsupported_effect_and_duplicate_ids_are_rejected() {
         let mut unsupported = AudioEffectChainConfig::default();
+        // Noise reduction is still unregistered, so it stands in as the
+        // unsupported-variant probe now that the true-peak limiter has a
+        // factory arm.
         unsupported.slots.push(AudioEffectSlot {
             id: AudioEffectId(0),
             enabled: true,
-            effect: AudioEffectConfig::TruePeakLimiter(TruePeakLimiterConfig::default()),
+            effect: AudioEffectConfig::NoiseReduction(NoiseReductionConfig::default()),
         });
         assert!(matches!(
             AudioEffectChain::prepare(&unsupported, ProcessSpec::internal()),
-            Err(AudioProcessError::UnsupportedEffect("true_peak_limiter"))
+            Err(AudioProcessError::UnsupportedEffect("noise_reduction"))
         ));
         let mut duplicate = AudioEffectChainConfig::legacy_default_master();
         duplicate.slots.push(duplicate.slots[0].clone());
@@ -609,5 +613,18 @@ mod tests {
         assert!(chain
             .update_slot(id, &AudioEffectConfig::LegacySoftLimiter)
             .is_err());
+    }
+
+    #[test]
+    fn true_peak_limiter_slot_adds_248_frames_without_bypass_shift() {
+        let mut config = AudioEffectChainConfig::default();
+        let id = config.add(AudioEffectKind::TruePeakLimiter).unwrap();
+        let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+        assert_eq!(chain.latency_frames(), 248);
+        // Disabling the slot bypasses the audio but the delay line still runs,
+        // so the reported latency must not move — a chain that reported 0 while
+        // disabled would tear the export's compensation on every toggle.
+        chain.set_enabled(id, false).unwrap();
+        assert_eq!(chain.latency_frames(), 248);
     }
 }
