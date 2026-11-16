@@ -1,10 +1,67 @@
 use crate::history::HistoryState;
+use crate::layout::keyframe_editor::keyframe_toggle_button;
 use egui::{Color32, RichText, Ui};
+use nexir::audio::effects::{AudioEffectConfig, AudioEffectId, AudioEffectKind};
 use nexir::project::Project;
-use nexir::timeline::ids::ClipId;
 use nexir::timeline::keyframe::{AnimParam, InterpMode};
 use nexir::timeline::transform::{BlendMode, CropRect};
-use crate::layout::keyframe_editor::keyframe_toggle_button;
+
+const PUBLIC_EFFECT_KINDS: [AudioEffectKind; 5] = [
+    AudioEffectKind::Compressor,
+    AudioEffectKind::TruePeakLimiter,
+    AudioEffectKind::NoiseReduction,
+    AudioEffectKind::Reverb,
+    AudioEffectKind::Delay,
+];
+
+fn effect_label(kind: AudioEffectKind) -> &'static str {
+    match kind {
+        AudioEffectKind::Compressor => "Compressor",
+        AudioEffectKind::TruePeakLimiter => "True-Peak Limiter",
+        AudioEffectKind::NoiseReduction => "Noise Reduction",
+        AudioEffectKind::Reverb => "Reverb",
+        AudioEffectKind::Delay => "Stereo Delay",
+    }
+}
+
+fn effect_kind(effect: &AudioEffectConfig) -> AudioEffectKind {
+    match effect {
+        AudioEffectConfig::Compressor(_) => AudioEffectKind::Compressor,
+        AudioEffectConfig::TruePeakLimiter(_) => AudioEffectKind::TruePeakLimiter,
+        AudioEffectConfig::NoiseReduction(_) => AudioEffectKind::NoiseReduction,
+        AudioEffectConfig::Reverb(_) => AudioEffectKind::Reverb,
+        AudioEffectConfig::Delay(_) => AudioEffectKind::Delay,
+        AudioEffectConfig::LegacySoftLimiter => AudioEffectKind::TruePeakLimiter,
+    }
+}
+
+#[cfg(test)]
+mod master_effect_tests {
+    use super::*;
+    use nexir::audio::effects::AudioEffectChainConfig;
+
+    #[test]
+    fn public_effect_menu_excludes_legacy_compatibility_effect() {
+        assert_eq!(PUBLIC_EFFECT_KINDS.len(), 5);
+        assert!(PUBLIC_EFFECT_KINDS.iter().all(|kind| matches!(
+            kind,
+            AudioEffectKind::Compressor
+                | AudioEffectKind::TruePeakLimiter
+                | AudioEffectKind::NoiseReduction
+                | AudioEffectKind::Reverb
+                | AudioEffectKind::Delay
+        )));
+    }
+
+    #[test]
+    fn effect_kind_maps_each_public_effect() {
+        let mut chain = AudioEffectChainConfig::default();
+        for kind in PUBLIC_EFFECT_KINDS {
+            let id = chain.add(kind).unwrap();
+            assert_eq!(effect_kind(&chain.slot_mut(id).unwrap().effect), kind);
+        }
+    }
+}
 
 pub struct InspectorState {
     // Local edit copies — written back to the project on change
@@ -276,6 +333,9 @@ fn draw_inner(
         if let Some(v) = kf.eval(clip_id, AnimParam::Volume, playhead_pts) { state.volume = v * 100.0; }
         if let Some(v) = kf.eval(clip_id, AnimParam::Pan, playhead_pts) { state.pan = v * 100.0; }
     }
+
+    draw_master_audio_effects(ui, project, history);
+    ui.add_space(8.0);
 
     match selected_clip {
         None => {
@@ -1282,5 +1342,105 @@ fn draw_inner(
                 });
             }
         }
+    }
+}
+
+fn draw_master_audio_effects(ui: &mut Ui, project: &mut Project, history: &mut HistoryState) {
+    let mut candidate = project.master_audio_effects.clone();
+    let mut changed = false;
+
+    ui.collapsing("Master Audio Effects", |ui| {
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_source("master_effect_add")
+                .selected_text("Add effect…")
+                .show_ui(ui, |ui| {
+                    for kind in PUBLIC_EFFECT_KINDS {
+                        if ui.selectable_label(false, effect_label(kind)).clicked() {
+                            if candidate.add(kind).is_ok() {
+                                changed = true;
+                            }
+                            ui.close_menu();
+                        }
+                    }
+                });
+            if candidate.slots.is_empty() {
+                ui.label(RichText::new("No master effects").weak());
+            }
+        });
+
+        let ids: Vec<AudioEffectId> = candidate.slots.iter().map(|slot| slot.id).collect();
+        for (index, id) in ids.into_iter().enumerate() {
+            let Some(slot) = candidate.slots.get(index) else { continue; };
+            let title = effect_label(effect_kind(&slot.effect));
+            let mut remove = false;
+            let mut move_up = false;
+            let mut move_down = false;
+            let mut slot_changed = false;
+            let mut enabled = slot.enabled;
+            let mut effect = slot.effect.clone();
+
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut enabled, "");
+                    ui.label(RichText::new(title).strong());
+                    if ui.small_button("↑").clicked() && index > 0 { move_up = true; }
+                    if ui.small_button("↓").clicked() && index + 1 < candidate.slots.len() { move_down = true; }
+                    if ui.small_button("Remove").clicked() { remove = true; }
+                });
+
+                if enabled != slot.enabled { slot_changed = true; }
+                match &mut effect {
+                    AudioEffectConfig::Compressor(config) => {
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.threshold_db, -60.0..=0.0).text("Threshold dB")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.ratio, 1.0..=20.0).text("Ratio")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.attack_ms, 0.1..=200.0).text("Attack ms")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.release_ms, 10.0..=2000.0).text("Release ms")).changed();
+                    }
+                    AudioEffectConfig::TruePeakLimiter(config) => {
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.ceiling_dbtp, -12.0..=0.0).text("Ceiling dBTP")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.release_ms, 20.0..=1000.0).text("Release ms")).changed();
+                    }
+                    AudioEffectConfig::NoiseReduction(config) => {
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.threshold_above_estimate_db, -10.0..=30.0).text("Threshold dB")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.maximum_reduction_db, 0.0..=40.0).text("Max reduction dB")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.mix_ratio, 0.0..=1.0).text("Mix")).changed();
+                    }
+                    AudioEffectConfig::Reverb(config) => {
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.room_size, 0.0..=1.0).text("Room size")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.damping, 0.0..=1.0).text("Damping")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.mix_ratio, 0.0..=1.0).text("Mix")).changed();
+                    }
+                    AudioEffectConfig::Delay(config) => {
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.left_delay_ms, 1.0..=2000.0).text("Left ms")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.right_delay_ms, 1.0..=2000.0).text("Right ms")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.feedback, 0.0..=0.9).text("Feedback")).changed();
+                        slot_changed |= ui.add(egui::Slider::new(&mut config.mix_ratio, 0.0..=1.0).text("Mix")).changed();
+                        slot_changed |= ui.checkbox(&mut config.ping_pong, "Ping-pong").changed();
+                    }
+                    AudioEffectConfig::LegacySoftLimiter => {
+                        ui.label(RichText::new("Legacy compatibility effect").weak());
+                    }
+                }
+            });
+
+            if remove {
+                if candidate.remove(id).is_ok() { changed = true; }
+            } else if move_up {
+                if candidate.move_slot(id, index - 1).is_ok() { changed = true; }
+            } else if move_down {
+                if candidate.move_slot(id, index + 1).is_ok() { changed = true; }
+            } else if slot_changed {
+                if let Some(slot) = candidate.slot_mut(id) {
+                    slot.enabled = enabled;
+                    slot.effect = effect;
+                    changed = true;
+                }
+            }
+        }
+    });
+
+    if changed && candidate.validate().is_ok() {
+        history.record(project);
+        project.master_audio_effects = candidate;
     }
 }
