@@ -187,3 +187,15 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
 - No production or test implementation was added because repository-only
   automation cannot prove audible output or real desktop input. Continue with
   the external interactive harness when available.
+
+## Checkpoint — 2026-11-17 (autonomous continuation)
+
+- Re-read the roadmap and active plan files: all approved implementation work
+  is complete; no approved/incomplete code task is available to select.
+- The sole remaining incomplete item is physical-device playback plus
+  interactive desktop acceptance, which requires an external deterministic
+  desktop/audio harness and cannot be completed or proven by repository-only
+  automation.
+- Preserved all pre-existing user changes and added no production or test code.
+- Resume with the external interactive harness; do not mark the acceptance
+  item complete from headless tests or stream initialization alone.
