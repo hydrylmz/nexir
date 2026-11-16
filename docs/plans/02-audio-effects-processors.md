@@ -2,7 +2,7 @@
 
 ## Status
 
-Compressor, true-peak limiter, and stereo delay are implemented. Noise reduction is the next task. Reverb follows it.
+Compressor, true-peak limiter, stereo delay, noise reduction, and stereo reverb are implemented and registered. The cross-effect gate is verified.
 
 ## Sequence
 
@@ -24,6 +24,8 @@ Compressor, true-peak limiter, and stereo delay are implemented. Noise reduction
 
 - Prepare a representative chain containing all five production effects.
 - Verify summed latency, bounded tail, disabled-slot latency, config updates, and zero processing allocations.
+
+Status: complete.
 
 ## Files
 

@@ -195,10 +195,37 @@ mod tests {
     use super::*;
     use crate::audio::effects::{
         AudioEffectKind, AudioEffectSlot, CompressorConfig, DelayConfig, NoiseReductionConfig,
-        ReverbConfig,
+        ReverbConfig, TruePeakLimiterConfig,
     };
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    struct CountingAllocator;
+
+    thread_local! {
+        static COUNT_PROCESS_ALLOCATIONS: Cell<bool> = const { Cell::new(false) };
+        static PROCESS_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            COUNT_PROCESS_ALLOCATIONS.with(|enabled| {
+                if enabled.get() {
+                    PROCESS_ALLOCATIONS.with(|count| count.set(count.get() + 1));
+                }
+            });
+            System.alloc(layout)
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            System.dealloc(pointer, layout);
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
 
     struct TestProcessor {
         latency: usize,
@@ -663,6 +690,89 @@ mod tests {
         left[0] = 1.0;
         right[0] = 1.0;
         chain.process(&mut left, &mut right);
+        assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn cross_effect_gate_preserves_timing_updates_configs_and_allocates_nothing() {
+        let mut config = AudioEffectChainConfig::default();
+        let compressor = config.add(AudioEffectKind::Compressor).unwrap();
+        let limiter = config.add(AudioEffectKind::TruePeakLimiter).unwrap();
+        let noise_reduction = config.add(AudioEffectKind::NoiseReduction).unwrap();
+        let reverb = config.add(AudioEffectKind::Reverb).unwrap();
+        let delay = config.add(AudioEffectKind::Delay).unwrap();
+        let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+
+        assert_eq!(chain.latency_frames(), 1_016);
+        assert!(chain.tail_frames() > 0);
+        assert!(chain.tail_frames() <= MAX_TAIL_FRAMES);
+
+        chain.set_enabled(noise_reduction, false).unwrap();
+        assert_eq!(chain.latency_frames(), 1_016);
+        chain.set_enabled(noise_reduction, true).unwrap();
+
+        chain
+            .update_slot(
+                compressor,
+                &AudioEffectConfig::Compressor(CompressorConfig {
+                    ratio: 2.0,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        chain
+            .update_slot(
+                limiter,
+                &AudioEffectConfig::TruePeakLimiter(TruePeakLimiterConfig {
+                    ceiling_dbtp: -2.0,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        chain
+            .update_slot(
+                noise_reduction,
+                &AudioEffectConfig::NoiseReduction(NoiseReductionConfig {
+                    maximum_reduction_db: 12.0,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        chain
+            .update_slot(
+                reverb,
+                &AudioEffectConfig::Reverb(ReverbConfig {
+                    damping: 0.8,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        chain
+            .update_slot(
+                delay,
+                &AudioEffectConfig::Delay(DelayConfig {
+                    feedback: 0.2,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+
+        let mut left = [0.0f32; 256];
+        let mut right = [0.0f32; 256];
+        left[0] = 1.0;
+        right[0] = 1.0;
+        for _ in 0..8 {
+            chain.process(&mut left, &mut right);
+        }
+
+        PROCESS_ALLOCATIONS.with(|count| count.set(0));
+        COUNT_PROCESS_ALLOCATIONS.with(|enabled| enabled.set(true));
+        for _ in 0..32 {
+            chain.process(&mut left, &mut right);
+        }
+        COUNT_PROCESS_ALLOCATIONS.with(|enabled| enabled.set(false));
+        let allocations = PROCESS_ALLOCATIONS.with(Cell::get);
+        assert_eq!(allocations, 0, "processing allocated {allocations} times");
         assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
     }
 

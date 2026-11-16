@@ -14,11 +14,10 @@
 - Compressor and chain registration.
 - True-peak meter, lookahead limiter, and chain registration.
 - Stereo delay, feedback, ping-pong routing, time transitions, and registration.
+- Cross-effect gate covering the five production effects, timing, tails, updates, and processing allocations.
 
 ## Incomplete
 
-- Finish and verify spectral noise reduction, then register it in the chain.
-- Implement and register stereo reverb.
 - Integrate the shared chain into export.
 - Integrate the shared chain into real-time preview.
 - Add master-effects UI and transactional undo/redo.
