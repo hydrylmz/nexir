@@ -66,3 +66,22 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
 - The remaining incomplete item is therefore still environment-dependent and
   must be completed with a controlled media fixture plus interactive playback
   verification.
+
+## Checkpoint — 2026-11-17 (autonomous follow-up)
+
+- Re-ran the preview boundary checks: `audio::output_stream` 6/6 passed,
+  `audio::ring_buffer` had no matching tests, and the display-free UI suite
+  passed 16/16.
+- Windows reports three healthy audio endpoints (Realtek High Definition
+  Audio, NVIDIA High Definition Audio, and USB Ses Aygıtı), but endpoint
+  enumeration alone does not prove audible playback or UI interaction.
+- `cargo fmt --check` remains blocked by pre-existing formatting differences in
+  unrelated user-owned UI files, especially `ui/src/layout/viewport.rs`,
+  `ui/src/layout/timeline.rs`, and other UI modules. No formatting was applied
+  to those files.
+- No deterministic desktop automation/fixture runner is present in the
+  repository, so the physical-device and interactive UI acceptance step remains
+  an external-environment blocker rather than a code defect.
+- Resume here with a controlled media fixture and an interactive desktop
+  harness; do not mark the final incomplete item complete from headless tests
+  alone.
