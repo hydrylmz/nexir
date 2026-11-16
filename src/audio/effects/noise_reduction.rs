@@ -19,6 +19,8 @@ const OVERLAP: usize = FFT_SIZE / HOP;
 const LATENCY: usize = FFT_SIZE - HOP;
 /// One-sided spectrum length (DC … Nyquist).
 const NUM_BINS: usize = FFT_SIZE / 2 + 1;
+/// 100 ms at 48 kHz rounded up to complete 256-frame analysis hops.
+const ESTIMATOR_HOPS: usize = 19;
 
 /// Periodic square-root-Hann window of length [`FFT_SIZE`].
 ///
@@ -98,8 +100,8 @@ impl WolaStereo {
             spec_r: vec![Complex32::new(0.0, 0.0); FFT_SIZE],
             acc_l: vec![0.0; FFT_SIZE],
             acc_r: vec![0.0; FFT_SIZE],
-            out_l: VecDeque::with_capacity(FFT_SIZE + HOP),
-            out_r: VecDeque::with_capacity(FFT_SIZE + HOP),
+            out_l: VecDeque::with_capacity(MAX_BLOCK_FRAMES + HOP),
+            out_r: VecDeque::with_capacity(MAX_BLOCK_FRAMES + HOP),
             write_pos: 0,
             filled: 0,
         };
@@ -144,17 +146,14 @@ impl WolaStereo {
     /// Analyse the current [`FFT_SIZE`]-sample window with no spectral gain
     /// (identity), synthesise it, and overlap-add [`HOP`] finished output
     /// samples onto each channel's output queue.
-    fn synthesize(&mut self) {
-        self.process_frame(|_, _| {});
+    fn synthesize(&mut self, gate: &mut SpectralGate) {
+        self.process_frame(gate);
     }
 
     /// As [`synthesize`](Self::synthesize) but applies `gain` to each spectral
     /// pair before the inverse transform. `gain(spec_l, spec_r)` sees both
     /// one-sided spectra ([`NUM_BINS`] bins) and may modify them in place.
-    fn process_frame<F>(&mut self, mut gain: F)
-    where
-        F: FnMut(&mut [Complex32], &mut [Complex32]),
-    {
+    fn process_frame(&mut self, gate: &mut SpectralGate) {
         // Windowed copy of the input ring into the complex spectra buffers,
         // oldest sample (at `write_pos`) first.
         for n in 0..FFT_SIZE {
@@ -172,7 +171,7 @@ impl WolaStereo {
 
         // Hand the caller the one-sided spectra; mirror the conjugate half back
         // so the inverse transform stays real.
-        gain(&mut self.spec_l[..NUM_BINS], &mut self.spec_r[..NUM_BINS]);
+        gate.apply(&mut self.spec_l[..NUM_BINS], &mut self.spec_r[..NUM_BINS]);
         for bin in 1..(NUM_BINS - 1) {
             self.spec_l[FFT_SIZE - bin] = self.spec_l[bin].conj();
             self.spec_r[FFT_SIZE - bin] = self.spec_r[bin].conj();
@@ -239,6 +238,7 @@ pub struct NoiseReductionProcessor {
     config: NoiseReductionConfig,
     prepared: bool,
     wola: WolaStereo,
+    gate: SpectralGate,
     /// Dry input delayed to align with the wet path's [`LATENCY`] frames.
     dry_l: VecDeque<f32>,
     dry_r: VecDeque<f32>,
@@ -250,9 +250,10 @@ impl NoiseReductionProcessor {
     pub fn new(config: NoiseReductionConfig) -> Self {
         let (dry_gain, wet_gain) = constant_power_gains(config.mix_ratio);
         Self {
-            config,
+            config: config.clone(),
             prepared: false,
             wola: WolaStereo::new(),
+            gate: SpectralGate::new(&config),
             dry_l: VecDeque::with_capacity(LATENCY + MAX_BLOCK_FRAMES),
             dry_r: VecDeque::with_capacity(LATENCY + MAX_BLOCK_FRAMES),
             dry_gain,
@@ -262,6 +263,7 @@ impl NoiseReductionProcessor {
 
     fn reset_state(&mut self) {
         self.wola.reset();
+        self.gate.reset();
         self.dry_l.clear();
         self.dry_r.clear();
         for _ in 0..LATENCY {
@@ -291,21 +293,13 @@ impl AudioProcessor for NoiseReductionProcessor {
             "audio block exceeds prepared maximum"
         );
         debug_assert!(self.prepared);
-        // Push every input sample into the WOLA (firing an analysis/synthesis at
-        // each hop boundary) BEFORE draining any output. The weighted-overlap-add
-        // only produces finished samples HOP at a time, so interleaving a pop
-        // after each push would let consumption lead production during start-up
-        // and inflate the realised group delay from LATENCY to the intrinsic
-        // `FFT_SIZE - 1`. Draining the whole block after the pushes keeps the
-        // realised delay at exactly LATENCY, matching the dry ring below.
         for (&l, &r) in left.iter().zip(right.iter()) {
             let input_left = sanitize_sample(l);
             let input_right = sanitize_sample(r);
             self.dry_l.push_back(input_left);
             self.dry_r.push_back(input_right);
             if self.wola.push_sample(input_left, input_right) {
-                // Task 1: identity spectral gain — perfect reconstruction.
-                self.wola.synthesize();
+                self.wola.synthesize(&mut self.gate);
             }
         }
         for (left, right) in left.iter_mut().zip(right.iter_mut()) {
@@ -327,6 +321,7 @@ impl AudioProcessor for NoiseReductionProcessor {
         let (dry_gain, wet_gain) = constant_power_gains(config.mix_ratio);
         self.dry_gain = dry_gain;
         self.wet_gain = wet_gain;
+        self.gate.update_config(config);
         self.config = config.clone();
         Ok(())
     }
@@ -518,5 +513,190 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn spectral_gate_attenuates_stationary_noise_after_estimator_warmup() {
+        let input = deterministic_noise(48_000);
+        let mut reducer = prepared_with(NoiseReductionConfig {
+            threshold_above_estimate_db: 0.0,
+            maximum_reduction_db: 30.0,
+            mix_ratio: 1.0,
+            ..Default::default()
+        });
+        let (output, _) = render_and_flush(&mut reducer, &input, &input);
+        let start = 768 + 19 * HOP;
+        assert!(
+            rms(&output[start..]) < rms(&input[..output.len() - start]) * 0.75,
+            "noise was not attenuated after estimator warmup"
+        );
+    }
+
+    #[test]
+    fn spectral_gain_is_stereo_linked() {
+        let input = deterministic_noise(32_768);
+        let config = NoiseReductionConfig {
+            threshold_above_estimate_db: 0.0,
+            maximum_reduction_db: 30.0,
+            mix_ratio: 1.0,
+            ..Default::default()
+        };
+
+        let mut left_only = prepared_with(config.clone());
+        let (left_only_output, _) = render_and_flush(&mut left_only, &input, &vec![0.0; input.len()]);
+
+        let mut linked = prepared_with(config);
+        let (linked_output, _) = render_and_flush(&mut linked, &input, &input);
+
+        let start = 768 + 19 * HOP;
+        let left_only_rms = rms(&left_only_output[start..]);
+        let linked_rms = rms(&linked_output[start..]);
+        assert!((left_only_rms - linked_rms).abs() < 1e-4);
+    }
+
+    #[test]
+    fn output_is_independent_of_legal_block_partition() {
+        let input = deterministic_noise(24_576);
+        let config = NoiseReductionConfig {
+            threshold_above_estimate_db: 0.0,
+            maximum_reduction_db: 0.0,
+            mix_ratio: 1.0,
+            ..Default::default()
+        };
+
+        let mut reference = prepared_with(config.clone());
+        let (expected, _) = render_and_flush(&mut reference, &input, &input);
+
+        for &block in &[256usize, 1024, 2048] {
+            let mut partitioned = prepared_with(config.clone());
+            let mut actual = Vec::with_capacity(expected.len());
+            let mut source = input.clone();
+            source.resize(input.len() + partitioned.latency_frames(), 0.0);
+            let mut start = 0;
+            while start < source.len() {
+                let end = (start + block).min(source.len());
+                let mut left = source[start..end].to_vec();
+                let mut right = left.clone();
+                partitioned.process(&mut left, &mut right);
+                actual.extend_from_slice(&left);
+                start = end;
+            }
+
+            assert_eq!(actual.len(), expected.len());
+            for (index, (&actual, &expected)) in actual.iter().zip(expected.iter()).enumerate() {
+                assert!(
+                    (actual - expected).abs() < 1e-4,
+                    "block {block}, sample {index}: actual={actual} expected={expected}"
+                );
+            }
+        }
+    }
+}
+
+struct SpectralGate {
+    history: Vec<f32>,
+    estimate: Vec<f32>,
+    power: Vec<f32>,
+    smoothed_gains: Vec<f32>,
+    previous_gains: Vec<f32>,
+    history_pos: usize,
+    history_filled: usize,
+    threshold_db: f32,
+    maximum_reduction_db: f32,
+    attack_coefficient: f32,
+    release_coefficient: f32,
+    smoothing_radius: usize,
+}
+
+impl SpectralGate {
+    fn new(config: &NoiseReductionConfig) -> Self {
+        let mut gate = Self {
+            history: vec![0.0; ESTIMATOR_HOPS * NUM_BINS],
+            estimate: vec![0.0; NUM_BINS],
+            power: vec![0.0; NUM_BINS],
+            smoothed_gains: vec![1.0; NUM_BINS],
+            previous_gains: vec![1.0; NUM_BINS],
+            history_pos: 0,
+            history_filled: 0,
+            threshold_db: 0.0,
+            maximum_reduction_db: 0.0,
+            attack_coefficient: 0.0,
+            release_coefficient: 0.0,
+            smoothing_radius: 0,
+        };
+        gate.update_config(config);
+        gate
+    }
+
+    fn update_config(&mut self, config: &NoiseReductionConfig) {
+        self.threshold_db = config.threshold_above_estimate_db;
+        self.maximum_reduction_db = config.maximum_reduction_db;
+        self.attack_coefficient = smoothing_coefficient(config.gain_attack_ms);
+        self.release_coefficient = smoothing_coefficient(config.gain_release_ms);
+        self.smoothing_radius = config.frequency_smoothing_radius as usize;
+    }
+
+    fn reset(&mut self) {
+        self.history.fill(0.0);
+        self.estimate.fill(0.0);
+        self.power.fill(0.0);
+        self.smoothed_gains.fill(1.0);
+        self.previous_gains.fill(1.0);
+        self.history_pos = 0;
+        self.history_filled = 0;
+    }
+
+    fn apply(&mut self, spec_l: &mut [Complex32], spec_r: &mut [Complex32]) {
+        for bin in 0..NUM_BINS {
+            self.power[bin] = 0.5 * (spec_l[bin].norm_sqr() + spec_r[bin].norm_sqr());
+        }
+
+        if self.smoothing_radius > 0 {
+            for bin in 0..NUM_BINS {
+                let start = bin.saturating_sub(self.smoothing_radius);
+                let end = (bin + self.smoothing_radius + 1).min(NUM_BINS);
+                let mut sum = 0.0;
+                for value in &self.power[start..end] {
+                    sum += *value;
+                }
+                self.smoothed_gains[bin] = sum / (end - start) as f32;
+            }
+            self.power.copy_from_slice(&self.smoothed_gains);
+        }
+
+        let history_start = self.history_pos * NUM_BINS;
+        self.history[history_start..history_start + NUM_BINS].copy_from_slice(&self.power);
+        self.history_pos = (self.history_pos + 1) % ESTIMATOR_HOPS;
+        self.history_filled = (self.history_filled + 1).min(ESTIMATOR_HOPS);
+
+        for bin in 0..NUM_BINS {
+            let mut minimum = f32::INFINITY;
+            for frame in 0..self.history_filled {
+                minimum = minimum.min(self.history[frame * NUM_BINS + bin]);
+            }
+            let estimate = minimum.max(1e-20);
+            self.estimate[bin] = estimate;
+            let ratio_db = 10.0 * (self.power[bin] / estimate).max(1e-20).log10();
+            let target = if ratio_db <= self.threshold_db {
+                1.0
+            } else {
+                let reduction = (ratio_db - self.threshold_db).min(self.maximum_reduction_db);
+                10.0_f32.powf(-reduction / 20.0)
+            };
+            let coefficient = if target < self.previous_gains[bin] {
+                self.attack_coefficient
+            } else {
+                self.release_coefficient
+            };
+            let gain = coefficient * self.previous_gains[bin] + (1.0 - coefficient) * target;
+            self.smoothed_gains[bin] = gain;
+            self.previous_gains[bin] = gain;
+            spec_l[bin] *= gain;
+            spec_r[bin] *= gain;
+        }
+    }
+}
+
+fn smoothing_coefficient(time_ms: f32) -> f32 {
+    (-(HOP as f32) / (time_ms * 48.0)).exp()
 }
 

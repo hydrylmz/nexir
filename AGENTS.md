@@ -7,7 +7,7 @@ Nexir is a Rust GPU video editor. The workspace contains the `nexir` engine libr
 1. Check `git status --short --branch` before touching files.
 2. Read the relevant file in `docs/plans/`.
 3. Read `ARCHITECTURE.md` before broad source exploration.
-4. Use the codebase-memory index for structural queries and call chains when available.
+4. Use the codebase-memory MCP tools for structural queries and call chains before broad source searches; use the local CLI only when MCP tools are unavailable.
 5. Never discard dirty files, reset branches, or remove worktrees unless the user explicitly approves it.
 
 ## Commands
@@ -72,4 +72,30 @@ Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC test
 
 ## Indexing
 
-The repository uses codebase-memory. Check project existence and generation before structural exploration. Re-index after large source/module changes or plan cleanup. Use coverage checks before exhaustive or negative claims. Fall back to Glob/Grep for Markdown, literals, configs, and Git state.
+The repository uses codebase-memory through the configured OpenCode MCP server. The graph is indexed as project `nexir`; agents should call MCP tools automatically and the user does not need to run commands.
+
+The executable is installed at:
+
+```text
+C:/Users/bmiko/AppData/Roaming/npm/node_modules/codebase-memory-mcp/bin/codebase-memory-mcp.exe
+```
+
+Use these PowerShell commands only as a fallback when structural MCP tools are unavailable:
+
+```text
+$cbm = "C:/Users/bmiko/AppData/Roaming/npm/node_modules/codebase-memory-mcp/bin/codebase-memory-mcp.exe"
+& $cbm cli list_projects
+& $cbm cli index_status --project nexir --diagnostics summary --format json
+& $cbm cli search_graph --name-pattern ".*Pattern.*" --label Function
+& $cbm cli trace_path --function-name "FunctionName" --direction both --depth 3
+& $cbm cli get_architecture
+& $cbm cli detect_changes
+```
+
+Before structural exploration, check `list_projects` and `index_status`. Re-index after large source/module changes or plan cleanup:
+
+```text
+& $cbm cli index_repository --repo-path "C:/Users/bmiko/nexir" --name nexir --mode full --persistence true
+```
+
+Use graph results for symbols, callers, callees, architecture, and impact. Use Glob/Grep/Read for Markdown, literals, configs, Git state, and coverage-gap fallbacks. Before exhaustive or negative claims, check graph coverage and read any reported partial or unusable ranges directly.

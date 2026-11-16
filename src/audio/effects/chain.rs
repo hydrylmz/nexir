@@ -3,6 +3,8 @@ use super::compressor::CompressorProcessor;
 use super::config::{AudioEffectChainConfig, AudioEffectConfig, AudioEffectId};
 use super::delay::DelayProcessor;
 use super::true_peak_limiter::TruePeakLimiterProcessor;
+use super::noise_reduction::NoiseReductionProcessor;
+use super::reverb::ReverbProcessor;
 use super::processor::{
     sanitize_sample, AudioProcessError, AudioProcessor, ProcessSpec, MAX_TAIL_FRAMES,
 };
@@ -147,10 +149,10 @@ fn processor_for_config(
         AudioEffectConfig::TruePeakLimiter(config) => {
             Ok(Box::new(TruePeakLimiterProcessor::new(config.clone())))
         }
-        AudioEffectConfig::NoiseReduction(_) => {
-            Err(AudioProcessError::UnsupportedEffect("noise_reduction"))
+        AudioEffectConfig::NoiseReduction(config) => {
+            Ok(Box::new(NoiseReductionProcessor::new(config.clone())))
         }
-        AudioEffectConfig::Reverb(_) => Err(AudioProcessError::UnsupportedEffect("reverb")),
+        AudioEffectConfig::Reverb(config) => Ok(Box::new(ReverbProcessor::new(config.clone()))),
         AudioEffectConfig::Delay(config) => Ok(Box::new(DelayProcessor::new(config.clone()))),
     }
 }
@@ -193,6 +195,7 @@ mod tests {
     use super::*;
     use crate::audio::effects::{
         AudioEffectKind, AudioEffectSlot, CompressorConfig, DelayConfig, NoiseReductionConfig,
+        ReverbConfig,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -524,20 +527,15 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_effect_and_duplicate_ids_are_rejected() {
-        let mut unsupported = AudioEffectChainConfig::default();
-        // Noise reduction is still unregistered, so it stands in as the
-        // unsupported-variant probe now that the true-peak limiter has a
-        // factory arm.
-        unsupported.slots.push(AudioEffectSlot {
+    fn registered_noise_reduction_has_fixed_latency_and_duplicate_ids_are_rejected() {
+        let mut noise_reduction = AudioEffectChainConfig::default();
+        noise_reduction.slots.push(AudioEffectSlot {
             id: AudioEffectId(0),
             enabled: true,
             effect: AudioEffectConfig::NoiseReduction(NoiseReductionConfig::default()),
         });
-        assert!(matches!(
-            AudioEffectChain::prepare(&unsupported, ProcessSpec::internal()),
-            Err(AudioProcessError::UnsupportedEffect("noise_reduction"))
-        ));
+        let chain = AudioEffectChain::prepare(&noise_reduction, ProcessSpec::internal()).unwrap();
+        assert_eq!(chain.latency_frames(), 768);
         let mut duplicate = AudioEffectChainConfig::legacy_default_master();
         duplicate.slots.push(duplicate.slots[0].clone());
         assert!(matches!(
@@ -641,6 +639,31 @@ mod tests {
             .update_slot(id, &AudioEffectConfig::Delay(next))
             .unwrap();
         assert!(chain.tail_frames() > before);
+    }
+
+    #[test]
+    fn registered_reverb_prepares_and_contributes_tail() {
+        let mut config = AudioEffectChainConfig::default();
+        let id = config.add(AudioEffectKind::Reverb).unwrap();
+        let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+        assert_eq!(chain.latency_frames(), 0);
+        assert!(chain.tail_frames() > 0);
+
+        chain
+            .update_slot(
+                id,
+                &AudioEffectConfig::Reverb(ReverbConfig {
+                    damping: 0.9,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let mut left = vec![0.0; 256];
+        let mut right = vec![0.0; 256];
+        left[0] = 1.0;
+        right[0] = 1.0;
+        chain.process(&mut left, &mut right);
+        assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
     }
 
     #[test]
