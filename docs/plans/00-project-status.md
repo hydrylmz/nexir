@@ -188,6 +188,22 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   automation cannot prove audible output or real desktop input. Continue with
   the external interactive harness when available.
 
+## Checkpoint — 2026-11-17 (autonomous approved-task review)
+
+- Re-read `docs/plans/00-project-status.md` and plans 01–06. All approved
+  implementation milestones are complete; no approved/incomplete code task is
+  available to select.
+- Verification passed: `audio::effects` 118/118, `audio::output_stream` 6/6,
+  and the display-free UI suite 16/16.
+- `cargo fmt --check` remains blocked by pre-existing formatting differences in
+  user-owned UI files, including `ui/src/layout/viewport.rs`,
+  `ui/src/layout/timeline.rs`, and related UI modules. No user-owned files were
+  reformatted or overwritten.
+- The sole incomplete item remains physical-device playback plus interactive
+  desktop acceptance. This requires an external deterministic audio/UI harness
+  and must not be marked complete from repository-only tests or stream
+  initialization.
+
 ## Checkpoint — 2026-11-17 (autonomous continuation)
 
 - Re-read the roadmap and active plan files: all approved implementation work
