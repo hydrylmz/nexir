@@ -131,3 +131,17 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   not be marked complete from this smoke run.
 - `cargo fmt --check` remains blocked by pre-existing formatting differences in
   user-owned UI files; no user-owned files were reformatted.
+
+## Checkpoint — 2026-11-17 (autonomous overnight verification)
+
+- Re-read the active plans and confirmed that the only remaining incomplete
+  item is physical-device playback plus interactive desktop acceptance; there
+  is no approved/incomplete code task available to implement safely.
+- Re-ran `audio::output_stream`: 6/6 passed; `audio::ring_buffer` had no
+  matching tests; the display-free UI suite passed 16/16.
+- `cargo fmt --check` still fails only on existing formatting differences in
+  user-owned UI files, including `ui/src/layout/viewport.rs` and
+  `ui/src/layout/timeline.rs`; those files were not modified.
+- No implementation or test change was made because completing the remaining
+  acceptance item requires real audible playback and interactive UI input that
+  cannot be established by repository-only automation.
