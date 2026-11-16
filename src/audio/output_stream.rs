@@ -16,6 +16,7 @@ use std::sync::{
 pub struct MasterAudioProcessor {
     chain: crate::audio::effects::AudioEffectChain,
     preroll_remaining: usize,
+    flush_remaining: usize,
 }
 
 impl MasterAudioProcessor {
@@ -27,14 +28,20 @@ impl MasterAudioProcessor {
             crate::audio::effects::ProcessSpec::internal(),
         )?;
         let preroll_remaining = chain.latency_frames();
+        let flush_remaining = chain.latency_frames().saturating_add(chain.tail_frames());
         Ok(Self {
             chain,
             preroll_remaining,
+            flush_remaining,
         })
     }
 
     pub fn latency_frames(&self) -> usize {
         self.chain.latency_frames()
+    }
+
+    pub fn tail_frames(&self) -> usize {
+        self.chain.tail_frames()
     }
 
     pub fn process_block(
@@ -58,9 +65,43 @@ impl MasterAudioProcessor {
         audible.len()
     }
 
+    pub fn flush_tail(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        interleaved: &mut [f32],
+    ) -> usize {
+        assert_eq!(left.len(), right.len());
+        assert!(interleaved.len() >= left.len() * 2);
+        let frames = self.flush_remaining.min(left.len());
+        if frames == 0 {
+            return 0;
+        }
+        left[..frames].fill(0.0);
+        right[..frames].fill(0.0);
+        self.chain
+            .process(&mut left[..frames], &mut right[..frames]);
+        self.flush_remaining -= frames;
+        let discard = self.preroll_remaining.min(frames);
+        self.preroll_remaining -= discard;
+        for (frame, (&left, &right)) in left[discard..frames]
+            .iter()
+            .zip(&right[discard..frames])
+            .enumerate()
+        {
+            interleaved[frame * 2] = left;
+            interleaved[frame * 2 + 1] = right;
+        }
+        frames - discard
+    }
+
     pub fn reset(&mut self) {
         self.chain.reset();
         self.preroll_remaining = self.chain.latency_frames();
+        self.flush_remaining = self
+            .chain
+            .latency_frames()
+            .saturating_add(self.chain.tail_frames());
     }
 }
 
@@ -307,5 +348,82 @@ mod tests {
         let written = processor.process_block(&mut left, &mut right, &mut output);
 
         assert_eq!(written, 1024 - processor.latency_frames());
+    }
+
+    #[test]
+    fn renderer_flushes_bounded_effect_tail_after_input_ends() {
+        let mut config = AudioEffectChainConfig::default();
+        config.add(AudioEffectKind::Delay).unwrap();
+        let mut processor = MasterAudioProcessor::prepare(&config).unwrap();
+        let mut left = vec![0.0; 1024];
+        let mut right = vec![0.0; 1024];
+        left[0] = 1.0;
+        right[0] = 1.0;
+        let mut output = vec![0.0; 2048];
+        let mut flush_left = vec![0.0; 1024];
+        let mut flush_right = vec![0.0; 1024];
+        let mut flushed_total = 0;
+        let mut nonzero = false;
+
+        processor.process_block(&mut left, &mut right, &mut output);
+        loop {
+            let flushed = processor.flush_tail(&mut flush_left, &mut flush_right, &mut output);
+            if flushed == 0 {
+                break;
+            }
+            flushed_total += flushed;
+            nonzero |= output[..flushed * 2]
+                .iter()
+                .any(|sample| sample.abs() > 1e-6);
+        }
+
+        assert_eq!(flushed_total, processor.tail_frames());
+        assert!(nonzero);
+    }
+
+    #[test]
+    fn renderer_matches_direct_chain_after_latency_preroll() {
+        let mut config = AudioEffectChainConfig::default();
+        config.add(AudioEffectKind::TruePeakLimiter).unwrap();
+        let mut processor = MasterAudioProcessor::prepare(&config).unwrap();
+        let mut direct = crate::audio::effects::AudioEffectChain::prepare(
+            &config,
+            crate::audio::effects::ProcessSpec::internal(),
+        )
+        .unwrap();
+        let input_left: Vec<f32> = (0..3_000)
+            .map(|index| (index as f32).sin() * 0.25)
+            .collect();
+        let input_right: Vec<f32> = input_left.iter().map(|sample| sample * 0.75).collect();
+        let mut rendered = Vec::new();
+        let mut expected = Vec::new();
+        let mut offset = 0;
+        let mut expected_preroll = direct.latency_frames();
+        for block in [700, 1024, 512, 764] {
+            let end = offset + block;
+            let mut left = input_left[offset..end].to_vec();
+            let mut right = input_right[offset..end].to_vec();
+            let mut expected_left = left.clone();
+            let mut expected_right = right.clone();
+            let mut output = vec![0.0; block * 2];
+            let written = processor.process_block(&mut left, &mut right, &mut output);
+            rendered.extend_from_slice(&output[..written * 2]);
+
+            direct.process(&mut expected_left, &mut expected_right);
+            let discard = expected_preroll.min(block);
+            expected_preroll -= discard;
+            expected.extend(
+                expected_left[discard..]
+                    .iter()
+                    .zip(&expected_right[discard..])
+                    .flat_map(|(&left, &right)| [left, right]),
+            );
+            offset = end;
+        }
+
+        assert_eq!(rendered.len(), expected.len());
+        for (actual, expected) in rendered.iter().zip(expected) {
+            assert!((actual - expected).abs() <= 1e-6);
+        }
     }
 }

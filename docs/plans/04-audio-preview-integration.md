@@ -4,8 +4,9 @@
 
 In progress. The shared master chain now runs in the background preview
 renderer, with callback-only draining, latency pre-roll, reset handling, and
-off-thread chain replacement. Remaining work is bounded tail completion and
-end-to-end preview/export parity validation.
+off-thread chain replacement. Bounded tail flushing and preview/direct-chain
+parity are validated at the processor boundary; full UI/audio-device
+verification remains environment-dependent.
 
 ## Goal
 
@@ -27,9 +28,10 @@ Move all master mixing and DSP off the CPAL callback into one background rendere
 - Chain latency is pre-rolled without advancing the timeline clock.
 - Natural completion renders the bounded tail.
 
-The callback/renderer boundary and latency reset behavior are covered by
-`audio::output_stream` unit tests. Full UI/audio verification remains
-environment-dependent on the local FFmpeg runtime and audio device.
+The callback/renderer boundary, latency reset behavior, bounded tail flush,
+and preview/direct-chain parity are covered by `audio::output_stream` unit
+tests. Full UI/audio verification remains environment-dependent on the local
+FFmpeg runtime and audio device.
 
 ## Verification
 

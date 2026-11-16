@@ -21,7 +21,8 @@
 
 - Integrate the shared chain into real-time preview (in progress: background
   renderer, callback-only drain, latency pre-roll, reset, and off-thread chain
-  replacement are implemented; bounded tail/parity validation remains).
+  replacement are implemented; bounded tail/parity validation is covered at
+  the processor boundary; full UI/audio-device validation remains).
 - Add master-effects UI and transactional undo/redo.
 - Add the release benchmark and capture evidence.
 
