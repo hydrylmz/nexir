@@ -18,7 +18,7 @@
 
 ## Incomplete
 
-- Integrate the shared chain into export.
+- Integrate the shared chain into export (bounded processing and project-chain wiring complete; validation remains).
 - Integrate the shared chain into real-time preview.
 - Add master-effects UI and transactional undo/redo.
 - Add the release benchmark and capture evidence.

@@ -1,16 +1,17 @@
-use crate::audio::ffi::avresample::{swr_free, SwrContext};
+use crate::audio::effects::{AudioEffectChain, AudioEffectChainConfig, ProcessSpec};
+use crate::audio::ffi::avresample::{SwrContext, swr_free};
 use crate::export::audio_encoder::AudioMuxEncoder;
 use crate::export::job::ExportJob;
 use crate::export::muxer::Muxer;
 use crate::export::partitioner::SegmentPartitioner;
-use crate::export::progress::{progress_channel, ExportPhase, ProgressReceiver, ProgressSender};
+use crate::export::progress::{ExportPhase, ProgressReceiver, ProgressSender, progress_channel};
 use crate::export::queue::{EncoderQueue, QueueItem};
 use crate::export::renderer::ExportRenderer;
 use crate::export::video_encoder::{VideoEncoder, VideoEncoderBackend};
 use crate::interop::capability::InteropCapability;
 use crate::interop::cuda_context::CudaContext;
 use crate::io::ffi::avutil::AVRational;
-use crate::io::ffi::avutil::{av_frame_free, AVFrame};
+use crate::io::ffi::avutil::{AVFrame, av_frame_free};
 use crate::render::compute::ComputePipelineCache;
 use crate::render::device::GpuDevice;
 use crate::render::shader::registry::ShaderRegistry;
@@ -54,6 +55,7 @@ pub struct ExportEngine {
     capability: InteropCapability,
     cuda_ctx: Option<Arc<CudaContext>>,
     force_cpu: bool,
+    master_audio_effects: AudioEffectChainConfig,
 }
 
 impl ExportEngine {
@@ -78,7 +80,19 @@ impl ExportEngine {
             capability,
             cuda_ctx,
             force_cpu,
+            master_audio_effects: AudioEffectChainConfig::legacy_default_master(),
         }
+    }
+
+    /// Use the project's prepared master chain for export. The default
+    /// constructor intentionally retains the legacy limiter for API and file
+    /// compatibility with callers that do not own a project configuration.
+    pub fn with_master_audio_effects(
+        mut self,
+        master_audio_effects: AudioEffectChainConfig,
+    ) -> Self {
+        self.master_audio_effects = master_audio_effects;
+        self
     }
 
     pub fn start(
@@ -206,6 +220,7 @@ impl ExportEngine {
         let tracks_audio = Arc::clone(&self.tracks);
         let sources_audio = Arc::clone(&self.sources);
         let prog_tx_audio = prog_tx.clone();
+        let master_audio_effects = self.master_audio_effects.clone();
         let audio_handle = std::thread::Builder::new()
             .name("ve-audio-enc".into())
             .spawn(move || {
@@ -217,6 +232,7 @@ impl ExportEngine {
                     audio_enc,
                     muxer_for_audio,
                     prog_tx_audio,
+                    master_audio_effects,
                 )
             })
             .map_err(ExportError::ThreadSpawn)?;
@@ -432,10 +448,11 @@ impl ExportEngine {
         mut audio_enc: AudioMuxEncoder,
         muxer: Arc<Muxer>,
         prog_tx: ProgressSender,
+        master_audio_effects: AudioEffectChainConfig,
     ) -> Result<(), String> {
         use crate::audio::ffi::avresample::{
-            swr_alloc_set_opts, swr_convert, swr_get_delay, swr_init, AV_CH_LAYOUT_STEREO,
-            AV_SAMPLE_FMT_FLTP,
+            AV_CH_LAYOUT_STEREO, AV_SAMPLE_FMT_FLTP, swr_alloc_set_opts, swr_convert,
+            swr_get_delay, swr_init,
         };
         use crate::io::decoder::Decoder;
         use crate::io::demuxer::{Demuxer, Packet};
@@ -444,7 +461,7 @@ impl ExportEngine {
             avcodec_ctx_get_sample_rate, avcodec_receive_frame, avcodec_send_packet,
         };
         use crate::io::ffi::avutil::{
-            av_frame_alloc, av_frame_get_data, av_frame_get_nb_samples, AVERROR_EAGAIN, AVERROR_EOF,
+            AVERROR_EAGAIN, AVERROR_EOF, av_frame_alloc, av_frame_get_data, av_frame_get_nb_samples,
         };
 
         // Per-clip DSP params collected from the timeline + track list
@@ -530,7 +547,7 @@ impl ExportEngine {
         // positions; gaps remain zero and overlap does not extend the export.
         let sample_numer = (job.pts_out - job.pts_in) as i128 * 48_000;
         let sample_denom = job.project_tb.den as i128;
-        let total_samples = ((sample_numer + sample_denom - 1) / sample_denom) as usize;
+        let mut total_samples = ((sample_numer + sample_denom - 1) / sample_denom) as usize;
         let mut accum_left = vec![0.0f32; total_samples];
         let mut accum_right = vec![0.0f32; total_samples];
 
@@ -888,8 +905,10 @@ impl ExportEngine {
             }
         }
 
-        crate::audio::audio_mixer::soft_limit_buffer(&mut accum_left);
-        crate::audio::audio_mixer::soft_limit_buffer(&mut accum_right);
+        let (accum_left, accum_right) =
+            process_master_audio_effects(&master_audio_effects, &accum_left, &accum_right)
+                .map_err(|e| format!("master audio effects failed: {e}"))?;
+        total_samples = accum_left.len();
 
         // Encode the completed timeline program once, in consecutive AAC frames.
         // Only the final partial frame is padded; PTS stays in 48 kHz samples.
@@ -923,10 +942,93 @@ impl ExportEngine {
     }
 }
 
+/// Processes export audio using the same fixed-format chain as preview.
+///
+/// The chain is fed in legal bounded blocks, then zero input is supplied for
+/// its reported tail. Initial latency is discarded exactly once so encoded
+/// sample PTS starts at zero for the audible program.
+fn process_master_audio_effects(
+    config: &AudioEffectChainConfig,
+    input_left: &[f32],
+    input_right: &[f32],
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    if input_left.len() != input_right.len() {
+        return Err("stereo channel lengths must match".to_string());
+    }
+
+    let mut chain =
+        AudioEffectChain::prepare(config, ProcessSpec::internal()).map_err(|e| e.to_string())?;
+    let latency = chain.latency_frames();
+    let tail = chain.tail_frames();
+    let mut output_left = Vec::with_capacity(input_left.len().saturating_add(tail));
+    let mut output_right = Vec::with_capacity(input_right.len().saturating_add(tail));
+    let mut block_left = vec![0.0; ProcessSpec::internal().max_block_frames];
+    let mut block_right = vec![0.0; ProcessSpec::internal().max_block_frames];
+    let mut discard = latency;
+
+    let mut feed = |left: &mut [f32], right: &mut [f32]| {
+        chain.process(left, right);
+        let skip = discard.min(left.len());
+        discard -= skip;
+        output_left.extend_from_slice(&left[skip..]);
+        output_right.extend_from_slice(&right[skip..]);
+    };
+
+    for start in (0..input_left.len()).step_by(block_left.len()) {
+        let count = (input_left.len() - start).min(block_left.len());
+        block_left[..count].copy_from_slice(&input_left[start..start + count]);
+        block_right[..count].copy_from_slice(&input_right[start..start + count]);
+        feed(&mut block_left[..count], &mut block_right[..count]);
+    }
+
+    let mut remaining_tail = tail;
+    while remaining_tail > 0 {
+        let count = remaining_tail.min(block_left.len());
+        block_left[..count].fill(0.0);
+        block_right[..count].fill(0.0);
+        feed(&mut block_left[..count], &mut block_right[..count]);
+        remaining_tail -= count;
+    }
+
+    Ok((output_left, output_right))
+}
+
 #[derive(Debug)]
 pub enum ExportError {
     JobInvalid(crate::export::job::JobError),
     EncoderOpen(crate::export::video_encoder::EncodeError),
     MuxerOpen(crate::export::muxer::MuxError),
     ThreadSpawn(std::io::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_master_audio_effects;
+    use crate::audio::effects::AudioEffectChainConfig;
+
+    #[test]
+    fn master_export_processing_preserves_length_for_legacy_chain() {
+        let input_left: Vec<f32> = (0..4097).map(|i| i as f32 * 0.0001).collect();
+        let input_right: Vec<f32> = input_left.iter().map(|sample| -*sample).collect();
+
+        let (left, right) = process_master_audio_effects(
+            &AudioEffectChainConfig::legacy_default_master(),
+            &input_left,
+            &input_right,
+        )
+        .unwrap();
+
+        assert_eq!(left.len(), input_left.len());
+        assert_eq!(right.len(), input_right.len());
+        assert!(left.iter().all(|sample| sample.is_finite()));
+        assert!(right.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn master_export_processing_rejects_mismatched_stereo_lengths() {
+        let result =
+            process_master_audio_effects(&AudioEffectChainConfig::default(), &[0.0, 1.0], &[0.0]);
+
+        assert!(result.is_err());
+    }
 }

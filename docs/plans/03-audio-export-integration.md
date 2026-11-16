@@ -2,7 +2,9 @@
 
 ## Status
 
-Planned. Start after all five processors and chain registration pass.
+In progress. The project master chain is now passed into export and processed
+in bounded blocks with latency discard and tail flushing. Streaming encoder
+feed and FFmpeg-backed equivalence validation remain.
 
 ## Goal
 

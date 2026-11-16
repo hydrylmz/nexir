@@ -1712,7 +1712,8 @@ impl NexirApp {
             self.interop_capability.clone(),
             cuda_ctx,
             self.export_settings.force_cpu,
-        );
+        )
+        .with_master_audio_effects(self.project.master_audio_effects.clone());
 
         match engine.start(Arc::clone(&self.shaders), Arc::clone(&self.compute_cache)) {
             Ok(rx) => {
