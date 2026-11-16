@@ -257,3 +257,20 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
 - No production or test implementation was added because repository-only
   automation cannot establish audible playback or real desktop input. Resume
   with the external deterministic audio/UI harness.
+
+## Checkpoint — 2026-11-17 (autonomous continuation, external acceptance remains)
+
+- Re-read all active plans and confirmed that no approved/incomplete
+  implementation task is available; all approved code milestones remain
+  complete.
+- Fresh verification passed: `audio::effects` 118/118,
+  `audio::output_stream` 6/6, and the display-free UI suite 16/16.
+- A fresh 12-second `cargo run -p ui` smoke run selected the NVIDIA GeForce
+  RTX 3050 and opened the CPAL output stream successfully
+  (`CPAL audio stream status: true`). This verifies initialization only, not
+  audible playback or real mouse/keyboard interaction.
+- `cargo fmt --check` remains blocked by pre-existing formatting differences in
+  user-owned UI files; no user-owned files were reformatted or overwritten.
+- No production or test implementation was added. Resume with the external
+  deterministic audio/UI harness and do not mark the remaining acceptance
+  item complete from stream initialization alone.
