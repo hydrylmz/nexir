@@ -303,3 +303,18 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
 - No production or test implementation was added because the sole incomplete
   item still requires audible physical-device playback and deterministic
   desktop interaction, which repository-only automation cannot prove.
+
+## Checkpoint — 2026-11-17 (autonomous no-selectable-task final recheck)
+
+- Re-read `docs/plans/00-project-status.md` and plans 01–06; all approved
+  implementation milestones remain complete. No approved/incomplete code task
+  is available to select.
+- Fresh verification passed: `audio::effects` 118/118,
+  `audio::output_stream` 6/6, and the display-free UI suite 16/16.
+- `cargo fmt --check` remains blocked only by pre-existing formatting
+  differences in user-owned UI files, including `ui/src/layout/viewport.rs`,
+  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
+  reformatted or overwritten.
+- No production or test implementation was added. The sole incomplete item
+  still requires audible physical-device playback and deterministic desktop
+  interaction, which cannot be established by repository-only automation.
