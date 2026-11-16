@@ -100,3 +100,17 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
 - `cargo fmt --check` remains blocked by pre-existing formatting differences
   in user-owned UI files, including `ui/src/layout/viewport.rs` and
   `ui/src/layout/timeline.rs`; no user-owned files were reformatted.
+
+## Checkpoint — 2026-11-17 (autonomous final acceptance revalidation)
+
+- Revalidated `audio::output_stream`: 6/6 passed; `audio::ring_buffer` has no
+  matching tests; the display-free UI suite passed 16/16.
+- The repository contains `test_export.mp4`, so a controlled media fixture is
+  available for manual playback setup. The UI process initialized the NVIDIA
+  adapter and CPAL output stream and remained alive for 12 seconds.
+- This still cannot prove audible playback or real mouse/keyboard interaction:
+  no deterministic desktop automation harness is present. The final
+  incomplete item remains an external physical-device acceptance step and must
+  not be marked complete from this smoke run.
+- `cargo fmt --check` remains blocked by pre-existing formatting differences in
+  user-owned UI files; no user-owned files were reformatted.
