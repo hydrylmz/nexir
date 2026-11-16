@@ -16,16 +16,14 @@
 - Stereo delay, feedback, ping-pong routing, time transitions, and registration.
 - Cross-effect gate covering the five production effects, timing, tails, updates, and processing allocations.
 - Shared master-effects chain integrated into export, including bounded streaming, latency/tail handling, encoder feed, and FFmpeg-backed equivalence validation.
+- Shared master-effects chain integrated into real-time preview at the implementation boundary, including callback-only draining, latency pre-roll, reset handling, chain replacement, bounded tail flush, and parity validation.
+- Master-effects UI and transactional undo/redo, including inspector controls, validation, runtime replacement, history snapshots, and focused UI verification.
+- Deterministic release benchmark and local evidence capture, including allocation checks, percentile gate, provenance, checksums, and JSON output.
 
 ## Incomplete
 
-- Integrate the shared chain into real-time preview (implementation complete;
-  full UI/audio-device validation remains environment-dependent).
-- Add master-effects UI and transactional undo/redo (complete: inspector
-  controls, validation, runtime replacement, history snapshots, and focused
-  UI verification).
-- Add the release benchmark and capture evidence (complete: deterministic JSON
-  benchmark, allocation checks, percentile gate, and local release evidence).
+- Validate the real-time preview end-to-end with a physical audio device and
+  full desktop UI interaction; this remains environment-dependent.
 
 ## Deferred
 
