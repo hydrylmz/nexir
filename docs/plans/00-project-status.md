@@ -274,3 +274,17 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
 - No production or test implementation was added. Resume with the external
   deterministic audio/UI harness and do not mark the remaining acceptance
   item complete from stream initialization alone.
+
+## Checkpoint — 2026-11-17 (autonomous no-selectable-task confirmation)
+
+- Re-read the status file and plans 01–06; all approved implementation work
+  remains complete. The only incomplete item is physical-device playback plus
+  interactive desktop acceptance, which requires an external deterministic
+  audio/UI harness.
+- Fresh verification passed: `audio::effects` 118/118,
+  `audio::output_stream` 6/6, and the display-free UI suite 16/16.
+- `cargo fmt --check` still reports only pre-existing formatting differences
+  in user-owned UI files; no user-owned files were reformatted.
+- No production or test implementation was added. Resume with the external
+  interactive harness rather than claiming completion from repository-only
+  tests or stream initialization.
