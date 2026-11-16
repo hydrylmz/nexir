@@ -101,6 +101,23 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   in user-owned UI files, including `ui/src/layout/viewport.rs` and
   `ui/src/layout/timeline.rs`; no user-owned files were reformatted.
 
+## Checkpoint — 2026-11-17 (autonomous physical-device revalidation)
+
+- Preview boundary verification passed again: `audio::output_stream` 6/6,
+  `audio::ring_buffer` had no matching tests, and the display-free UI suite
+  passed 16/16.
+- `cargo run -p ui` selected the NVIDIA GeForce RTX 3050, opened the CPAL
+  output stream successfully (`CPAL audio stream status: true`), and remained
+  alive for the 30-second smoke timeout. Windows reported three healthy audio
+  endpoints: Realtek High Definition Audio, NVIDIA High Definition Audio, and
+  USB Ses Aygıtı.
+- This still proves device/stream initialization only; it does not prove
+  audible playback or real mouse/keyboard interaction. No deterministic
+  desktop automation harness is available, so the final incomplete item
+  remains an external physical-device acceptance step.
+- `cargo fmt --check` remains blocked by pre-existing formatting differences
+  in user-owned UI files; no user-owned files were reformatted.
+
 ## Checkpoint — 2026-11-17 (autonomous final acceptance revalidation)
 
 - Revalidated `audio::output_stream`: 6/6 passed; `audio::ring_buffer` has no
