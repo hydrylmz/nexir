@@ -19,12 +19,13 @@
 
 ## Incomplete
 
-- Integrate the shared chain into real-time preview (in progress: background
-  renderer, callback-only drain, latency pre-roll, reset, and off-thread chain
-  replacement are implemented; bounded tail/parity validation is covered at
-  the processor boundary; full UI/audio-device validation remains).
-- Add master-effects UI and transactional undo/redo.
-- Add the release benchmark and capture evidence.
+- Integrate the shared chain into real-time preview (implementation complete;
+  full UI/audio-device validation remains environment-dependent).
+- Add master-effects UI and transactional undo/redo (complete: inspector
+  controls, validation, runtime replacement, history snapshots, and focused
+  UI verification).
+- Add the release benchmark and capture evidence (complete: deterministic JSON
+  benchmark, allocation checks, percentile gate, and local release evidence).
 
 ## Deferred
 
@@ -41,3 +42,15 @@
 ## Verification Entry Point
 
 Start with `cargo test -p nexir --lib audio::effects`, then run the relevant plan-specific tests. GPU, CUDA, FFmpeg, UI, and release checks must be reported separately when unavailable.
+
+## Checkpoint — 2026-11-17
+
+- Audio effects: 118 passed; preview output stream: 5 passed; UI: 16 passed.
+- Export: 18 passed; project persistence: 10 passed.
+- Release benchmark gate passed with seven supported cases, zero processing
+  allocations, and representative-chain P99 of 1,456.646 µs against a
+  10,667 µs budget.
+- `cargo fmt --check` remains blocked by pre-existing formatting differences in
+  unrelated UI files; those files were not modified to preserve user changes.
+- Full UI/audio-device validation remains environment-dependent. NVENC, AMF,
+  and QSV paths report the locally unavailable hardware/runtime capabilities.
