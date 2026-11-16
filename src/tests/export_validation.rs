@@ -20,6 +20,9 @@
 
 #[cfg(test)]
 mod export_validation {
+    use crate::audio::effects::{
+        AudioEffectChain, AudioEffectChainConfig, AudioEffectKind, ProcessSpec,
+    };
     use crate::export::engine::ExportEngine;
     use crate::export::job::{
         AudioCodec, Container, CpuPreset, ExportJob, VideoCodec, VideoQuality,
@@ -957,6 +960,22 @@ mod export_validation {
         force_cpu: bool,
         timeout: std::time::Duration,
     ) -> (ExportPhase, bool) {
+        run_export_with_master_audio_effects(
+            harness,
+            job,
+            force_cpu,
+            AudioEffectChainConfig::legacy_default_master(),
+            timeout,
+        )
+    }
+
+    fn run_export_with_master_audio_effects(
+        harness: &Harness,
+        job: ExportJob,
+        force_cpu: bool,
+        master_audio_effects: AudioEffectChainConfig,
+        timeout: std::time::Duration,
+    ) -> (ExportPhase, bool) {
         let capability = InteropCapability::probe(&harness.device);
         // No CUDA context at all on the forced-CPU path: it is unused there, and
         // creating one only adds contention with the GPU test.
@@ -1005,7 +1024,8 @@ mod export_validation {
             capability,
             cuda_ctx,
             force_cpu,
-        );
+        )
+        .with_master_audio_effects(master_audio_effects);
 
         let rx = engine
             .start(Arc::clone(&harness.shaders), Arc::clone(&harness.compute))
@@ -1325,6 +1345,90 @@ mod export_validation {
         );
         assert_eq!(phase, ExportPhase::Done, "audio export failed: {phase:?}");
         assert_audio_program(&mp4, duration_pts, "external audio");
+
+        let _ = std::fs::remove_file(&png);
+        let _ = std::fs::remove_file(&wav);
+        let _ = std::fs::remove_file(&mp4);
+    }
+
+    #[test]
+    fn ffmpeg_audio_export_matches_direct_master_chain() {
+        init_logging();
+        let _guard = export_lock();
+        let png = scratch("audio_equivalence").with_extension("png");
+        let wav = scratch("audio_equivalence").with_extension("wav");
+        let mp4 = scratch("audio_equivalence").with_extension("mp4");
+        write_test_pattern(&png);
+
+        let duration_pts = 24 * (TB.den / FPS.num);
+        let frequency_hz = 440.0;
+        write_test_tone(&wav, duration_pts, frequency_hz);
+        let harness = build_harness(&png, duration_pts);
+        add_audio_clip(&harness, &wav, 0, duration_pts);
+
+        let mut chain_config = AudioEffectChainConfig::default();
+        chain_config.add(AudioEffectKind::Delay).unwrap();
+        let (phase, _) = run_export_with_master_audio_effects(
+            &harness,
+            make_job(mp4.clone(), duration_pts),
+            true,
+            chain_config.clone(),
+            std::time::Duration::from_secs(120),
+        );
+        assert_eq!(
+            phase,
+            ExportPhase::Done,
+            "audio equivalence export failed: {phase:?}"
+        );
+
+        let samples = ((duration_pts as i128 * 48_000) / TB.den as i128) as usize;
+        let input: Vec<f32> = (0..samples)
+            .map(|n| {
+                (std::f32::consts::TAU * frequency_hz * n as f32 / 48_000.0).sin()
+                    * (12_000.0 / 32_768.0)
+            })
+            .collect();
+        let mut direct = AudioEffectChain::prepare(&chain_config, ProcessSpec::internal()).unwrap();
+        let mut expected_left = Vec::new();
+        let mut expected_right = Vec::new();
+        let mut discard = direct.latency_frames();
+        let mut offset = 0;
+        while offset < input.len() {
+            let count = (input.len() - offset).min(ProcessSpec::internal().max_block_frames);
+            let mut left = input[offset..offset + count].to_vec();
+            let mut right = input[offset..offset + count].to_vec();
+            direct.process(&mut left, &mut right);
+            let skip = discard.min(count);
+            discard -= skip;
+            expected_left.extend_from_slice(&left[skip..]);
+            expected_right.extend_from_slice(&right[skip..]);
+            offset += count;
+        }
+        let mut tail = direct.tail_frames();
+        while tail > 0 {
+            let count = tail.min(ProcessSpec::internal().max_block_frames);
+            let mut left = vec![0.0; count];
+            let mut right = vec![0.0; count];
+            direct.process(&mut left, &mut right);
+            let skip = discard.min(count);
+            discard -= skip;
+            expected_left.extend_from_slice(&left[skip..]);
+            expected_right.extend_from_slice(&right[skip..]);
+            tail -= count;
+        }
+        let expected_sum = expected_left
+            .iter()
+            .chain(expected_right.iter())
+            .map(|sample| (*sample as f64) * (*sample as f64))
+            .sum::<f64>();
+        let expected_rms =
+            (expected_sum / (expected_left.len() + expected_right.len()) as f64).sqrt() as f32;
+
+        let (_, actual_rms, _) = decode_audio_levels(&mp4);
+        assert!(
+            (actual_rms - expected_rms).abs() < 0.03,
+            "FFmpeg export RMS {actual_rms} differs from direct master-chain RMS {expected_rms}"
+        );
 
         let _ = std::fs::remove_file(&png);
         let _ = std::fs::remove_file(&wav);

@@ -5,7 +5,9 @@
 In progress. The project master chain is passed into export, processed in
 bounded blocks with latency discard and tail flushing, and streamed into the
 audio encoder without materialising a second processed-program buffer.
-FFmpeg-backed equivalence validation remains.
+An FFmpeg-backed master-chain equivalence test now covers the real export and
+decode path; local runtime verification remains pending because this checkout's
+environment does not provide `cargo` on PATH.
 
 ## Goal
 
