@@ -119,6 +119,7 @@ pub struct MasterAudioRenderer {
 enum RendererCommand {
     Reset,
     ReplaceChain(MasterAudioProcessor),
+    Finish,
 }
 
 impl MasterAudioRenderer {
@@ -140,12 +141,27 @@ impl MasterAudioRenderer {
             let mut interleaved = [0.0f32; BLOCK * 2];
             let mut scratch = [0.0f32; BLOCK * 2];
             let mut processor = processor;
+            let mut finish_requested = false;
+            let mut finished = false;
             while !shutdown_thread.load(Ordering::Relaxed) {
                 while let Ok(command) = command_rx.try_recv() {
                     match command {
-                        RendererCommand::Reset => processor.reset(),
-                        RendererCommand::ReplaceChain(replacement) => processor = replacement,
+                        RendererCommand::Reset => {
+                            processor.reset();
+                            finish_requested = false;
+                            finished = false;
+                        }
+                        RendererCommand::ReplaceChain(replacement) => {
+                            processor = replacement;
+                            finish_requested = false;
+                            finished = false;
+                        }
+                        RendererCommand::Finish => finish_requested = true,
                     }
+                }
+                if finished {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
                 }
                 if master_thread.available_write() < BLOCK * 2 {
                     std::thread::sleep(std::time::Duration::from_millis(1));
@@ -157,6 +173,7 @@ impl MasterAudioRenderer {
                     Ok(sources) => sources,
                     Err(_) => continue,
                 };
+                let has_input = sources.iter().any(|source| source.available_read() > 0);
                 for source in sources.iter() {
                     source.read(&mut scratch);
                     for frame in 0..BLOCK {
@@ -165,7 +182,15 @@ impl MasterAudioRenderer {
                     }
                 }
                 drop(sources);
-                let written = processor.process_block(&mut left, &mut right, &mut interleaved);
+                let written = if finish_requested && !has_input {
+                    let written = processor.flush_tail(&mut left, &mut right, &mut interleaved);
+                    if written == 0 {
+                        finished = true;
+                    }
+                    written
+                } else {
+                    processor.process_block(&mut left, &mut right, &mut interleaved)
+                };
                 master_thread.write(&interleaved[..written * 2]);
             }
         });
@@ -186,6 +211,11 @@ impl MasterAudioRenderer {
                 source.clear();
             }
         }
+    }
+
+    /// Flush the prepared chain after all source decoders have reached EOF.
+    pub fn finish(&self) {
+        let _ = self.command_tx.send(RendererCommand::Finish);
     }
 
     /// Prepare a replacement chain away from the render thread and publish it
@@ -425,5 +455,47 @@ mod tests {
         for (actual, expected) in rendered.iter().zip(expected) {
             assert!((actual - expected).abs() <= 1e-6);
         }
+    }
+
+    #[test]
+    fn renderer_finish_flushes_tail_after_source_input_ends() {
+        let source = AudioRingBuffer::new(1 << 15);
+        let sources =
+            std::sync::Arc::new(std::sync::Mutex::new(vec![std::sync::Arc::clone(&source)]));
+        let master = AudioRingBuffer::new(1 << 16);
+        let mut config = AudioEffectChainConfig::default();
+        config.add(AudioEffectKind::Delay).unwrap();
+        let renderer = super::MasterAudioRenderer::start(
+            std::sync::Arc::clone(&sources),
+            std::sync::Arc::clone(&master),
+            config,
+        )
+        .unwrap();
+
+        let mut input = vec![0.0; 2048];
+        input[0] = 1.0;
+        input[1] = 1.0;
+        source.write(&input);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while master.available_read() == 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(
+            master.available_read() > 0,
+            "renderer did not consume source input"
+        );
+        let before_finish = master.available_read();
+
+        renderer.finish();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while master.available_read() <= before_finish && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(
+            master.available_read() > before_finish,
+            "renderer did not publish the bounded tail after finish"
+        );
     }
 }
