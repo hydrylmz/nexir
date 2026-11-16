@@ -2,9 +2,10 @@
 
 ## Status
 
-In progress. The project master chain is now passed into export and processed
-in bounded blocks with latency discard and tail flushing. Streaming encoder
-feed and FFmpeg-backed equivalence validation remain.
+In progress. The project master chain is passed into export, processed in
+bounded blocks with latency discard and tail flushing, and streamed into the
+audio encoder without materialising a second processed-program buffer.
+FFmpeg-backed equivalence validation remains.
 
 ## Goal
 
@@ -13,6 +14,7 @@ Use the same prepared `AudioEffectChain` for export without buffering the whole 
 ## Work
 
 - Stream bounded planar master blocks through the chain.
+- Feed complete encoder frames incrementally from the bounded chain stream.
 - Discard initial chain latency exactly once.
 - Render only the bounded audible tail.
 - Preserve valid sample PTS and codec padding rules.
