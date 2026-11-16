@@ -335,6 +335,19 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   desktop interaction, which repository-only automation cannot prove. Resume
   with the external interactive harness when available.
 
+## Checkpoint - 2026-11-17 (autonomous continuation, no selectable task)
+
+- Re-read the roadmap, `ARCHITECTURE.md`, and plans 01-06. All approved
+  implementation milestones remain complete; no approved/incomplete code task
+  is available to select.
+- The sole incomplete item remains physical-device playback and interactive
+  desktop acceptance. It requires an external deterministic audio/UI harness
+  and cannot be established by repository-only automation.
+- Preserved all existing user changes and added no production or test code.
+- Fresh verification for this checkpoint is recorded in the session output;
+  `cargo fmt --check` remains blocked by pre-existing formatting differences in
+  user-owned UI files.
+
 ## Checkpoint — 2026-11-17 (autonomous no-selectable-task verification)
 
 - Re-read the status and plans 01–06: all approved implementation milestones
