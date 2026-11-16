@@ -52,3 +52,17 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   unrelated UI files; those files were not modified to preserve user changes.
 - Full UI/audio-device validation remains environment-dependent. NVENC, AMF,
   and QSV paths report the locally unavailable hardware/runtime capabilities.
+
+## Checkpoint — 2026-11-17 (preview validation)
+
+- Headless preview boundary validation passed: `audio::output_stream` 6/6 and
+  `ui` 16/16 tests passed; the ring-buffer filter matched no tests.
+- A local Windows audio endpoint is present and the debug UI process remained
+  alive for 12 seconds after launch, but full physical-device playback and
+  desktop interaction were not completed because no deterministic media/UI
+  automation fixture is available in this environment.
+- `cargo fmt --check` remains blocked by pre-existing formatting differences in
+  unrelated UI files; no user-owned files were reformatted.
+- The remaining incomplete item is therefore still environment-dependent and
+  must be completed with a controlled media fixture plus interactive playback
+  verification.
