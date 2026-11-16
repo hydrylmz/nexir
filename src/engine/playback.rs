@@ -16,8 +16,8 @@ use crate::timeline::source::SourceRegistry;
 use crate::timeline::store::TimelineStore;
 use crate::timeline::track::TrackList;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 
 pub struct PlaybackEngine {
@@ -58,8 +58,7 @@ impl PlaybackEngine {
     ) -> Result<Self, crate::audio::output_stream::AudioStreamError> {
         let clock = MasterClock::new(project_tb, crate::audio::audio_decoder::OUT_SAMPLE_RATE);
 
-        let mixer_bufs = std::sync::Arc::new(std::sync::Mutex::new(vec![Arc::clone(&ring)]));
-        let audio_stream = AudioOutputStream::open(mixer_bufs, Arc::clone(&clock))?;
+        let audio_stream = AudioOutputStream::open(Arc::clone(&ring), Arc::clone(&clock))?;
 
         let corrector = DriftCorrector::new(Arc::clone(&clock));
         let decider =
