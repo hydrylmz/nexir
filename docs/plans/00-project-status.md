@@ -85,3 +85,18 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
 - Resume here with a controlled media fixture and an interactive desktop
   harness; do not mark the final incomplete item complete from headless tests
   alone.
+
+## Checkpoint — 2026-11-17 (autonomous device smoke revalidation)
+
+- Fresh verification passed: `audio::output_stream` 6/6, `audio::ring_buffer`
+  had no matching tests, and the display-free UI suite passed 16/16.
+- `cargo run -p ui` successfully initialized the NVIDIA GPU and CPAL output
+  stream; the process remained alive for 12 seconds and reported
+  `CPAL audio stream status: true`.
+- This smoke run does not establish audible output or real mouse/keyboard
+  interaction. No deterministic desktop automation harness or controlled
+  media fixture is available in the repository, so the final incomplete item
+  remains environment-dependent and must not be marked complete.
+- `cargo fmt --check` remains blocked by pre-existing formatting differences
+  in user-owned UI files, including `ui/src/layout/viewport.rs` and
+  `ui/src/layout/timeline.rs`; no user-owned files were reformatted.
