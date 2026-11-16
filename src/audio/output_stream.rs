@@ -4,9 +4,65 @@ use crate::audio::ring_buffer::AudioRingBuffer;
 use crate::sync::master_clock::MasterClock;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::{
-    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
+    mpsc::{self, Sender},
+    Arc, Mutex,
 };
+
+/// Prepared master-chain state used by the background preview renderer.
+///
+/// The renderer keeps chain latency out of the audible ring by consuming the
+/// chain's startup output before publishing frames to the master ring.
+pub struct MasterAudioProcessor {
+    chain: crate::audio::effects::AudioEffectChain,
+    preroll_remaining: usize,
+}
+
+impl MasterAudioProcessor {
+    pub fn prepare(
+        config: &crate::audio::effects::AudioEffectChainConfig,
+    ) -> Result<Self, crate::audio::effects::AudioProcessError> {
+        let chain = crate::audio::effects::AudioEffectChain::prepare(
+            config,
+            crate::audio::effects::ProcessSpec::internal(),
+        )?;
+        let preroll_remaining = chain.latency_frames();
+        Ok(Self {
+            chain,
+            preroll_remaining,
+        })
+    }
+
+    pub fn latency_frames(&self) -> usize {
+        self.chain.latency_frames()
+    }
+
+    pub fn process_block(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        interleaved: &mut [f32],
+    ) -> usize {
+        assert_eq!(left.len(), right.len());
+        assert!(interleaved.len() >= left.len() * 2);
+        self.chain.process(left, right);
+
+        let discard = self.preroll_remaining.min(left.len());
+        self.preroll_remaining -= discard;
+        let audible = &left[discard..];
+        let audible_right = &right[discard..];
+        for (frame, (&left, &right)) in audible.iter().zip(audible_right).enumerate() {
+            interleaved[frame * 2] = left;
+            interleaved[frame * 2 + 1] = right;
+        }
+        audible.len()
+    }
+
+    pub fn reset(&mut self) {
+        self.chain.reset();
+        self.preroll_remaining = self.chain.latency_frames();
+    }
+}
 
 /// Source rings owned by the background master renderer.
 pub type MixerBusList = Arc<Mutex<Vec<Arc<AudioRingBuffer>>>>;
@@ -14,8 +70,14 @@ pub type MixerBusList = Arc<Mutex<Vec<Arc<AudioRingBuffer>>>>;
 pub struct MasterAudioRenderer {
     shutdown: Arc<AtomicBool>,
     _thread: Option<std::thread::JoinHandle<()>>,
+    command_tx: Sender<RendererCommand>,
     pub master_ring: Arc<AudioRingBuffer>,
     pub source_rings: MixerBusList,
+}
+
+enum RendererCommand {
+    Reset,
+    ReplaceChain(MasterAudioProcessor),
 }
 
 impl MasterAudioRenderer {
@@ -24,21 +86,26 @@ impl MasterAudioRenderer {
         master_ring: Arc<AudioRingBuffer>,
         config: crate::audio::effects::AudioEffectChainConfig,
     ) -> Result<Self, crate::audio::effects::AudioProcessError> {
-        let mut chain = crate::audio::effects::AudioEffectChain::prepare(
-            &config,
-            crate::audio::effects::ProcessSpec::internal(),
-        )?;
+        let processor = MasterAudioProcessor::prepare(&config)?;
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_thread = Arc::clone(&shutdown);
         let sources_thread = Arc::clone(&source_rings);
         let master_thread = Arc::clone(&master_ring);
+        let (command_tx, command_rx) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             const BLOCK: usize = 1024;
             let mut left = [0.0f32; BLOCK];
             let mut right = [0.0f32; BLOCK];
             let mut interleaved = [0.0f32; BLOCK * 2];
             let mut scratch = [0.0f32; BLOCK * 2];
+            let mut processor = processor;
             while !shutdown_thread.load(Ordering::Relaxed) {
+                while let Ok(command) = command_rx.try_recv() {
+                    match command {
+                        RendererCommand::Reset => processor.reset(),
+                        RendererCommand::ReplaceChain(replacement) => processor = replacement,
+                    }
+                }
                 if master_thread.available_write() < BLOCK * 2 {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                     continue;
@@ -57,29 +124,43 @@ impl MasterAudioRenderer {
                     }
                 }
                 drop(sources);
-                chain.process(&mut left, &mut right);
-                for frame in 0..BLOCK {
-                    interleaved[frame * 2] = left[frame];
-                    interleaved[frame * 2 + 1] = right[frame];
-                }
-                master_thread.write(&interleaved);
+                let written = processor.process_block(&mut left, &mut right, &mut interleaved);
+                master_thread.write(&interleaved[..written * 2]);
             }
         });
         Ok(Self {
             shutdown,
             _thread: Some(thread),
+            command_tx,
             master_ring,
             source_rings,
         })
     }
 
     pub fn reset(&self) {
+        let _ = self.command_tx.send(RendererCommand::Reset);
         self.master_ring.clear();
         if let Ok(sources) = self.source_rings.lock() {
             for source in sources.iter() {
                 source.clear();
             }
         }
+    }
+
+    /// Prepare a replacement chain away from the render thread and publish it
+    /// at the next block boundary.
+    pub fn replace_chain(
+        &self,
+        config: &crate::audio::effects::AudioEffectChainConfig,
+    ) -> Result<(), crate::audio::effects::AudioProcessError> {
+        let replacement = MasterAudioProcessor::prepare(config)?;
+        self.command_tx
+            .send(RendererCommand::ReplaceChain(replacement))
+            .map_err(|_| {
+                crate::audio::effects::AudioProcessError::InvalidConfiguration(
+                    "preview renderer has stopped",
+                )
+            })
     }
 }
 
@@ -166,7 +247,8 @@ pub enum AudioStreamError {
 
 #[cfg(test)]
 mod tests {
-    use super::audio_callback;
+    use super::{audio_callback, MasterAudioProcessor};
+    use crate::audio::effects::{AudioEffectChainConfig, AudioEffectKind};
     use crate::audio::ring_buffer::AudioRingBuffer;
     use crate::sync::master_clock::MasterClock;
     use crate::timeline::rational::Rational;
@@ -191,5 +273,39 @@ mod tests {
         assert_eq!(clock.pts(), 3);
         assert_eq!(ring.available_read(), 0);
         let _: Arc<AudioRingBuffer> = ring;
+    }
+
+    #[test]
+    fn renderer_discards_chain_latency_before_filling_master_ring() {
+        let mut config = AudioEffectChainConfig::default();
+        config.add(AudioEffectKind::TruePeakLimiter).unwrap();
+        let mut processor = MasterAudioProcessor::prepare(&config).unwrap();
+        let mut left = vec![0.25; 1024];
+        let mut right = left.clone();
+        let mut output = vec![0.0; 2048];
+
+        let written = processor.process_block(&mut left, &mut right, &mut output);
+
+        assert_eq!(written, 1024 - processor.latency_frames());
+        assert!(output[..written * 2].iter().any(|sample| *sample != 0.0));
+    }
+
+    #[test]
+    fn renderer_reset_restores_latency_preroll() {
+        let mut config = AudioEffectChainConfig::default();
+        config.add(AudioEffectKind::TruePeakLimiter).unwrap();
+        let mut processor = MasterAudioProcessor::prepare(&config).unwrap();
+        let mut left = vec![0.25; 1024];
+        let mut right = left.clone();
+        let mut output = vec![0.0; 2048];
+
+        processor.process_block(&mut left, &mut right, &mut output);
+        processor.reset();
+        left.fill(0.25);
+        right.fill(0.25);
+
+        let written = processor.process_block(&mut left, &mut right, &mut output);
+
+        assert_eq!(written, 1024 - processor.latency_frames());
     }
 }

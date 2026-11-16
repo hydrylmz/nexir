@@ -2,7 +2,10 @@
 
 ## Status
 
-Planned. Start after export integration establishes parity behavior.
+In progress. The shared master chain now runs in the background preview
+renderer, with callback-only draining, latency pre-roll, reset handling, and
+off-thread chain replacement. Remaining work is bounded tail completion and
+end-to-end preview/export parity validation.
 
 ## Goal
 
@@ -15,6 +18,7 @@ Move all master mixing and DSP off the CPAL callback into one background rendere
 - Apply scalar changes between blocks and structural replacements off the render thread.
 - Make CPAL only drain, zero-fill underruns, and advance the clock outside latency pre-roll.
 - Reset source rings, master ring, chain state, and pre-roll on seek and stop.
+- Publish prepared chain replacements at renderer block boundaries.
 
 ## Acceptance
 
@@ -22,6 +26,10 @@ Move all master mixing and DSP off the CPAL callback into one background rendere
 - Preview and export match for identical master PCM within `1e-6`.
 - Chain latency is pre-rolled without advancing the timeline clock.
 - Natural completion renders the bounded tail.
+
+The callback/renderer boundary and latency reset behavior are covered by
+`audio::output_stream` unit tests. Full UI/audio verification remains
+environment-dependent on the local FFmpeg runtime and audio device.
 
 ## Verification
 

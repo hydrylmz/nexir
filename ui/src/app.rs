@@ -120,6 +120,7 @@ pub struct NexirApp {
     // Audio engine
     _audio_out: Option<AudioOutputStream>,
     _audio_renderer: Option<MasterAudioRenderer>,
+    audio_effects_config: nexir::audio::effects::AudioEffectChainConfig,
     audio_clock: Arc<MasterClock>,
     audio_mixer_bufs: nexir::audio::output_stream::MixerBusList,
     /// Map from ClipId -> (shutdown_flag, seek_channel, ring_buffer, cached params)
@@ -363,6 +364,7 @@ impl NexirApp {
         let relink_dialog = RelinkDialogState::default();
 
         log::info!("NexirApp::new: completed successfully!");
+        let audio_effects_config = project.master_audio_effects.clone();
         Self {
             egui_ctx,
             egui_state,
@@ -391,6 +393,7 @@ impl NexirApp {
             sampler,
             _audio_out: audio_out,
             _audio_renderer: audio_renderer,
+            audio_effects_config,
             audio_clock,
             audio_mixer_bufs,
             active_audio_decoders: std::collections::HashMap::new(),
@@ -758,6 +761,21 @@ impl NexirApp {
         let mouse_released = self.egui_ctx.input(|i| i.pointer.any_released());
         if mouse_released {
             self.media_pool.dragging_item = None;
+        }
+
+        if self.project.master_audio_effects != self.audio_effects_config {
+            if let Some(renderer) = &self._audio_renderer {
+                match renderer.replace_chain(&self.project.master_audio_effects) {
+                    Ok(()) => {
+                        self.audio_effects_config = self.project.master_audio_effects.clone();
+                    }
+                    Err(error) => {
+                        log::error!("[audio] Failed to update preview effects: {error}");
+                    }
+                }
+            } else {
+                self.audio_effects_config = self.project.master_audio_effects.clone();
+            }
         }
 
         if self.timeline.playing != self.audio_was_playing {
