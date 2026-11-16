@@ -2,12 +2,12 @@
 
 ## Status
 
-In progress. The project master chain is passed into export, processed in
-bounded blocks with latency discard and tail flushing, and streamed into the
-audio encoder without materialising a second processed-program buffer.
-An FFmpeg-backed master-chain equivalence test now covers the real export and
-decode path; local runtime verification remains pending because this checkout's
-environment does not provide `cargo` on PATH.
+Complete. The project master chain is passed into export, processed in bounded
+blocks with latency discard and tail flushing, and streamed into the audio
+encoder without materialising a second processed-program buffer. The focused
+export suite and FFmpeg-backed master-chain equivalence test pass with the
+bundled FFmpeg runtime DLLs. CUDA/NVENC cases remain correctly skipped because
+the local driver does not provide the required NVENC API.
 
 ## Goal
 

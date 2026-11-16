@@ -15,10 +15,10 @@
 - True-peak meter, lookahead limiter, and chain registration.
 - Stereo delay, feedback, ping-pong routing, time transitions, and registration.
 - Cross-effect gate covering the five production effects, timing, tails, updates, and processing allocations.
+- Shared master-effects chain integrated into export, including bounded streaming, latency/tail handling, encoder feed, and FFmpeg-backed equivalence validation.
 
 ## Incomplete
 
-- Integrate the shared chain into export (bounded processing, project-chain wiring, and streaming encoder feed complete; FFmpeg-backed equivalence test added, runtime verification pending).
 - Integrate the shared chain into real-time preview.
 - Add master-effects UI and transactional undo/redo.
 - Add the release benchmark and capture evidence.

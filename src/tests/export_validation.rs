@@ -1388,6 +1388,7 @@ mod export_validation {
                     * (12_000.0 / 32_768.0)
             })
             .collect();
+        let (left_gain, right_gain) = crate::audio::audio_mixer::constant_power_pan(0.0);
         let mut direct = AudioEffectChain::prepare(&chain_config, ProcessSpec::internal()).unwrap();
         let mut expected_left = Vec::new();
         let mut expected_right = Vec::new();
@@ -1395,8 +1396,14 @@ mod export_validation {
         let mut offset = 0;
         while offset < input.len() {
             let count = (input.len() - offset).min(ProcessSpec::internal().max_block_frames);
-            let mut left = input[offset..offset + count].to_vec();
-            let mut right = input[offset..offset + count].to_vec();
+            let mut left: Vec<f32> = input[offset..offset + count]
+                .iter()
+                .map(|sample| sample * left_gain)
+                .collect();
+            let mut right: Vec<f32> = input[offset..offset + count]
+                .iter()
+                .map(|sample| sample * right_gain)
+                .collect();
             direct.process(&mut left, &mut right);
             let skip = discard.min(count);
             discard -= skip;
