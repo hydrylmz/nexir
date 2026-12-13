@@ -2,7 +2,9 @@
 
 ## Status
 
-Planned. Start after preview integration exposes the runtime update boundary.
+Complete. The inspector exposes the five public master effects and publishes
+validated chain replacements through the existing preview runtime boundary.
+Focused history/menu tests and the full display-free UI test suite pass.
 
 ## Goal
 

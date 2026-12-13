@@ -2,11 +2,11 @@
 
 ## Status
 
-In progress. The shared master chain now runs in the background preview
-renderer, with callback-only draining, latency pre-roll, reset handling, and
-off-thread chain replacement. Bounded tail flushing and preview/direct-chain
-parity are validated at the processor boundary; full UI/audio-device
-verification remains environment-dependent.
+Complete at the implementation level. The shared master chain runs in the
+background preview renderer, with callback-only draining, latency pre-roll,
+reset handling, and off-thread chain replacement. Bounded tail flushing and
+preview/direct-chain parity are validated at the processor boundary. Full
+UI/audio-device verification remains environment-dependent.
 
 ## Goal
 

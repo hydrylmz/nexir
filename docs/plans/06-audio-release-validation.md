@@ -2,7 +2,9 @@
 
 ## Status
 
-Planned after processors, export, preview, and UI are complete.
+Complete. The deterministic release benchmark emits machine-readable JSON with
+fixed provenance, checksums, percentiles, allocation deltas, and explicit gate
+results for every processor and the representative chain.
 
 ## Goal
 
@@ -31,3 +33,11 @@ cargo test -p nexir --lib audio::effects
 cargo test -p ui
 cargo run --release -p nexir --bin audio_dsp_bench -- --json target/audio-dsp-engine.json
 ```
+
+## Captured Evidence
+
+- `target/audio-dsp-engine.json` (generated locally; not committed)
+- Windows x86_64, 12 logical CPUs, seed `5640011180289246291`
+- 100 warmup blocks and 500 measured 1,024-frame blocks
+- All seven cases reported finite checksums and zero processing allocations.
+- Representative-chain P99: below the 10.667 ms release budget; gate passed.
