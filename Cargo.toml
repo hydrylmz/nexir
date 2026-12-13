@@ -32,6 +32,7 @@ log = "0.4"
 image = "0.24"
 imageproc = "0.23.0"
 rusttype = "0.9.3"
+rustfft = "=6.4.1"
 
 # Windows-only: the D3D12 escape hatch used by src/interop/external_texture.rs.
 # Both are pinned to exactly what wgpu-hal 0.19 links, so the ID3D12Resource /
@@ -52,6 +53,11 @@ env_logger = "0.11"
 [[bin]]
 name = "bench"
 path = "src/bin/bench.rs"
+required-features = []
+
+[[bin]]
+name = "audio_dsp_bench"
+path = "src/bin/audio_dsp_bench.rs"
 required-features = []
 
 [build-dependencies]

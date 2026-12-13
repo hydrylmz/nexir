@@ -11,3 +11,6 @@ Cargo.lock
 *~
 .DS_Store
 /nexir_dist/
+
+# Local codebase-memory index
+/.codebase-memory/

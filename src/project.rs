@@ -1,3 +1,4 @@
+use crate::audio::effects::AudioEffectChainConfig;
 use crate::timeline::{
     ids::{ClipId, SourceId, TrackId},
     mutation::{insert_clip, ClipInsertParams, MutationError},
@@ -47,6 +48,7 @@ pub struct Project {
     pub settings: ProjectSettings,
     pub tracks: TrackList,
     pub clips: TimelineStore,
+    pub master_audio_effects: AudioEffectChainConfig,
     pub sources: std::sync::Arc<std::sync::RwLock<SourceRegistry>>,
 }
 
@@ -58,6 +60,7 @@ impl Project {
             settings: ProjectSettings::default(),
             tracks: TrackList::new(),
             clips: TimelineStore::new(),
+            master_audio_effects: AudioEffectChainConfig::legacy_default_master(),
             sources: std::sync::Arc::new(std::sync::RwLock::new(SourceRegistry::default())),
         }
     }
@@ -69,6 +72,7 @@ impl Project {
             settings,
             tracks: TrackList::new(),
             clips: TimelineStore::new(),
+            master_audio_effects: AudioEffectChainConfig::legacy_default_master(),
             sources: std::sync::Arc::new(std::sync::RwLock::new(SourceRegistry::default())),
         }
     }

@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::audio::effects::AudioEffectChainConfig;
 
 use crate::project::{Project, ProjectSettings};
 use crate::timeline::ids::SourceId;
@@ -10,7 +13,7 @@ use crate::timeline::store::TimelineStore;
 use crate::timeline::track::TrackList;
 
 /// The canonical .nexp file format version.
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 /// The on-disk representation of a Nexir project (.nexp).
 ///
@@ -25,6 +28,7 @@ pub struct ProjectFile {
     pub settings: ProjectSettings,
     pub tracks: TrackList,
     pub clips: TimelineStore,
+    pub master_audio_effects: AudioEffectChainConfig,
     pub sources: SourceRegistryFile,
 }
 
@@ -63,6 +67,7 @@ impl From<&Project> for ProjectFile {
             settings: project.settings.clone(),
             tracks: project.tracks.clone(),
             clips: project.clips.clone(),
+            master_audio_effects: project.master_audio_effects.clone(),
             sources: source_file,
         }
     }
@@ -151,7 +156,9 @@ impl From<ProjectFile> for Project {
 
         let mut clips = pf.clips;
         if clips.kind.is_empty() && !clips.is_empty() {
-            clips.kind.resize(clips.len(), crate::timeline::store::ClipKind::Video);
+            clips
+                .kind
+                .resize(clips.len(), crate::timeline::store::ClipKind::Video);
         }
 
         Project {
@@ -159,6 +166,7 @@ impl From<ProjectFile> for Project {
             settings: pf.settings,
             tracks: pf.tracks,
             clips,
+            master_audio_effects: pf.master_audio_effects,
             sources: Arc::new(std::sync::RwLock::new(registry)),
         }
     }
@@ -183,18 +191,36 @@ impl ProjectFile {
     /// Load a `.nexp` file from `path` and reconstruct a `Project`.
     pub fn load(path: impl AsRef<Path>) -> Result<Project, Box<dyn std::error::Error>> {
         let json = std::fs::read_to_string(path)?;
-        let pf: ProjectFile = serde_json::from_str(&json)?;
+        let value: Value = serde_json::from_str(&json)?;
+        Ok(Project::from(Self::load_json_value(value)?))
+    }
 
-        // Basic forward-compat: reject files from newer format versions.
-        if pf.format_version > FORMAT_VERSION {
+    pub fn load_json_value(mut value: Value) -> Result<Self, Box<dyn std::error::Error>> {
+        let version = value
+            .get("format_version")
+            .and_then(Value::as_u64)
+            .ok_or("Project file has a missing or invalid format_version")?;
+        if version > u64::from(FORMAT_VERSION) {
             return Err(format!(
-                "Project file uses format v{}, but this version of nexir only supports v{}",
-                pf.format_version, FORMAT_VERSION,
+                "Project file uses format v{version}, but this version of nexir only supports v{FORMAT_VERSION}"
             )
             .into());
         }
+        if version < u64::from(FORMAT_VERSION) {
+            let object = value
+                .as_object_mut()
+                .ok_or("Project file root must be an object")?;
+            object.insert(
+                "master_audio_effects".to_owned(),
+                serde_json::to_value(AudioEffectChainConfig::legacy_default_master())?,
+            );
+            object.insert("format_version".to_owned(), Value::from(FORMAT_VERSION));
+        }
 
-        Ok(Project::from(pf))
+        let mut project_file: ProjectFile = serde_json::from_value(value)?;
+        project_file.master_audio_effects.repair_next_id()?;
+        project_file.master_audio_effects.validate()?;
+        Ok(project_file)
     }
 
     // ─────────────────────────────────────────────
@@ -218,7 +244,9 @@ impl ProjectFile {
             let base = std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir);
-            base.join("Nexir").join("autosave").join("untitled.nexp.autosave")
+            base.join("Nexir")
+                .join("autosave")
+                .join("untitled.nexp.autosave")
         }
     }
 
@@ -228,7 +256,11 @@ impl ProjectFile {
     pub fn delete_autosave(autosave_path: &Path) {
         if autosave_path.exists() {
             if let Err(e) = std::fs::remove_file(autosave_path) {
-                log::warn!("[autosave] could not delete autosave {:?}: {}", autosave_path, e);
+                log::warn!(
+                    "[autosave] could not delete autosave {:?}: {}",
+                    autosave_path,
+                    e
+                );
             } else {
                 log::info!("[autosave] deleted stale autosave {:?}", autosave_path);
             }
@@ -308,4 +340,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
-

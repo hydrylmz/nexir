@@ -1,3 +1,4 @@
+use crate::audio::effects::{AudioEffectChain, AudioEffectChainConfig, ProcessSpec};
 use crate::audio::ffi::avresample::{swr_free, SwrContext};
 use crate::export::audio_encoder::AudioMuxEncoder;
 use crate::export::job::ExportJob;
@@ -54,6 +55,7 @@ pub struct ExportEngine {
     capability: InteropCapability,
     cuda_ctx: Option<Arc<CudaContext>>,
     force_cpu: bool,
+    master_audio_effects: AudioEffectChainConfig,
 }
 
 impl ExportEngine {
@@ -78,7 +80,19 @@ impl ExportEngine {
             capability,
             cuda_ctx,
             force_cpu,
+            master_audio_effects: AudioEffectChainConfig::legacy_default_master(),
         }
+    }
+
+    /// Use the project's prepared master chain for export. The default
+    /// constructor intentionally retains the legacy limiter for API and file
+    /// compatibility with callers that do not own a project configuration.
+    pub fn with_master_audio_effects(
+        mut self,
+        master_audio_effects: AudioEffectChainConfig,
+    ) -> Self {
+        self.master_audio_effects = master_audio_effects;
+        self
     }
 
     pub fn start(
@@ -206,6 +220,7 @@ impl ExportEngine {
         let tracks_audio = Arc::clone(&self.tracks);
         let sources_audio = Arc::clone(&self.sources);
         let prog_tx_audio = prog_tx.clone();
+        let master_audio_effects = self.master_audio_effects.clone();
         let audio_handle = std::thread::Builder::new()
             .name("ve-audio-enc".into())
             .spawn(move || {
@@ -217,6 +232,7 @@ impl ExportEngine {
                     audio_enc,
                     muxer_for_audio,
                     prog_tx_audio,
+                    master_audio_effects,
                 )
             })
             .map_err(ExportError::ThreadSpawn)?;
@@ -432,6 +448,7 @@ impl ExportEngine {
         mut audio_enc: AudioMuxEncoder,
         muxer: Arc<Muxer>,
         prog_tx: ProgressSender,
+        master_audio_effects: AudioEffectChainConfig,
     ) -> Result<(), String> {
         use crate::audio::ffi::avresample::{
             swr_alloc_set_opts, swr_convert, swr_get_delay, swr_init, AV_CH_LAYOUT_STEREO,
@@ -888,28 +905,60 @@ impl ExportEngine {
             }
         }
 
-        crate::audio::audio_mixer::soft_limit_buffer(&mut accum_left);
-        crate::audio::audio_mixer::soft_limit_buffer(&mut accum_right);
-
-        // Encode the completed timeline program once, in consecutive AAC frames.
-        // Only the final partial frame is padded; PTS stays in 48 kHz samples.
+        // Stream the completed timeline program through the master chain and
+        // directly into consecutive AAC frames. Only the final partial frame
+        // is padded; PTS stays in 48 kHz samples.
         let mut frame_left = vec![0.0f32; frame_size];
         let mut frame_right = vec![0.0f32; frame_size];
-        let mut frame_start = 0usize;
-        while frame_start < total_samples {
-            if prog_tx.control().is_cancelled() {
-                return Ok(());
-            }
-            let frame_end = (frame_start + frame_size).min(total_samples);
-            let count = frame_end - frame_start;
-            frame_left.fill(0.0);
-            frame_right.fill(0.0);
-            frame_left[..count].copy_from_slice(&accum_left[frame_start..frame_end]);
-            frame_right[..count].copy_from_slice(&accum_right[frame_start..frame_end]);
+        let mut frame_count = 0usize;
+        let mut frame_pts = 0usize;
+        let mut stream_error = None;
+        process_master_audio_effects_stream(
+            &master_audio_effects,
+            &accum_left,
+            &accum_right,
+            &mut |left, right| {
+                if stream_error.is_some() || prog_tx.control().is_cancelled() {
+                    return;
+                }
+                let mut offset = 0;
+                while offset < left.len() {
+                    let count = (left.len() - offset).min(frame_size - frame_count);
+                    frame_left[frame_count..frame_count + count]
+                        .copy_from_slice(&left[offset..offset + count]);
+                    frame_right[frame_count..frame_count + count]
+                        .copy_from_slice(&right[offset..offset + count]);
+                    frame_count += count;
+                    offset += count;
+                    if frame_count == frame_size {
+                        if let Err(error) = audio_enc.encode_pcm_chunk(
+                            &frame_left,
+                            &frame_right,
+                            frame_pts as i64,
+                            &mut mux_sink,
+                        ) {
+                            stream_error = Some(format!("audio encode failed: {error:?}"));
+                            return;
+                        }
+                        frame_pts += frame_size;
+                        frame_count = 0;
+                    }
+                }
+            },
+        )
+        .map_err(|e| format!("master audio effects failed: {e}"))?;
+        if let Some(error) = stream_error {
+            return Err(error);
+        }
+        if prog_tx.control().is_cancelled() {
+            return Ok(());
+        }
+        if frame_count > 0 {
+            frame_left[frame_count..].fill(0.0);
+            frame_right[frame_count..].fill(0.0);
             audio_enc
-                .encode_pcm_chunk(&frame_left, &frame_right, frame_start as i64, &mut mux_sink)
+                .encode_pcm_chunk(&frame_left, &frame_right, frame_pts as i64, &mut mux_sink)
                 .map_err(|e| format!("audio encode failed: {e:?}"))?;
-            frame_start += frame_size;
         }
 
         audio_enc
@@ -923,10 +972,172 @@ impl ExportEngine {
     }
 }
 
+/// Processes export audio using the same fixed-format chain as preview.
+///
+/// The chain is fed in legal bounded blocks, then zero input is supplied for
+/// its reported tail. Initial latency is discarded exactly once so encoded
+/// sample PTS starts at zero for the audible program.
+fn process_master_audio_effects_stream(
+    config: &AudioEffectChainConfig,
+    input_left: &[f32],
+    input_right: &[f32],
+    output: &mut dyn FnMut(&[f32], &[f32]),
+) -> Result<(), String> {
+    if input_left.len() != input_right.len() {
+        return Err("stereo channel lengths must match".to_string());
+    }
+
+    let mut chain =
+        AudioEffectChain::prepare(config, ProcessSpec::internal()).map_err(|e| e.to_string())?;
+    let latency = chain.latency_frames();
+    let tail = chain.tail_frames();
+    let mut block_left = vec![0.0; ProcessSpec::internal().max_block_frames];
+    let mut block_right = vec![0.0; ProcessSpec::internal().max_block_frames];
+    let mut discard = latency;
+
+    let mut feed = |left: &mut [f32], right: &mut [f32]| {
+        chain.process(left, right);
+        let skip = discard.min(left.len());
+        discard -= skip;
+        output(&left[skip..], &right[skip..]);
+    };
+
+    for start in (0..input_left.len()).step_by(block_left.len()) {
+        let count = (input_left.len() - start).min(block_left.len());
+        block_left[..count].copy_from_slice(&input_left[start..start + count]);
+        block_right[..count].copy_from_slice(&input_right[start..start + count]);
+        feed(&mut block_left[..count], &mut block_right[..count]);
+    }
+
+    let mut remaining_tail = tail;
+    while remaining_tail > 0 {
+        let count = remaining_tail.min(block_left.len());
+        block_left[..count].fill(0.0);
+        block_right[..count].fill(0.0);
+        feed(&mut block_left[..count], &mut block_right[..count]);
+        remaining_tail -= count;
+    }
+
+    Ok(())
+}
+
+fn process_master_audio_effects(
+    config: &AudioEffectChainConfig,
+    input_left: &[f32],
+    input_right: &[f32],
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let mut output_left = Vec::new();
+    let mut output_right = Vec::new();
+    process_master_audio_effects_stream(config, input_left, input_right, &mut |left, right| {
+        output_left.extend_from_slice(left);
+        output_right.extend_from_slice(right);
+    })?;
+    Ok((output_left, output_right))
+}
+
 #[derive(Debug)]
 pub enum ExportError {
     JobInvalid(crate::export::job::JobError),
     EncoderOpen(crate::export::video_encoder::EncodeError),
     MuxerOpen(crate::export::muxer::MuxError),
     ThreadSpawn(std::io::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_master_audio_effects;
+    use crate::audio::effects::{AudioEffectChain, AudioEffectChainConfig, ProcessSpec};
+
+    #[test]
+    fn master_export_processing_preserves_length_for_legacy_chain() {
+        let input_left: Vec<f32> = (0..4097).map(|i| i as f32 * 0.0001).collect();
+        let input_right: Vec<f32> = input_left.iter().map(|sample| -*sample).collect();
+
+        let (left, right) = process_master_audio_effects(
+            &AudioEffectChainConfig::legacy_default_master(),
+            &input_left,
+            &input_right,
+        )
+        .unwrap();
+
+        assert_eq!(left.len(), input_left.len());
+        assert_eq!(right.len(), input_right.len());
+        assert!(left.iter().all(|sample| sample.is_finite()));
+        assert!(right.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn master_export_processing_rejects_mismatched_stereo_lengths() {
+        let result =
+            process_master_audio_effects(&AudioEffectChainConfig::default(), &[0.0, 1.0], &[0.0]);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn master_export_stream_matches_direct_chain_across_legal_partitions() {
+        let mut config = AudioEffectChainConfig::default();
+        config
+            .add(crate::audio::effects::AudioEffectKind::Delay)
+            .unwrap();
+        let input_left: Vec<f32> = (0..5000)
+            .map(|index| ((index as f32) * 0.013).sin() * 0.2)
+            .collect();
+        let input_right: Vec<f32> = input_left.iter().rev().copied().collect();
+
+        let (export_left, export_right) =
+            process_master_audio_effects(&config, &input_left, &input_right).unwrap();
+
+        let mut direct = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
+        let mut expected_left = Vec::new();
+        let mut expected_right = Vec::new();
+        let mut discard = direct.latency_frames();
+        let mut offset = 0;
+        for block_size in [1, 257, 1024, 2048, 511, 89] {
+            if offset >= input_left.len() {
+                break;
+            }
+            let count = (input_left.len() - offset).min(block_size);
+            let mut left = input_left[offset..offset + count].to_vec();
+            let mut right = input_right[offset..offset + count].to_vec();
+            direct.process(&mut left, &mut right);
+            let skip = discard.min(count);
+            discard -= skip;
+            expected_left.extend_from_slice(&left[skip..]);
+            expected_right.extend_from_slice(&right[skip..]);
+            offset += count;
+        }
+        while offset < input_left.len() {
+            let count = (input_left.len() - offset).min(2048);
+            let mut left = input_left[offset..offset + count].to_vec();
+            let mut right = input_right[offset..offset + count].to_vec();
+            direct.process(&mut left, &mut right);
+            let skip = discard.min(count);
+            discard -= skip;
+            expected_left.extend_from_slice(&left[skip..]);
+            expected_right.extend_from_slice(&right[skip..]);
+            offset += count;
+        }
+        let mut remaining_tail = direct.tail_frames();
+        while remaining_tail > 0 {
+            let count = remaining_tail.min(2048);
+            let mut left = vec![0.0; count];
+            let mut right = vec![0.0; count];
+            direct.process(&mut left, &mut right);
+            let skip = discard.min(count);
+            discard -= skip;
+            expected_left.extend_from_slice(&left[skip..]);
+            expected_right.extend_from_slice(&right[skip..]);
+            remaining_tail -= count;
+        }
+
+        assert_eq!(export_left.len(), expected_left.len());
+        assert_eq!(export_right.len(), expected_right.len());
+        for (actual, expected) in export_left.iter().zip(&expected_left) {
+            assert!((actual - expected).abs() <= 1e-6);
+        }
+        for (actual, expected) in export_right.iter().zip(&expected_right) {
+            assert!((actual - expected).abs() <= 1e-6);
+        }
+    }
 }

@@ -29,17 +29,21 @@
 
 #[cfg(test)]
 mod project_persistence {
+    use crate::audio::effects::{
+        AudioEffectChainConfig, AudioEffectConfig, AudioEffectKind, DetectorMode,
+    };
     use crate::project::{Project, ProjectSettings};
     use crate::project_file::ProjectFile;
     use crate::timeline::mutation::ClipInsertParams;
     use crate::timeline::rational::Rational;
-    use crate::timeline::source::{
-        ColorInfo, PixelFormat, VideoRotation, VideoStreamInfo,
-    };
+    use crate::timeline::source::{ColorInfo, PixelFormat, VideoRotation, VideoStreamInfo};
     use crate::timeline::store::ClipKind;
     use std::path::PathBuf;
 
-    const TB: Rational = Rational { num: 1, den: 90_000 };
+    const TB: Rational = Rational {
+        num: 1,
+        den: 90_000,
+    };
 
     /// A scratch directory unique to this process AND this test, so the suite can
     /// run in parallel and a failure leaves its own evidence behind.
@@ -71,7 +75,10 @@ mod project_persistence {
             ProjectSettings {
                 width: 2560,
                 height: 1440,
-                frame_rate: Rational { num: 30_000, den: 1_001 },
+                frame_rate: Rational {
+                    num: 30_000,
+                    den: 1_001,
+                },
                 timebase: TB,
             },
         );
@@ -84,7 +91,10 @@ mod project_persistence {
             Some(VideoStreamInfo {
                 width: 1920,
                 height: 1080,
-                frame_rate: Rational { num: 30_000, den: 1_001 },
+                frame_rate: Rational {
+                    num: 30_000,
+                    den: 1_001,
+                },
                 pixel_fmt: PixelFormat::Yuv420p,
                 color_info: ColorInfo::bt601(),
                 duration_pts: 10 * TB.den,
@@ -135,6 +145,35 @@ mod project_persistence {
         effects.vignette_intensity = 0.6;
         project.clips.set_effects_at(0, effects);
 
+        let compressor = project
+            .master_audio_effects
+            .add(AudioEffectKind::Compressor)
+            .expect("add master compressor");
+        let delay = project
+            .master_audio_effects
+            .add(AudioEffectKind::Delay)
+            .expect("add master delay");
+        let compressor_slot = project.master_audio_effects.slot_mut(compressor).unwrap();
+        compressor_slot.enabled = false;
+        if let AudioEffectConfig::Compressor(config) = &mut compressor_slot.effect {
+            config.detector = DetectorMode::Peak;
+            config.threshold_db = -27.5;
+            config.ratio = 7.0;
+            config.knee_db = 3.5;
+            config.attack_ms = 42.0;
+            config.release_ms = 777.0;
+            config.makeup_db = 4.25;
+        }
+        let delay_slot = project.master_audio_effects.slot_mut(delay).unwrap();
+        if let AudioEffectConfig::Delay(config) = &mut delay_slot.effect {
+            config.left_delay_ms = 321.0;
+            config.right_delay_ms = 654.0;
+            config.feedback = 0.72;
+            config.feedback_low_pass_hz = 3_456.0;
+            config.mix_ratio = 0.61;
+            config.ping_pong = true;
+        }
+
         project
     }
 
@@ -159,7 +198,15 @@ mod project_persistence {
             before.settings.timebase, after.settings.timebase,
             "{label}: timebase"
         );
-        assert_eq!(before.tracks.len(), after.tracks.len(), "{label}: track count");
+        assert_eq!(
+            before.master_audio_effects, after.master_audio_effects,
+            "{label}: master audio effects"
+        );
+        assert_eq!(
+            before.tracks.len(),
+            after.tracks.len(),
+            "{label}: track count"
+        );
         for (b, a) in before.tracks.iter().zip(after.tracks.iter()) {
             assert_eq!(b.name, a.name, "{label}: track name");
             assert_eq!(b.kind, a.kind, "{label}: track kind");
@@ -171,45 +218,62 @@ mod project_persistence {
         for i in 0..before.clips.len() {
             let ctx = format!("{label}: clip {i}");
             assert_eq!(
-                before.clips.pts_in_at(i), after.clips.pts_in_at(i),
+                before.clips.pts_in_at(i),
+                after.clips.pts_in_at(i),
                 "{ctx} pts_in"
             );
             assert_eq!(
-                before.clips.pts_out_at(i), after.clips.pts_out_at(i),
+                before.clips.pts_out_at(i),
+                after.clips.pts_out_at(i),
                 "{ctx} pts_out"
             );
             assert_eq!(
-                before.clips.source_in_at(i), after.clips.source_in_at(i),
+                before.clips.source_in_at(i),
+                after.clips.source_in_at(i),
                 "{ctx} source_in"
             );
             assert_eq!(
-                before.clips.track_id_at(i), after.clips.track_id_at(i),
+                before.clips.track_id_at(i),
+                after.clips.track_id_at(i),
                 "{ctx} track"
             );
             assert_eq!(
-                before.clips.kind_at(i), after.clips.kind_at(i),
+                before.clips.kind_at(i),
+                after.clips.kind_at(i),
                 "{ctx} kind"
             );
             // The audio DSP: every one of these is a separate SoA vector, and
             // `TimelineStore`'s invariant is that they are all the same length.
             // A mutation path that forgot one would show up here.
-            assert_eq!(before.clips.volume_at(i), after.clips.volume_at(i), "{ctx} volume");
-            assert_eq!(before.clips.pan_at(i), after.clips.pan_at(i), "{ctx} pan");
-            assert_eq!(before.clips.speed_at(i), after.clips.speed_at(i), "{ctx} speed");
             assert_eq!(
-                before.clips.audio_muted_at(i), after.clips.audio_muted_at(i),
+                before.clips.volume_at(i),
+                after.clips.volume_at(i),
+                "{ctx} volume"
+            );
+            assert_eq!(before.clips.pan_at(i), after.clips.pan_at(i), "{ctx} pan");
+            assert_eq!(
+                before.clips.speed_at(i),
+                after.clips.speed_at(i),
+                "{ctx} speed"
+            );
+            assert_eq!(
+                before.clips.audio_muted_at(i),
+                after.clips.audio_muted_at(i),
                 "{ctx} audio_muted"
             );
             assert_eq!(
-                before.clips.fade_in_pts_at(i), after.clips.fade_in_pts_at(i),
+                before.clips.fade_in_pts_at(i),
+                after.clips.fade_in_pts_at(i),
                 "{ctx} fade_in"
             );
             assert_eq!(
-                before.clips.fade_out_pts_at(i), after.clips.fade_out_pts_at(i),
+                before.clips.fade_out_pts_at(i),
+                after.clips.fade_out_pts_at(i),
                 "{ctx} fade_out"
             );
             assert_eq!(
-                before.clips.effects_at(i), after.clips.effects_at(i),
+                before.clips.effects_at(i),
+                after.clips.effects_at(i),
                 "{ctx} effects — these live in a #[serde(default)] vector, so a \
                  missing field resets them silently rather than failing to parse"
             );
@@ -230,20 +294,28 @@ mod project_persistence {
             let (b_info, a_info) = (b_src.video_info(id), a_src.video_info(id));
             match (b_info, a_info) {
                 (Ok(b), Ok(a)) => {
-                    assert_eq!((b.width, b.height), (a.width, a.height),
-                        "{label}: source {id:?} dimensions");
-                    assert_eq!(b.color_info, a.color_info,
+                    assert_eq!(
+                        (b.width, b.height),
+                        (a.width, a.height),
+                        "{label}: source {id:?} dimensions"
+                    );
+                    assert_eq!(
+                        b.color_info, a.color_info,
                         "{label}: source {id:?} colour — dropping this sends the \
-                         clip down YuvToRgbNode's BT.709 fallback");
-                    assert_eq!(b.rotation, a.rotation,
-                        "{label}: source {id:?} rotation");
-                    assert_eq!(b.frame_rate, a.frame_rate,
-                        "{label}: source {id:?} frame rate");
+                         clip down YuvToRgbNode's BT.709 fallback"
+                    );
+                    assert_eq!(b.rotation, a.rotation, "{label}: source {id:?} rotation");
+                    assert_eq!(
+                        b.frame_rate, a.frame_rate,
+                        "{label}: source {id:?} frame rate"
+                    );
                 }
                 (Err(_), Err(_)) => {}
                 (b, a) => panic!(
                     "{label}: source {id:?} video info presence changed: \
-                     {:?} vs {:?}", b.is_ok(), a.is_ok()
+                     {:?} vs {:?}",
+                    b.is_ok(),
+                    a.is_ok()
                 ),
             }
         }
@@ -361,6 +433,103 @@ mod project_persistence {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn version_one_project_migrates_to_explicit_legacy_master_limiter() {
+        let mut value = serde_json::to_value(ProjectFile::from(&Project::new("v1"))).unwrap();
+        value["format_version"] = serde_json::json!(1);
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("master_audio_effects");
+        let loaded = ProjectFile::load_json_value(value).unwrap();
+        assert_eq!(
+            loaded.master_audio_effects,
+            AudioEffectChainConfig::legacy_default_master()
+        );
+    }
+
+    #[test]
+    fn version_zero_migration_is_idempotent_and_resaves_canonically() {
+        let dir = scratch("v0_migration");
+        let migrated_path = dir.join("migrated.nexp");
+        let resaved_path = dir.join("resaved.nexp");
+        let mut value = serde_json::to_value(ProjectFile::from(&Project::new("v0"))).unwrap();
+        value["format_version"] = serde_json::json!(0);
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("master_audio_effects");
+
+        let first = ProjectFile::load_json_value(value).unwrap();
+        let canonical = serde_json::to_string_pretty(&first).unwrap();
+        assert_eq!(canonical.matches("legacy_soft_limiter").count(), 1);
+        std::fs::write(&migrated_path, &canonical).unwrap();
+        let second = ProjectFile::load(&migrated_path).unwrap();
+        ProjectFile::save(&resaved_path, &second).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&resaved_path).unwrap(), canonical);
+        assert_eq!(second.master_audio_effects.slots.len(), 1);
+        assert!(matches!(
+            second.master_audio_effects.slots[0].effect,
+            AudioEffectConfig::LegacySoftLimiter
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_format_version_is_still_rejected() {
+        let mut value = serde_json::to_value(ProjectFile::from(&Project::new("future"))).unwrap();
+        value["format_version"] = serde_json::json!(3);
+        assert!(ProjectFile::load_json_value(value).is_err());
+    }
+
+    #[test]
+    fn malformed_format_versions_are_rejected() {
+        let current = serde_json::to_value(ProjectFile::from(&Project::new("version"))).unwrap();
+        for version in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("2"),
+        ] {
+            let mut value = current.clone();
+            value["format_version"] = version;
+            assert!(ProjectFile::load_json_value(value).is_err());
+        }
+        let mut missing = current;
+        missing.as_object_mut().unwrap().remove("format_version");
+        assert!(ProjectFile::load_json_value(missing).is_err());
+    }
+
+    #[test]
+    fn loaded_chain_repairs_ids_and_rejects_invalid_configuration() {
+        let mut value = serde_json::to_value(ProjectFile::from(&Project::new("ids"))).unwrap();
+        let mut chain = AudioEffectChainConfig::default();
+        let first = chain.add(AudioEffectKind::Compressor).unwrap();
+        let second = chain.add(AudioEffectKind::Delay).unwrap();
+        chain.slot_mut(first).unwrap().id.0 = 40;
+        chain.slot_mut(second).unwrap().id.0 = 90;
+        value["master_audio_effects"] = serde_json::to_value(chain).unwrap();
+        let mut loaded = ProjectFile::load_json_value(value.clone()).unwrap();
+        assert_eq!(
+            loaded
+                .master_audio_effects
+                .add(AudioEffectKind::Reverb)
+                .unwrap()
+                .0,
+            91
+        );
+
+        let mut duplicate = value.clone();
+        duplicate["master_audio_effects"]["slots"][1]["id"] =
+            duplicate["master_audio_effects"]["slots"][0]["id"].clone();
+        assert!(ProjectFile::load_json_value(duplicate).is_err());
+
+        let mut invalid = value;
+        invalid["master_audio_effects"]["slots"][0]["effect"]["params"]["threshold_db"] =
+            serde_json::json!(1.0);
+        assert!(ProjectFile::load_json_value(invalid).is_err());
+    }
+
     /// P2.4 — a corrupted or truncated autosave must be REFUSED, not half-loaded.
     ///
     /// This is the likeliest artifact of the crash the feature exists for. Nothing
@@ -400,11 +569,20 @@ mod project_persistence {
 
         // (label, contents) — every one must fail to load.
         let cases: Vec<(&str, String)> = vec![
-            ("truncated_mid_json", good_text[..good_text.len() / 2].to_string()),
-            ("truncated_at_90pct", good_text[..good_text.len() * 9 / 10].to_string()),
+            (
+                "truncated_mid_json",
+                good_text[..good_text.len() / 2].to_string(),
+            ),
+            (
+                "truncated_at_90pct",
+                good_text[..good_text.len() * 9 / 10].to_string(),
+            ),
             ("empty", String::new()),
             ("whitespace_only", "   \n\t  ".to_string()),
-            ("not_json", "This is a text file the user renamed to .nexp".to_string()),
+            (
+                "not_json",
+                "This is a text file the user renamed to .nexp".to_string(),
+            ),
             ("valid_json_wrong_shape", r#"{"hello": 1}"#.to_string()),
             ("json_null", "null".to_string()),
             ("json_array", "[1, 2, 3]".to_string()),
@@ -412,8 +590,7 @@ mod project_persistence {
             // serde default, so this must fail; if it ever stops failing, a
             // truncated file could load with a default canvas size.
             ("missing_settings", {
-                let mut json: serde_json::Value =
-                    serde_json::from_str(&good_text).unwrap();
+                let mut json: serde_json::Value = serde_json::from_str(&good_text).unwrap();
                 json.as_object_mut().unwrap().remove("settings");
                 serde_json::to_string(&json).unwrap()
             }),
@@ -446,9 +623,8 @@ mod project_persistence {
         // their own reasons rather than because the loader is broken.
         let control = dir.join("control.nexp");
         std::fs::write(&control, &good_text).unwrap();
-        ProjectFile::load(&control).expect(
-            "the intact file no longer loads — the rejections above prove nothing",
-        );
+        ProjectFile::load(&control)
+            .expect("the intact file no longer loads — the rejections above prove nothing");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -496,8 +672,7 @@ mod project_persistence {
             .modified()
             .unwrap();
         assert!(
-            ProjectFile::find_autosave_newer_than(&autosave_path, Some(project_mtime))
-                .is_none(),
+            ProjectFile::find_autosave_newer_than(&autosave_path, Some(project_mtime)).is_none(),
             "a STALE autosave (older than the explicit save) was offered for \
              recovery — accepting it would discard the work the user deliberately \
              saved afterwards"
@@ -549,7 +724,9 @@ mod project_persistence {
              wherever the process happened to be started"
         );
         assert!(
-            untitled.to_string_lossy().ends_with("untitled.nexp.autosave"),
+            untitled
+                .to_string_lossy()
+                .ends_with("untitled.nexp.autosave"),
             "unexpected untitled autosave filename: {untitled:?}"
         );
 
@@ -606,7 +783,8 @@ mod project_persistence {
              complete — the autosave on disk may be the PREVIOUS snapshot"
         );
         assert_eq!(
-            std::fs::read_to_string(&autosave_path).unwrap(), json,
+            std::fs::read_to_string(&autosave_path).unwrap(),
+            json,
             "the autosave on disk differs from the snapshot that was pushed"
         );
 
@@ -648,8 +826,7 @@ mod project_persistence {
         }
         handle.shutdown();
 
-        let on_disk = std::fs::read_to_string(&autosave_path)
-            .expect("no autosave after the burst");
+        let on_disk = std::fs::read_to_string(&autosave_path).expect("no autosave after the burst");
         let recovered: serde_json::Value = serde_json::from_str(&on_disk).unwrap();
         let expected: serde_json::Value = serde_json::from_str(&last).unwrap();
         assert_eq!(

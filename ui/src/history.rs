@@ -2,6 +2,7 @@
 //
 // Undo/redo for the editor shell.
 
+use nexir::audio::effects::AudioEffectChainConfig;
 use nexir::project::{Project, ProjectSettings};
 use nexir::timeline::store::TimelineStore;
 use nexir::timeline::track::TrackList;
@@ -28,17 +29,19 @@ const MAX_HISTORY: usize = 100;
 ///   library, not part of the edit.
 #[derive(Clone)]
 struct ProjectSnapshot {
-    tracks:   TrackList,
-    clips:    TimelineStore,
+    tracks: TrackList,
+    clips: TimelineStore,
     settings: ProjectSettings,
+    master_audio_effects: AudioEffectChainConfig,
 }
 
 impl ProjectSnapshot {
     fn capture(project: &Project) -> Self {
         Self {
-            tracks:   project.tracks.clone(),
-            clips:    project.clips.clone(),
+            tracks: project.tracks.clone(),
+            clips: project.clips.clone(),
             settings: project.settings.clone(),
+            master_audio_effects: project.master_audio_effects.clone(),
         }
     }
 
@@ -46,6 +49,7 @@ impl ProjectSnapshot {
         project.tracks = self.tracks;
         project.clips = self.clips;
         project.settings = self.settings;
+        project.master_audio_effects = self.master_audio_effects;
     }
 }
 
@@ -136,5 +140,34 @@ impl HistoryState {
         snapshot.restore(project);
         self.change_token = self.change_token.wrapping_add(1);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexir::audio::effects::{AudioEffectConfig, AudioEffectKind, CompressorConfig};
+
+    #[test]
+    fn master_chain_mutation_round_trips_through_history() {
+        let mut project = Project::new("history");
+        project.master_audio_effects = AudioEffectChainConfig::default();
+        let id = project
+            .master_audio_effects
+            .add(AudioEffectKind::Compressor)
+            .unwrap();
+        let original = project.master_audio_effects.slots[0].clone();
+        assert_eq!(
+            original.effect,
+            AudioEffectConfig::Compressor(CompressorConfig::default())
+        );
+
+        let mut history = HistoryState::default();
+        history.record(&project);
+        project.master_audio_effects.remove(id).unwrap();
+        assert!(history.undo(&mut project));
+        assert_eq!(project.master_audio_effects.slots, vec![original]);
+        assert!(history.redo(&mut project));
+        assert!(project.master_audio_effects.slots.is_empty());
     }
 }

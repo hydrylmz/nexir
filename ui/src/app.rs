@@ -10,7 +10,7 @@ use egui::Context;
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use egui_winit::State;
 use nexir::audio::audio_decoder::AudioDecoder;
-use nexir::audio::output_stream::AudioOutputStream;
+use nexir::audio::output_stream::{AudioOutputStream, MasterAudioRenderer};
 use nexir::audio::ring_buffer::AudioRingBuffer;
 use nexir::io::demuxer::Demuxer;
 use nexir::project::Project;
@@ -119,6 +119,8 @@ pub struct NexirApp {
 
     // Audio engine
     _audio_out: Option<AudioOutputStream>,
+    _audio_renderer: Option<MasterAudioRenderer>,
+    audio_effects_config: nexir::audio::effects::AudioEffectChainConfig,
     audio_clock: Arc<MasterClock>,
     audio_mixer_bufs: nexir::audio::output_stream::MixerBusList,
     /// Map from ClipId -> (shutdown_flag, seek_channel, ring_buffer, cached params)
@@ -323,10 +325,19 @@ impl NexirApp {
             den: 90_000,
         };
         let audio_mixer_bufs: nexir::audio::output_stream::MixerBusList = Arc::new(Mutex::new(Vec::new()));
+        let master_ring = AudioRingBuffer::new(1 << 17);
         let audio_clock = MasterClock::new(project_tb, 48_000);
 
+        let audio_renderer = MasterAudioRenderer::start(
+            Arc::clone(&audio_mixer_bufs),
+            Arc::clone(&master_ring),
+            project.master_audio_effects.clone(),
+        )
+        .map_err(|e| eprintln!("[audio] Failed to prepare preview effects: {:?}", e))
+        .ok();
+
         log::info!("NexirApp::new: CPAL audio stream opening...");
-        let audio_out = AudioOutputStream::open(Arc::clone(&audio_mixer_bufs), Arc::clone(&audio_clock))
+        let audio_out = AudioOutputStream::open(Arc::clone(&master_ring), Arc::clone(&audio_clock))
             .map_err(|e| eprintln!("[audio] Failed to open output: {:?}", e))
             .ok();
         log::info!(
@@ -353,6 +364,7 @@ impl NexirApp {
         let relink_dialog = RelinkDialogState::default();
 
         log::info!("NexirApp::new: completed successfully!");
+        let audio_effects_config = project.master_audio_effects.clone();
         Self {
             egui_ctx,
             egui_state,
@@ -380,6 +392,8 @@ impl NexirApp {
             blit_pipeline,
             sampler,
             _audio_out: audio_out,
+            _audio_renderer: audio_renderer,
+            audio_effects_config,
             audio_clock,
             audio_mixer_bufs,
             active_audio_decoders: std::collections::HashMap::new(),
@@ -749,6 +763,21 @@ impl NexirApp {
             self.media_pool.dragging_item = None;
         }
 
+        if self.project.master_audio_effects != self.audio_effects_config {
+            if let Some(renderer) = &self._audio_renderer {
+                match renderer.replace_chain(&self.project.master_audio_effects) {
+                    Ok(()) => {
+                        self.audio_effects_config = self.project.master_audio_effects.clone();
+                    }
+                    Err(error) => {
+                        log::error!("[audio] Failed to update preview effects: {error}");
+                    }
+                }
+            } else {
+                self.audio_effects_config = self.project.master_audio_effects.clone();
+            }
+        }
+
         if self.timeline.playing != self.audio_was_playing {
             if let Some(audio_out) = &self._audio_out {
                 if self.timeline.playing {
@@ -921,6 +950,9 @@ impl NexirApp {
                 }
 
                 if force_seek {
+                    if let Some(renderer) = &self._audio_renderer {
+                        renderer.reset();
+                    }
                     self.audio_clock.seek(playhead_pts);
                 }
             }
@@ -1056,6 +1088,9 @@ impl NexirApp {
         let ids: Vec<_> = self.active_audio_decoders.keys().cloned().collect();
         for id in ids {
             self.stop_audio_decoder(id);
+        }
+        if let Some(renderer) = &self._audio_renderer {
+            renderer.reset();
         }
         self.audio_clock.seek(self.project.frame_to_pts(self.timeline.playhead_frame));
     }
@@ -1712,7 +1747,8 @@ impl NexirApp {
             self.interop_capability.clone(),
             cuda_ctx,
             self.export_settings.force_cpu,
-        );
+        )
+        .with_master_audio_effects(self.project.master_audio_effects.clone());
 
         match engine.start(Arc::clone(&self.shaders), Arc::clone(&self.compute_cache)) {
             Ok(rx) => {
