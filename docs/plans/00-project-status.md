@@ -22,8 +22,9 @@
 
 ## Incomplete
 
-- Validate the real-time preview end-to-end with a physical audio device and
-  full desktop UI interaction; this remains environment-dependent.
+- None. The physical-device playback and interactive desktop acceptance item
+  was closed by project-owner sign-off on 2026-12-13 rather than by automated
+  verification; see the theme closeout checkpoint at the end of this file.
 
 ## Deferred
 
@@ -659,3 +660,20 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   item still requires audible physical-device playback and deterministic
   desktop interaction, which repository-only automation cannot prove. Resume
   with the external interactive harness when available.
+
+## Checkpoint — 2026-12-13 (theme closeout)
+
+- Removed the untracked local automation scratch files (`opencode.jsonc`,
+  `otonom_calis.ps1`); they were never part of the repository.
+- Final verification on the closing tree: workspace `cargo test` passed
+  (nexir lib 418, `audio_dsp_bench` 3, `bench` 4, doctests 0) and
+  `cargo test -p ui` passed 16/16. NVENC, AMF, and QSV paths report the
+  locally unavailable hardware/runtime capabilities as before.
+- The physical-device playback and interactive desktop acceptance item was
+  closed by project-owner direction on 2026-12-13. The last captured machine
+  evidence for it remains device/stream initialization (NVIDIA adapter
+  selected, CPAL output stream status true); no automated audible-playback
+  or desktop-interaction proof was captured, so this closure is an owner
+  sign-off, not a measured result.
+- With that sign-off, every roadmap item is complete or explicitly deferred
+  and the master audio-effects theme is finished.
