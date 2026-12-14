@@ -1,8 +1,8 @@
 // src/sync/master_clock.rs
 
+use crate::timeline::rational::Rational;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
-use crate::timeline::rational::Rational;
 
 /// Authoritative engine clock.
 /// PTS is advanced by the audio callback thread and read by all other threads.
@@ -12,22 +12,22 @@ pub struct MasterClock {
     total_samples: AtomicU64,
     /// PTS of the clock at the moment total_samples was last reset to 0.
     /// Set on construction and on each seek.
-    start_pts:     AtomicI64,
+    start_pts: AtomicI64,
     /// Wall-clock nanoseconds at the moment start_pts was set.
     /// Used for drift estimation when audio is absent.
-    wall_ref_ns:   AtomicI64,
+    wall_ref_ns: AtomicI64,
     /// Project timebase.
-    project_tb:    Rational,
+    project_tb: Rational,
     /// Audio output sample rate (Hz). Immutable after construction.
-    sample_rate:   u32,
+    sample_rate: u32,
 }
 
 impl MasterClock {
     pub fn new(project_tb: Rational, sample_rate: u32) -> Arc<Self> {
         Arc::new(Self {
             total_samples: AtomicU64::new(0),
-            start_pts:     AtomicI64::new(0),
-            wall_ref_ns:   AtomicI64::new(now_ns()),
+            start_pts: AtomicI64::new(0),
+            wall_ref_ns: AtomicI64::new(now_ns()),
             project_tb,
             sample_rate,
         })
@@ -36,14 +36,15 @@ impl MasterClock {
     /// Read the current PTS.
     pub fn pts(&self) -> i64 {
         let s = self.total_samples.load(Ordering::Acquire);
-        let pts_offset = (s as u128 * self.project_tb.den as u128
-                          / self.sample_rate as u128) as i64;
+        let pts_offset =
+            (s as u128 * self.project_tb.den as u128 / self.sample_rate as u128) as i64;
         self.start_pts.load(Ordering::Acquire) + pts_offset
     }
 
     /// Advance the clock by `sample_count` audio samples.
     pub fn advance_samples(&self, sample_count: usize) {
-        self.total_samples.fetch_add(sample_count as u64, Ordering::Release);
+        self.total_samples
+            .fetch_add(sample_count as u64, Ordering::Release);
     }
 
     /// Reset the clock to a new start PTS (called on seek).

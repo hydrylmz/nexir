@@ -1,11 +1,20 @@
 // src/io/ffi/avcodec.rs
 // Raw FFI bindings for libavcodec — find, open, send/receive.
 
-use super::avutil::{AVFrame, AVPacket, AVDictionary};
+use super::avutil::{AVDictionary, AVFrame, AVPacket};
 
-#[repr(C)] pub struct AVCodec           { _opaque: [u8; 0] }
-#[repr(C)] pub struct AVCodecContext    { _opaque: [u8; 0] }
-#[repr(C)] pub struct AVCodecParameters { _opaque: [u8; 0] }
+#[repr(C)]
+pub struct AVCodec {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+pub struct AVCodecContext {
+    _opaque: [u8; 0],
+}
+#[repr(C)]
+pub struct AVCodecParameters {
+    _opaque: [u8; 0],
+}
 
 #[link(name = "avcodec")]
 unsafe extern "C" {
@@ -24,13 +33,13 @@ unsafe extern "C" {
     /// Must be called before `avcodec_open2`.
     pub fn avcodec_parameters_to_context(
         codec: *mut AVCodecContext,
-        par:   *const AVCodecParameters,
+        par: *const AVCodecParameters,
     ) -> std::ffi::c_int;
 
     /// Open a codec context for decoding. Call after `avcodec_parameters_to_context`.
     pub fn avcodec_open2(
-        avctx:   *mut AVCodecContext,
-        codec:   *const AVCodec,
+        avctx: *mut AVCodecContext,
+        codec: *const AVCodec,
         options: *mut *mut AVDictionary,
     ) -> std::ffi::c_int;
 
@@ -78,7 +87,7 @@ extern "C" {
 
     /// Set the hardware device context before `avcodec_open2`.
     pub fn avcodec_set_hw_device_ctx(
-        avctx:      *mut AVCodecContext,
+        avctx: *mut AVCodecContext,
         device_ctx: *mut super::avutil::AVBufferRef,
     );
 

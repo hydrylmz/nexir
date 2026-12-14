@@ -2,11 +2,11 @@ use crate::export::job::ExportJob;
 
 #[derive(Debug, Clone)]
 pub struct ExportSegment {
-    pub index:        usize,
-    pub frame_start:  usize,
-    pub frame_end:    usize,
-    pub pts_start:    i64,
-    pub pts_end:      i64,
+    pub index: usize,
+    pub frame_start: usize,
+    pub frame_end: usize,
+    pub pts_start: i64,
+    pub pts_end: i64,
 }
 
 impl ExportSegment {
@@ -47,7 +47,7 @@ impl SegmentPartitioner {
                 pts_end,
             });
         }
-        
+
         if !segments.is_empty() {
             debug_assert_eq!(segments.last().unwrap().frame_end, total);
             for i in 0..segments.len().saturating_sub(1) {

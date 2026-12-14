@@ -19,14 +19,14 @@ use crate::render::device::GpuDevice;
 /// about symmetry with the preview path — which is latency-bound with per-frame GPU
 /// residency, where export is throughput-bound with a 16-frame host lookahead.
 pub struct FrameReadback {
-    buffers:      [wgpu::Buffer; 2],
-    width:        u32,
-    height:       u32,
+    buffers: [wgpu::Buffer; 2],
+    width: u32,
+    height: u32,
     bytes_per_row: u32,
     #[allow(dead_code)]
-    buffer_size:  u64,
+    buffer_size: u64,
     /// Pre-allocated output buffer for strip_padding — avoids per-frame 16 MB allocation.
-    strip_buf:    Vec<u8>,
+    strip_buf: Vec<u8>,
 }
 
 impl FrameReadback {
@@ -62,9 +62,9 @@ impl FrameReadback {
 
     pub fn record_copy(
         &self,
-        encoder:     &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         rtt_texture: &wgpu::Texture,
-        slot:        usize,
+        slot: usize,
     ) {
         let src = wgpu::ImageCopyTexture {
             texture: rtt_texture,
@@ -82,11 +82,15 @@ impl FrameReadback {
             },
         };
 
-        encoder.copy_texture_to_buffer(src, dst, wgpu::Extent3d {
-            width: self.width,
-            height: self.height,
-            depth_or_array_layers: 1,
-        });
+        encoder.copy_texture_to_buffer(
+            src,
+            dst,
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// Map the readback buffer for slot `slot` and block until the GPU copy
@@ -95,12 +99,12 @@ impl FrameReadback {
     /// command buffer that wrote into this slot, not on any later renders.
     pub fn map_read<'a>(
         &'a self,
-        slot:   usize,
+        slot: usize,
         device: &GpuDevice,
-        sid:    wgpu::SubmissionIndex,
+        sid: wgpu::SubmissionIndex,
     ) -> Result<wgpu::BufferView<'a>, String> {
         let slice = self.buffers[slot].slice(..);
-        
+
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |v| {
             if tx.send(v).is_err() {
@@ -110,8 +114,10 @@ impl FrameReadback {
 
         // Only wait for the specific submission that wrote this buffer, not all
         // pending work (which would include the *next* frame's render commands).
-        device.device.poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
-        
+        device
+            .device
+            .poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
+
         if rx.recv().map_err(|e| e.to_string())?.is_err() {
             return Err("Failed to map buffer".to_string());
         }
@@ -131,8 +137,7 @@ impl FrameReadback {
         for r in 0..self.height as usize {
             let src = r * pad_bpr;
             let dst = r * raw_bpr;
-            self.strip_buf[dst..dst + raw_bpr]
-                .copy_from_slice(&padded_data[src..src + raw_bpr]);
+            self.strip_buf[dst..dst + raw_bpr].copy_from_slice(&padded_data[src..src + raw_bpr]);
         }
         &self.strip_buf
     }
@@ -149,9 +154,9 @@ impl FrameReadback {
     ///   NEW: map → strip directly from view [COPY 1] → to_vec() [COPY 2 — unavoidable for queue ownership]
     pub fn map_strip_unmap(
         &mut self,
-        slot:   usize,
+        slot: usize,
         device: &GpuDevice,
-        sid:    wgpu::SubmissionIndex,
+        sid: wgpu::SubmissionIndex,
     ) -> Result<Vec<u8>, String> {
         let raw_bpr = (self.width * 8) as usize;
         let pad_bpr = self.bytes_per_row as usize;
@@ -164,7 +169,9 @@ impl FrameReadback {
                 log::warn!("[readback] map_strip_unmap channel closed before result was delivered");
             }
         });
-        device.device.poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
+        device
+            .device
+            .poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
         if rx.recv().map_err(|e| e.to_string())?.is_err() {
             return Err("Failed to map buffer".to_string());
         }
@@ -175,7 +182,8 @@ impl FrameReadback {
         let padded_data: &[u8] = &view;
         if raw_bpr == pad_bpr {
             // No padding — bulk copy in one shot.
-            self.strip_buf.copy_from_slice(&padded_data[..raw_bpr * self.height as usize]);
+            self.strip_buf
+                .copy_from_slice(&padded_data[..raw_bpr * self.height as usize]);
         } else {
             for r in 0..self.height as usize {
                 let src = r * pad_bpr;

@@ -5,7 +5,7 @@ use half::f16;
 use nexir::render::context::RenderContext;
 use nexir::render::device::GpuDevice;
 use nexir::render::graph::RenderNode;
-use nexir::render::resource::{ResourceBuilder, ResourceDescriptor, ResourceId, ResolutionSource};
+use nexir::render::resource::{ResolutionSource, ResourceBuilder, ResourceDescriptor, ResourceId};
 
 fn round_up_256(n: u32) -> u32 {
     (n + 255) & !255
@@ -66,10 +66,21 @@ impl StillImageCache {
         let mut max_a = 0u8;
         for p in rgba.pixels() {
             let a = p.0[3];
-            if a < min_a { min_a = a; }
-            if a > max_a { max_a = a; }
+            if a < min_a {
+                min_a = a;
+            }
+            if a > max_a {
+                max_a = a;
+            }
         }
-        log::debug!("StillImage load: {:?} {}x{} alpha min={} max={}", path, width, height, min_a, max_a);
+        log::debug!(
+            "StillImage load: {:?} {}x{} alpha min={} max={}",
+            path,
+            width,
+            height,
+            min_a,
+            max_a
+        );
         let force_opaque = max_a == 0;
 
         let bytes_per_pixel = 8u32;
@@ -82,22 +93,26 @@ impl StillImageCache {
             for x in 0..width {
                 let pixel = rgba.get_pixel(x, y).0;
                 let dst = dst_row + (x * bytes_per_pixel) as usize;
-                    // Store sRGB-encoded values normalised to [0,1] as f16.
-                    // The blit shader will apply srgb_to_linear once, and wgpu
-                    // applies the sRGB gamma curve on write to Rgba8UnormSrgb.
-                    // Do NOT pre-convert here — doing so would double-apply the
-                    // gamma decode and darken the image noticeably.
-                    let sr = pixel[0] as f32 / 255.0;
-                    let sg = pixel[1] as f32 / 255.0;
-                    let sb = pixel[2] as f32 / 255.0;
-                    let sa = if force_opaque { 1.0 } else { pixel[3] as f32 / 255.0 };
+                // Store sRGB-encoded values normalised to [0,1] as f16.
+                // The blit shader will apply srgb_to_linear once, and wgpu
+                // applies the sRGB gamma curve on write to Rgba8UnormSrgb.
+                // Do NOT pre-convert here — doing so would double-apply the
+                // gamma decode and darken the image noticeably.
+                let sr = pixel[0] as f32 / 255.0;
+                let sg = pixel[1] as f32 / 255.0;
+                let sb = pixel[2] as f32 / 255.0;
+                let sa = if force_opaque {
+                    1.0
+                } else {
+                    pixel[3] as f32 / 255.0
+                };
 
-                    let comps = [sr, sg, sb, sa];
-                    for c in 0..4 {
-                        let value = f16::from_f32(comps[c]).to_le_bytes();
-                        upload[dst + c * 2] = value[0];
-                        upload[dst + c * 2 + 1] = value[1];
-                    }
+                let comps = [sr, sg, sb, sa];
+                for c in 0..4 {
+                    let value = f16::from_f32(comps[c]).to_le_bytes();
+                    upload[dst + c * 2] = value[0];
+                    upload[dst + c * 2 + 1] = value[1];
+                }
             }
         }
 
@@ -146,17 +161,32 @@ impl StillImageCache {
                         let mut max_a = 0u8;
                         for p in rgba.pixels() {
                             let a = p.0[3];
-                            if a < min_a { min_a = a; }
-                            if a > max_a { max_a = a; }
+                            if a < min_a {
+                                min_a = a;
+                            }
+                            if a > max_a {
+                                max_a = a;
+                            }
                         }
-                        log::debug!("StillImage probe: {:?} {}x{} alpha min={} max={}", path, w, h, min_a, max_a);
+                        log::debug!(
+                            "StillImage probe: {:?} {}x{} alpha min={} max={}",
+                            path,
+                            w,
+                            h,
+                            min_a,
+                            max_a
+                        );
                     }
                     Err(e) => {
                         log::warn!("StillImage probe: failed to decode {:?}: {:?}", path, e);
                     }
                 },
                 Err(e) => {
-                    log::warn!("StillImage probe: failed to guess format {:?}: {:?}", path, e);
+                    log::warn!(
+                        "StillImage probe: failed to guess format {:?}: {:?}",
+                        path,
+                        e
+                    );
                 }
             },
             Err(e) => {
@@ -191,7 +221,10 @@ impl RenderNode for StillImageUploadNode {
                 format: wgpu::TextureFormat::Rgba16Float,
             },
         ));
-        builder.write(self.out_rgba, nexir::render::resource::TextureAccess::CopyDst);
+        builder.write(
+            self.out_rgba,
+            nexir::render::resource::TextureAccess::CopyDst,
+        );
     }
 
     fn record(

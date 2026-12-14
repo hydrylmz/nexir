@@ -61,12 +61,7 @@ mod yuv_upload {
     /// Deliberately does NOT upload — the caller uploads, so a node allocated
     /// wider than its frame can be tested without this helper silently
     /// re-uploading at the wrong size.
-    fn read_luma(
-        device: &GpuDevice,
-        node: &YuvUploadNode,
-        frame_w: u32,
-        frame_h: u32,
-    ) -> Vec<u8> {
+    fn read_luma(device: &GpuDevice, node: &YuvUploadNode, frame_w: u32, frame_h: u32) -> Vec<u8> {
         use crate::render::context::RenderContext;
         use crate::render::frame_state::FrameState;
         use crate::render::graph::RenderNode;
@@ -91,7 +86,11 @@ mod yuv_upload {
         let uv_view = uv_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let mut resources: Vec<
-            Option<(wgpu::Texture, wgpu::TextureView, crate::render::resource::ViewId)>,
+            Option<(
+                wgpu::Texture,
+                wgpu::TextureView,
+                crate::render::resource::ViewId,
+            )>,
         > = (0..4).map(|_| None).collect();
         resources[node.out_y.0 as usize] =
             Some((y_tex, y_view, crate::render::resource::ViewId::new()));

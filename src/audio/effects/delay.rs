@@ -246,8 +246,10 @@ impl DelayProcessor {
 
     fn apply_config(&mut self, config: &DelayConfig) {
         self.feedback = config.feedback.clamp(0.0, MAX_FEEDBACK);
-        self.left_feedback_filter.set_cutoff(config.feedback_low_pass_hz);
-        self.right_feedback_filter.set_cutoff(config.feedback_low_pass_hz);
+        self.left_feedback_filter
+            .set_cutoff(config.feedback_low_pass_hz);
+        self.right_feedback_filter
+            .set_cutoff(config.feedback_low_pass_hz);
         if config.ping_pong != self.ping_pong {
             self.routing.start(self.ping_pong, config.ping_pong);
             self.ping_pong = config.ping_pong;
@@ -307,7 +309,9 @@ impl AudioProcessor for DelayProcessor {
                     * self.left_line.read(self.left_tap_samples[self.active_tap])
                     + incoming_gain * self.left_line.read(self.left_tap_samples[incoming]);
                 let delayed_right = active_gain
-                    * self.right_line.read(self.right_tap_samples[self.active_tap])
+                    * self
+                        .right_line
+                        .read(self.right_tap_samples[self.active_tap])
                     + incoming_gain * self.right_line.read(self.right_tap_samples[incoming]);
                 if !self.time_transition.is_transitioning() {
                     // Crossfade finished on this sample: the incoming tap is now
@@ -328,7 +332,8 @@ impl AudioProcessor for DelayProcessor {
             } else {
                 (
                     self.left_line.read(self.left_tap_samples[self.active_tap]),
-                    self.right_line.read(self.right_tap_samples[self.active_tap]),
+                    self.right_line
+                        .read(self.right_tap_samples[self.active_tap]),
                 )
             };
             // Filter both feedback paths every sample so both stay warm across a
@@ -687,7 +692,12 @@ mod tests {
         let mut second_right = vec![0.0_f32; 20_000];
         second_left[0] = 1.0;
         second_right[0] = 1.0;
-        process_repeated(&mut processor, &mut second_left, &mut second_right, &[2_048]);
+        process_repeated(
+            &mut processor,
+            &mut second_left,
+            &mut second_right,
+            &[2_048],
+        );
         assert_eq!(first_left, second_left);
         assert_eq!(first_right, second_right);
     }
@@ -704,8 +714,12 @@ mod tests {
 
     #[test]
     fn legal_partitions_match_one_block_within_1e_6() {
-        let source_left: Vec<f32> = (0..48_000).map(|n| (n as f32 * 0.013).sin() * 0.8).collect();
-        let source_right: Vec<f32> = (0..48_000).map(|n| (n as f32 * 0.017).cos() * 0.6).collect();
+        let source_left: Vec<f32> = (0..48_000)
+            .map(|n| (n as f32 * 0.013).sin() * 0.8)
+            .collect();
+        let source_right: Vec<f32> = (0..48_000)
+            .map(|n| (n as f32 * 0.017).cos() * 0.6)
+            .collect();
         let mut whole_left = source_left.clone();
         let mut whole_right = source_right.clone();
         let mut split_left = source_left.clone();
@@ -715,7 +729,12 @@ mod tests {
         process_repeated(&mut whole, &mut whole_left, &mut whole_right, &[2_048]);
         let mut split = DelayProcessor::new(DelayConfig::default());
         split.prepare(ProcessSpec::internal()).unwrap();
-        process_repeated(&mut split, &mut split_left, &mut split_right, &[1, 17, 511, 2_048]);
+        process_repeated(
+            &mut split,
+            &mut split_left,
+            &mut split_right,
+            &[1, 17, 511, 2_048],
+        );
         for ((a, b), (c, d)) in whole_left
             .iter()
             .zip(&split_left)

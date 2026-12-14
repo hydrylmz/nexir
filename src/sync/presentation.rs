@@ -15,28 +15,33 @@ pub enum PresentAction {
 }
 
 pub struct PresentationDecider {
-    clock:          Arc<MasterClock>,
-    project_tb:     Rational,
-    frame_rate:     Rational,   // e.g. 30/1 or 60/1
-    vsync_period_ns: i64,       // nanoseconds between display refreshes
+    clock: Arc<MasterClock>,
+    project_tb: Rational,
+    frame_rate: Rational, // e.g. 30/1 or 60/1
+    vsync_period_ns: i64, // nanoseconds between display refreshes
 }
 
 impl PresentationDecider {
     pub fn new(
-        clock:           Arc<MasterClock>,
-        project_tb:      Rational,
-        frame_rate:      Rational,
+        clock: Arc<MasterClock>,
+        project_tb: Rational,
+        frame_rate: Rational,
         vsync_period_ns: i64,
     ) -> Self {
-        Self { clock, project_tb, frame_rate, vsync_period_ns }
+        Self {
+            clock,
+            project_tb,
+            frame_rate,
+            vsync_period_ns,
+        }
     }
 
     /// Decide whether to drop, hold, or present a frame with the given PTS.
     pub fn decide(&self, frame_pts: i64) -> PresentAction {
         let frame_dur_ns = (self.frame_rate.den * 1_000_000_000i64) / self.frame_rate.num;
         let master_pts = self.clock.pts();
-        let pts_diff   = frame_pts - master_pts;
-        let drift_ns   = self.project_tb.pts_to_ns(pts_diff);
+        let pts_diff = frame_pts - master_pts;
+        let drift_ns = self.project_tb.pts_to_ns(pts_diff);
 
         if drift_ns < -frame_dur_ns {
             PresentAction::Drop

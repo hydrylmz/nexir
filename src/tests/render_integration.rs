@@ -1,49 +1,83 @@
 // src/tests/render_integration.rs
 #[cfg(test)]
 mod render_integration {
-    use std::sync::Arc;
-    use crate::render::device::GpuDevice;
-    use crate::render::graph::{RenderGraphCompiler, RenderNode, GraphError};
-    use crate::render::resource::{ResourceId, ResolutionSource, ResourceDescriptor, ResourceBuilder, TextureAccess};
     use crate::render::context::RenderContext;
-    use crate::render::frame_state::{FrameState, ClipRenderEntry};
-    use crate::timeline::ids::SourceId;
-    use crate::render::shader::registry::ShaderRegistry;
-    use crate::timeline::transform::ClipTransform;
+    use crate::render::device::GpuDevice;
+    use crate::render::frame_state::{ClipRenderEntry, FrameState};
+    use crate::render::graph::{GraphError, RenderGraphCompiler, RenderNode};
     use crate::render::nodes::composite::CompositeNode;
+    use crate::render::resource::{
+        ResolutionSource, ResourceBuilder, ResourceDescriptor, ResourceId, TextureAccess,
+    };
+    use crate::render::shader::registry::ShaderRegistry;
+    use crate::timeline::ids::SourceId;
+    use crate::timeline::transform::ClipTransform;
+    use std::sync::Arc;
 
     const W: u32 = 128;
     const H: u32 = 128;
 
     struct CreateFinalColorNode;
     impl RenderNode for CreateFinalColorNode {
-        fn name(&self) -> &str { "CreateFinalColor" }
+        fn name(&self) -> &str {
+            "CreateFinalColor"
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
-            let _id = builder.create(ResourceDescriptor {
-                label: Some("FinalColor".into()),
-                size: ResolutionSource::Fixed(W, H),
-                format: wgpu::TextureFormat::Rgba8Unorm,
-            }, TextureAccess::ColorAttachment);
-            
-            builder.creates.push((ResourceId::FINAL_COLOR, ResourceDescriptor {
-                label: Some("FinalColor".into()),
-                size: ResolutionSource::Fixed(W, H),
-                format: wgpu::TextureFormat::Rgba8Unorm,
-            }));
+            let _id = builder.create(
+                ResourceDescriptor {
+                    label: Some("FinalColor".into()),
+                    size: ResolutionSource::Fixed(W, H),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                },
+                TextureAccess::ColorAttachment,
+            );
+
+            builder.creates.push((
+                ResourceId::FINAL_COLOR,
+                ResourceDescriptor {
+                    label: Some("FinalColor".into()),
+                    size: ResolutionSource::Fixed(W, H),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                },
+            ));
             builder.write(ResourceId::FINAL_COLOR, TextureAccess::ColorAttachment);
         }
-        fn record(&self, _encoder: &mut wgpu::CommandEncoder, _ctx: &RenderContext, _frame: &FrameState) {}
+        fn record(
+            &self,
+            _encoder: &mut wgpu::CommandEncoder,
+            _ctx: &RenderContext,
+            _frame: &FrameState,
+        ) {
+        }
     }
 
     struct CopyTestTexturesNode {
-        t1: ResourceId, t2: ResourceId,
-        r_tex: wgpu::Texture, g_tex: wgpu::Texture,
+        t1: ResourceId,
+        t2: ResourceId,
+        r_tex: wgpu::Texture,
+        g_tex: wgpu::Texture,
     }
     impl RenderNode for CopyTestTexturesNode {
-        fn name(&self) -> &str { "CopyTestTextures" }
+        fn name(&self) -> &str {
+            "CopyTestTextures"
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
-            builder.creates.push((self.t1, ResourceDescriptor { label: None, size: ResolutionSource::Fixed(W, H), format: wgpu::TextureFormat::Rgba8Unorm }));
-            builder.creates.push((self.t2, ResourceDescriptor { label: None, size: ResolutionSource::Fixed(W, H), format: wgpu::TextureFormat::Rgba8Unorm }));
+            builder.creates.push((
+                self.t1,
+                ResourceDescriptor {
+                    label: None,
+                    size: ResolutionSource::Fixed(W, H),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                },
+            ));
+            builder.creates.push((
+                self.t2,
+                ResourceDescriptor {
+                    label: None,
+                    size: ResolutionSource::Fixed(W, H),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                },
+            ));
             builder.write(self.t1, TextureAccess::CopyDst);
             builder.write(self.t2, TextureAccess::CopyDst);
         }
@@ -51,14 +85,42 @@ mod render_integration {
             let out1 = ctx.get(self.t1);
             let out2 = ctx.get(self.t2);
             encoder.copy_texture_to_texture(
-                wgpu::ImageCopyTexture { texture: &self.r_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::ImageCopyTexture { texture: out1.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 }
+                wgpu::ImageCopyTexture {
+                    texture: &self.r_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::ImageCopyTexture {
+                    texture: out1.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
             );
             encoder.copy_texture_to_texture(
-                wgpu::ImageCopyTexture { texture: &self.g_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::ImageCopyTexture { texture: out2.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 }
+                wgpu::ImageCopyTexture {
+                    texture: &self.g_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::ImageCopyTexture {
+                    texture: out2.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
             );
         }
     }
@@ -67,19 +129,34 @@ mod render_integration {
         buf: Arc<wgpu::Buffer>,
     }
     impl RenderNode for ReadbackNode {
-        fn name(&self) -> &str { "Readback" }
+        fn name(&self) -> &str {
+            "Readback"
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
             builder.read(ResourceId::FINAL_COLOR, TextureAccess::CopySrc);
         }
         fn record(&self, encoder: &mut wgpu::CommandEncoder, ctx: &RenderContext, _f: &FrameState) {
             let out = ctx.get(ResourceId::FINAL_COLOR);
             encoder.copy_texture_to_buffer(
-                wgpu::ImageCopyTexture { texture: out.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::ImageCopyTexture {
+                    texture: out.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
                 wgpu::ImageCopyBuffer {
                     buffer: &self.buf,
-                    layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(W * 4), rows_per_image: Some(H) }
+                    layout: wgpu::ImageDataLayout {
+                        offset: 0,
+                        bytes_per_row: Some(W * 4),
+                        rows_per_image: Some(H),
+                    },
                 },
-                wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 }
+                wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
             );
         }
     }
@@ -90,31 +167,99 @@ mod render_integration {
         let shaders = ShaderRegistry::compile_all(&device).unwrap();
 
         let red_texture = device.create_texture(
-            Some("red_tex"), W, H, wgpu::TextureFormat::Rgba8Unorm, 
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC
+            Some("red_tex"),
+            W,
+            H,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
         );
         let green_texture = device.create_texture(
-            Some("green_tex"), W, H, wgpu::TextureFormat::Rgba8Unorm, 
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC
+            Some("green_tex"),
+            W,
+            H,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
         );
 
         device.queue.write_texture(
-            wgpu::ImageCopyTexture { texture: &red_texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::ImageCopyTexture {
+                texture: &red_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
             &[255, 0, 0, 255].repeat((W * H) as usize),
-            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(W * 4), rows_per_image: Some(H) },
-            wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(W * 4),
+                rows_per_image: Some(H),
+            },
+            wgpu::Extent3d {
+                width: W,
+                height: H,
+                depth_or_array_layers: 1,
+            },
         );
 
         device.queue.write_texture(
-            wgpu::ImageCopyTexture { texture: &green_texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::ImageCopyTexture {
+                texture: &green_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
             &[0, 255, 0, 128].repeat((W * H) as usize),
-            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(W * 4), rows_per_image: Some(H) },
-            wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(W * 4),
+                rows_per_image: Some(H),
+            },
+            wgpu::Extent3d {
+                width: W,
+                height: H,
+                depth_or_array_layers: 1,
+            },
         );
 
         let mut frame = FrameState::test_empty(W, H);
-        frame.clips.push(ClipRenderEntry { source_id: SourceId(0), texture_slot: 0, layer_order: 0, clip_width: W, clip_height: H, transform: ClipTransform::identity(), opacity: 1.0, blend_mode: crate::timeline::transform::BlendMode::Normal, crop: crate::timeline::transform::CropRect::full(), corner_pin: crate::timeline::transform::CornerPin::identity(), matte_mode: crate::timeline::transform::MatteMode::None, effects: Default::default(), frame_meta: Default::default(), kind: crate::timeline::store::ClipKind::Video, interop_planes: None });
-        frame.clips.push(ClipRenderEntry { source_id: SourceId(1), texture_slot: 1, layer_order: 1, clip_width: W, clip_height: H, transform: ClipTransform::identity(), opacity: 0.5, blend_mode: crate::timeline::transform::BlendMode::Normal, crop: crate::timeline::transform::CropRect::full(), corner_pin: crate::timeline::transform::CornerPin::identity(), matte_mode: crate::timeline::transform::MatteMode::None, effects: Default::default(), frame_meta: Default::default(), kind: crate::timeline::store::ClipKind::Video, interop_planes: None });
+        frame.clips.push(ClipRenderEntry {
+            source_id: SourceId(0),
+            texture_slot: 0,
+            layer_order: 0,
+            clip_width: W,
+            clip_height: H,
+            transform: ClipTransform::identity(),
+            opacity: 1.0,
+            blend_mode: crate::timeline::transform::BlendMode::Normal,
+            crop: crate::timeline::transform::CropRect::full(),
+            corner_pin: crate::timeline::transform::CornerPin::identity(),
+            matte_mode: crate::timeline::transform::MatteMode::None,
+            effects: Default::default(),
+            frame_meta: Default::default(),
+            kind: crate::timeline::store::ClipKind::Video,
+            interop_planes: None,
+        });
+        frame.clips.push(ClipRenderEntry {
+            source_id: SourceId(1),
+            texture_slot: 1,
+            layer_order: 1,
+            clip_width: W,
+            clip_height: H,
+            transform: ClipTransform::identity(),
+            opacity: 0.5,
+            blend_mode: crate::timeline::transform::BlendMode::Normal,
+            crop: crate::timeline::transform::CropRect::full(),
+            corner_pin: crate::timeline::transform::CornerPin::identity(),
+            matte_mode: crate::timeline::transform::MatteMode::None,
+            effects: Default::default(),
+            frame_meta: Default::default(),
+            kind: crate::timeline::store::ClipKind::Video,
+            interop_planes: None,
+        });
         frame.sort_clips();
 
         let mut compiler = RenderGraphCompiler::new();
@@ -123,11 +268,19 @@ mod render_integration {
         let tex1_id = ResourceId(2);
         let tex2_id = ResourceId(3);
         compiler.add_node(Box::new(CopyTestTexturesNode {
-            t1: tex1_id, t2: tex2_id,
-            r_tex: red_texture, g_tex: green_texture,
+            t1: tex1_id,
+            t2: tex2_id,
+            r_tex: red_texture,
+            g_tex: green_texture,
         }));
 
-        let mut comp_node = CompositeNode::new(&device, &shaders, ResourceId::FINAL_COLOR, 8, wgpu::TextureFormat::Rgba8Unorm);
+        let mut comp_node = CompositeNode::new(
+            &device,
+            &shaders,
+            ResourceId::FINAL_COLOR,
+            8,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
         comp_node.input_textures.push(tex1_id);
         comp_node.input_textures.push(tex2_id);
         compiler.add_node(Box::new(comp_node));
@@ -139,7 +292,9 @@ mod render_integration {
             mapped_at_creation: false,
         }));
 
-        compiler.add_node(Box::new(ReadbackNode { buf: Arc::clone(&out_buffer) }));
+        compiler.add_node(Box::new(ReadbackNode {
+            buf: Arc::clone(&out_buffer),
+        }));
 
         let graph = compiler.compile(W, H).unwrap();
         let mut encoder = device.begin_frame();
@@ -151,12 +306,12 @@ mod render_integration {
         device.device.poll(wgpu::Maintain::Wait);
 
         let mapped = slice.get_mapped_range();
-        
+
         let center_idx = ((H / 2) * W * 4 + (W / 2) * 4) as usize;
         let r = mapped[center_idx];
         let g = mapped[center_idx + 1];
         let b = mapped[center_idx + 2];
-        
+
         // Expected: (255, 0, 0) under (0, 255, 0, 128)
         // With PREMULTIPLIED_ALPHA_BLENDING and instance opacity = 0.5:
         // src_color = (0, 1.0, 0, 0.5) * 0.5 = (0, 0.5, 0, 0.25)
@@ -170,7 +325,9 @@ mod render_integration {
 
     struct NodeA;
     impl RenderNode for NodeA {
-        fn name(&self) -> &str { "NodeA" }
+        fn name(&self) -> &str {
+            "NodeA"
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
             builder.read(ResourceId(100), TextureAccess::Sampled); // R
             builder.write(ResourceId(200), TextureAccess::Sampled); // S
@@ -180,7 +337,9 @@ mod render_integration {
 
     struct NodeB;
     impl RenderNode for NodeB {
-        fn name(&self) -> &str { "NodeB" }
+        fn name(&self) -> &str {
+            "NodeB"
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
             builder.read(ResourceId(200), TextureAccess::Sampled); // S
             builder.write(ResourceId(100), TextureAccess::Sampled); // R
@@ -207,32 +366,50 @@ mod render_integration {
 
     // ── Phase 8: RenderGraph Hardening Tests ──────────────────────────────────
 
-    struct WriterNode { name: &'static str, res: ResourceId }
+    struct WriterNode {
+        name: &'static str,
+        res: ResourceId,
+    }
     impl RenderNode for WriterNode {
-        fn name(&self) -> &str { self.name }
+        fn name(&self) -> &str {
+            self.name
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
-            builder.creates.push((self.res, ResourceDescriptor {
-                label: Some(self.name.into()),
-                size: ResolutionSource::Fixed(W, H),
-                format: wgpu::TextureFormat::Rgba8Unorm,
-            }));
+            builder.creates.push((
+                self.res,
+                ResourceDescriptor {
+                    label: Some(self.name.into()),
+                    size: ResolutionSource::Fixed(W, H),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                },
+            ));
             builder.write(self.res, TextureAccess::ColorAttachment);
         }
         fn record(&self, _e: &mut wgpu::CommandEncoder, _c: &RenderContext, _f: &FrameState) {}
     }
 
-    struct OverwriterNode { name: &'static str, res: ResourceId }
+    struct OverwriterNode {
+        name: &'static str,
+        res: ResourceId,
+    }
     impl RenderNode for OverwriterNode {
-        fn name(&self) -> &str { self.name }
+        fn name(&self) -> &str {
+            self.name
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
             builder.write(self.res, TextureAccess::ColorAttachment);
         }
         fn record(&self, _e: &mut wgpu::CommandEncoder, _c: &RenderContext, _f: &FrameState) {}
     }
 
-    struct ReaderNode { name: &'static str, res: ResourceId }
+    struct ReaderNode {
+        name: &'static str,
+        res: ResourceId,
+    }
     impl RenderNode for ReaderNode {
-        fn name(&self) -> &str { self.name }
+        fn name(&self) -> &str {
+            self.name
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
             builder.read(self.res, TextureAccess::Sampled);
         }
@@ -244,8 +421,14 @@ mod render_integration {
         // NodeA writes X, NodeB reads X -> Order must be [NodeA (0), NodeB (1)]
         let res_x = ResourceId(10);
         let mut compiler = RenderGraphCompiler::new();
-        compiler.add_node(Box::new(WriterNode { name: "NodeA", res: res_x }));
-        compiler.add_node(Box::new(ReaderNode { name: "NodeB", res: res_x }));
+        compiler.add_node(Box::new(WriterNode {
+            name: "NodeA",
+            res: res_x,
+        }));
+        compiler.add_node(Box::new(ReaderNode {
+            name: "NodeB",
+            res: res_x,
+        }));
 
         let compiled = compiler.compile(W, H).expect("Compilation failed");
         assert_eq!(compiled.execution_order(), &[0, 1]);
@@ -257,9 +440,18 @@ mod render_integration {
         // Order must be [0, 1, 2]
         let res_x = ResourceId(10);
         let mut compiler = RenderGraphCompiler::new();
-        compiler.add_node(Box::new(WriterNode { name: "NodeA", res: res_x }));
-        compiler.add_node(Box::new(OverwriterNode { name: "NodeB", res: res_x }));
-        compiler.add_node(Box::new(ReaderNode { name: "NodeC", res: res_x }));
+        compiler.add_node(Box::new(WriterNode {
+            name: "NodeA",
+            res: res_x,
+        }));
+        compiler.add_node(Box::new(OverwriterNode {
+            name: "NodeB",
+            res: res_x,
+        }));
+        compiler.add_node(Box::new(ReaderNode {
+            name: "NodeC",
+            res: res_x,
+        }));
 
         let compiled = compiler.compile(W, H).expect("Compilation failed");
         assert_eq!(compiled.execution_order(), &[0, 1, 2]);
@@ -271,10 +463,22 @@ mod render_integration {
         // Order must strictly be [0, 1, 2, 3] so NodeB reads before NodeC overwrites!
         let res_x = ResourceId(10);
         let mut compiler = RenderGraphCompiler::new();
-        compiler.add_node(Box::new(WriterNode { name: "NodeA", res: res_x }));
-        compiler.add_node(Box::new(ReaderNode { name: "NodeB", res: res_x }));
-        compiler.add_node(Box::new(OverwriterNode { name: "NodeC", res: res_x }));
-        compiler.add_node(Box::new(ReaderNode { name: "NodeD", res: res_x }));
+        compiler.add_node(Box::new(WriterNode {
+            name: "NodeA",
+            res: res_x,
+        }));
+        compiler.add_node(Box::new(ReaderNode {
+            name: "NodeB",
+            res: res_x,
+        }));
+        compiler.add_node(Box::new(OverwriterNode {
+            name: "NodeC",
+            res: res_x,
+        }));
+        compiler.add_node(Box::new(ReaderNode {
+            name: "NodeD",
+            res: res_x,
+        }));
 
         let compiled = compiler.compile(W, H).expect("Compilation failed");
         assert_eq!(compiled.execution_order(), &[0, 1, 2, 3]);
@@ -284,11 +488,17 @@ mod render_integration {
     fn test_missing_producer_error_diagnostic() {
         // Node attempts to read resource 999 which no node produces
         let mut compiler = RenderGraphCompiler::new();
-        compiler.add_node(Box::new(ReaderNode { name: "OrphanReader", res: ResourceId(999) }));
+        compiler.add_node(Box::new(ReaderNode {
+            name: "OrphanReader",
+            res: ResourceId(999),
+        }));
 
         let result = compiler.compile(W, H);
         match result {
-            Err(GraphError::MissingProducer { node_name, resource }) => {
+            Err(GraphError::MissingProducer {
+                node_name,
+                resource,
+            }) => {
                 assert_eq!(node_name, "OrphanReader");
                 assert_eq!(resource, ResourceId(999));
             }
@@ -299,7 +509,9 @@ mod render_integration {
 
     struct ConflictingAccessNode;
     impl RenderNode for ConflictingAccessNode {
-        fn name(&self) -> &str { "ConflictingNode" }
+        fn name(&self) -> &str {
+            "ConflictingNode"
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
             builder.read(ResourceId::FINAL_COLOR, TextureAccess::ColorAttachment);
             builder.write(ResourceId::FINAL_COLOR, TextureAccess::StorageWrite);
@@ -326,10 +538,10 @@ mod render_integration {
     #[test]
     fn test_phase14_effects_pipeline_execution() {
         use crate::render::compute::ComputePipelineCache;
-        use crate::render::nodes::gaussian_blur::{BlurPassNode, BlurParams};
+        use crate::render::nodes::color_correction::{ColorCorrectionNode, ColorCorrectionParams};
+        use crate::render::nodes::gaussian_blur::{BlurParams, BlurPassNode};
         use crate::render::nodes::sharpen::{SharpenNode, SharpenParams};
         use crate::render::nodes::vignette::{VignetteNode, VignetteParams};
-        use crate::render::nodes::color_correction::{ColorCorrectionNode, ColorCorrectionParams};
 
         let device = Arc::new(pollster::block_on(GpuDevice::new_headless()).unwrap());
         let shaders = ShaderRegistry::compile_all(&device).unwrap();
@@ -348,13 +560,18 @@ mod render_integration {
         // Dummy initial producer
         struct DummyProducer(ResourceId);
         impl RenderNode for DummyProducer {
-            fn name(&self) -> &str { "DummyProducer" }
+            fn name(&self) -> &str {
+                "DummyProducer"
+            }
             fn declare_resources(&self, builder: &mut ResourceBuilder) {
-                builder.creates.push((self.0, ResourceDescriptor {
-                    label: Some("InitialTexture".into()),
-                    size: ResolutionSource::Fixed(W, H),
-                    format: wgpu::TextureFormat::Rgba16Float,
-                }));
+                builder.creates.push((
+                    self.0,
+                    ResourceDescriptor {
+                        label: Some("InitialTexture".into()),
+                        size: ResolutionSource::Fixed(W, H),
+                        format: wgpu::TextureFormat::Rgba16Float,
+                    },
+                ));
                 builder.write(self.0, TextureAccess::StorageWrite);
             }
             fn record(&self, _e: &mut wgpu::CommandEncoder, _c: &RenderContext, _f: &FrameState) {}
@@ -416,13 +633,17 @@ mod render_integration {
             VignetteParams::default_preset(W, H),
         )));
 
-        let graph = compiler.compile(W, H).expect("Effects pipeline graph failed to compile");
+        let graph = compiler
+            .compile(W, H)
+            .expect("Effects pipeline graph failed to compile");
         let frame_state = FrameState::test_empty(W, H);
 
         let mut encoder = device.begin_frame();
         graph.execute(&mut encoder, &device, &frame_state);
         let submission_id = device.submit(encoder);
-        device.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submission_id));
+        device
+            .device
+            .poll(wgpu::Maintain::WaitForSubmissionIndex(submission_id));
     }
 
     /// `execute_timed` must bracket every node, name them in execution order, and
@@ -448,7 +669,7 @@ mod render_integration {
         use crate::render::compute::ComputePipelineCache;
         use crate::render::gpu_timer::GpuTimer;
         use crate::render::nodes::color_correction::{ColorCorrectionNode, ColorCorrectionParams};
-        use crate::render::nodes::gaussian_blur::{BlurPassNode, BlurParams};
+        use crate::render::nodes::gaussian_blur::{BlurParams, BlurPassNode};
         use crate::render::nodes::sharpen::{SharpenNode, SharpenParams};
 
         let device = Arc::new(pollster::block_on(GpuDevice::new_headless()).unwrap());
@@ -464,28 +685,46 @@ mod render_integration {
 
         struct DummyProducer(ResourceId);
         impl RenderNode for DummyProducer {
-            fn name(&self) -> &str { "DummyProducer" }
+            fn name(&self) -> &str {
+                "DummyProducer"
+            }
             fn declare_resources(&self, builder: &mut ResourceBuilder) {
-                builder.creates.push((self.0, ResourceDescriptor {
-                    label: Some("InitialTexture".into()),
-                    size: ResolutionSource::Fixed(W, H),
-                    format: wgpu::TextureFormat::Rgba16Float,
-                }));
+                builder.creates.push((
+                    self.0,
+                    ResourceDescriptor {
+                        label: Some("InitialTexture".into()),
+                        size: ResolutionSource::Fixed(W, H),
+                        format: wgpu::TextureFormat::Rgba16Float,
+                    },
+                ));
                 builder.write(self.0, TextureAccess::StorageWrite);
             }
             fn record(&self, _e: &mut wgpu::CommandEncoder, _c: &RenderContext, _f: &FrameState) {}
         }
         compiler.add_node(Box::new(DummyProducer(in_id)));
         compiler.add_node(Box::new(ColorCorrectionNode::new(
-            &device, &shaders, &compute_cache, in_id, cc_out,
+            &device,
+            &shaders,
+            &compute_cache,
+            in_id,
+            cc_out,
             ColorCorrectionParams::identity(W, H),
         )));
         compiler.add_node(Box::new(BlurPassNode::new(
-            &device, &shaders, &compute_cache, cc_out, blur_out,
-            BlurParams::horizontal(5.0, 2.5, W, H), "BlurH",
+            &device,
+            &shaders,
+            &compute_cache,
+            cc_out,
+            blur_out,
+            BlurParams::horizontal(5.0, 2.5, W, H),
+            "BlurH",
         )));
         compiler.add_node(Box::new(SharpenNode::new(
-            &device, &shaders, &compute_cache, blur_out, final_out,
+            &device,
+            &shaders,
+            &compute_cache,
+            blur_out,
+            final_out,
             SharpenParams::new(0.5, W, H),
         )));
 
@@ -498,7 +737,9 @@ mod render_integration {
         let mut encoder = device.begin_frame();
         graph.execute(&mut encoder, &device, &frame_state);
         let sid = device.submit(encoder);
-        device.device.poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
+        device
+            .device
+            .poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
         let after_untimed = graph.pool_stats();
 
         // ── The timed run ─────────────────────────────────────────────────────
@@ -511,11 +752,17 @@ mod render_integration {
         let mut encoder = device.begin_frame();
         let names = graph.execute_timed(&mut encoder, &device, &frame_state, &mut timer);
         let sid = device.submit(encoder);
-        device.device.poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
+        device
+            .device
+            .poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
 
         // Property 1: one name per node, in execution order, matching the graph's
         // own order rather than the order they were added.
-        assert_eq!(names.len(), node_count, "every node must be bracketed: {names:?}");
+        assert_eq!(
+            names.len(),
+            node_count,
+            "every node must be bracketed: {names:?}"
+        );
         let expected: Vec<&str> = graph
             .execution_order()
             .iter()
@@ -562,25 +809,44 @@ mod render_integration {
         import: ResourceId,
     }
     impl RenderNode for ImportReaderNode {
-        fn name(&self) -> &str { "ImportReader" }
+        fn name(&self) -> &str {
+            "ImportReader"
+        }
         fn declare_resources(&self, builder: &mut ResourceBuilder) {
             // The whole point: declared as an import, so the graph must NOT
             // allocate it and must not release it.
             builder.import(self.import, TextureAccess::CopySrc);
-            builder.creates.push((ResourceId::FINAL_COLOR, ResourceDescriptor {
-                label: Some("FinalColor".into()),
-                size: ResolutionSource::Fixed(W, H),
-                format: wgpu::TextureFormat::Rgba8Unorm,
-            }));
+            builder.creates.push((
+                ResourceId::FINAL_COLOR,
+                ResourceDescriptor {
+                    label: Some("FinalColor".into()),
+                    size: ResolutionSource::Fixed(W, H),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                },
+            ));
             builder.write(ResourceId::FINAL_COLOR, TextureAccess::CopyDst);
         }
         fn record(&self, encoder: &mut wgpu::CommandEncoder, ctx: &RenderContext, _f: &FrameState) {
             let src = ctx.get(self.import);
             let dst = ctx.get(ResourceId::FINAL_COLOR);
             encoder.copy_texture_to_texture(
-                wgpu::ImageCopyTexture { texture: src.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::ImageCopyTexture { texture: dst.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                wgpu::ImageCopyTexture {
+                    texture: src.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::ImageCopyTexture {
+                    texture: dst.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
             );
         }
     }
@@ -607,17 +873,32 @@ mod render_integration {
         // The "decoder's" texture: owned out here, for longer than any one frame.
         let decoder_owned = Arc::new(device.create_texture(
             Some("decoder_owned"),
-            W, H,
+            W,
+            H,
             wgpu::TextureFormat::Rgba8Unorm,
-            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST
+            wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::TEXTURE_BINDING,
         ));
         const MAGENTA: [u8; 4] = [200, 40, 180, 255];
         device.queue.write_texture(
-            wgpu::ImageCopyTexture { texture: &decoder_owned, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::ImageCopyTexture {
+                texture: &decoder_owned,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
             &MAGENTA.repeat((W * H) as usize),
-            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(W * 4), rows_per_image: Some(H) },
-            wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(W * 4),
+                rows_per_image: Some(H),
+            },
+            wgpu::Extent3d {
+                width: W,
+                height: H,
+                depth_or_array_layers: 1,
+            },
         );
         let imported = ImportedTexture::new(Arc::clone(&decoder_owned));
         let stable_view_id = imported.view_id();
@@ -634,7 +915,9 @@ mod render_integration {
 
         let mut compiler = RenderGraphCompiler::new();
         compiler.add_node(Box::new(ImportReaderNode { import: import_id }));
-        compiler.add_node(Box::new(ReadbackNode { buf: Arc::clone(&readback) }));
+        compiler.add_node(Box::new(ReadbackNode {
+            buf: Arc::clone(&readback),
+        }));
         let graph = compiler
             .compile(W, H)
             .expect("an import is its own producer, so this must compile");
@@ -650,7 +933,9 @@ mod render_integration {
             let mut encoder = device.begin_frame();
             graph.execute(&mut encoder, &device, &frame);
             let sid = device.submit(encoder);
-            device.device.poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
+            device
+                .device
+                .poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
 
             let stats = graph.pool_stats();
             // FINAL_COLOR is the only pooled resource in this graph. If the import
@@ -669,7 +954,10 @@ mod render_integration {
             );
             // One allocation on the first frame, none after: the import never
             // enters the accounting at all.
-            assert_eq!(stats.misses, 1, "pass {pass}: only FINAL_COLOR is allocated, once");
+            assert_eq!(
+                stats.misses, 1,
+                "pass {pass}: only FINAL_COLOR is allocated, once"
+            );
 
             // The importer's ViewId is stable, so every bind-group cache keyed on
             // it survives (AGENTS.md gotcha 16).
@@ -683,12 +971,17 @@ mod render_integration {
         device.device.poll(wgpu::Maintain::Wait);
         let data = slice.get_mapped_range();
         assert_eq!(
-            &data[0..4], &MAGENTA,
+            &data[0..4],
+            &MAGENTA,
             "FINAL_COLOR does not hold the imported texture's pixels: {:?}",
             &data[0..4]
         );
         let last = (W * H * 4 - 4) as usize;
-        assert_eq!(&data[last..last + 4], &MAGENTA, "only part of the import was read");
+        assert_eq!(
+            &data[last..last + 4],
+            &MAGENTA,
+            "only part of the import was read"
+        );
         drop(data);
         readback.unmap();
 
@@ -709,13 +1002,18 @@ mod render_integration {
     fn a_resource_cannot_be_both_created_and_imported() {
         struct BothNode(ResourceId);
         impl RenderNode for BothNode {
-            fn name(&self) -> &str { "BothNode" }
+            fn name(&self) -> &str {
+                "BothNode"
+            }
             fn declare_resources(&self, builder: &mut ResourceBuilder) {
-                builder.creates.push((self.0, ResourceDescriptor {
-                    label: None,
-                    size: ResolutionSource::Fixed(W, H),
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                }));
+                builder.creates.push((
+                    self.0,
+                    ResourceDescriptor {
+                        label: None,
+                        size: ResolutionSource::Fixed(W, H),
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                    },
+                ));
                 builder.write(self.0, TextureAccess::StorageWrite);
                 builder.import(self.0, TextureAccess::Sampled);
             }
@@ -725,7 +1023,12 @@ mod render_integration {
         let mut compiler = RenderGraphCompiler::new();
         compiler.add_node(Box::new(BothNode(ResourceId(4))));
         match compiler.compile(W, H).err() {
-            Some(GraphError::IncompatibleAccess { node_name, resource, reason, .. }) => {
+            Some(GraphError::IncompatibleAccess {
+                node_name,
+                resource,
+                reason,
+                ..
+            }) => {
                 assert_eq!(node_name, "BothNode");
                 assert_eq!(resource, ResourceId(4));
                 assert!(
@@ -733,9 +1036,7 @@ mod render_integration {
                     "the diagnostic must say what the conflict is: {reason}"
                 );
             }
-            other => panic!(
-                "a create+import must be rejected at compile time; got {other:?}"
-            ),
+            other => panic!("a create+import must be rejected at compile time; got {other:?}"),
         }
     }
 

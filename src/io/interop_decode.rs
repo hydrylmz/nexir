@@ -207,14 +207,12 @@ impl InteropDecodeStats {
     /// `None` rather than 0.0 for zero decodes: a rate over nothing is undefined,
     /// the same rule [`crate::render::resource::PoolStats::miss_rate`] follows.
     pub fn wait_ms_per_decode(&self) -> Option<f64> {
-        (self.decodes > 0)
-            .then(|| self.wait_total.as_secs_f64() * 1000.0 / self.decodes as f64)
+        (self.decodes > 0).then(|| self.wait_total.as_secs_f64() * 1000.0 / self.decodes as f64)
     }
 
     /// Mean whole-decode cost in milliseconds, or `None` before any decode.
     pub fn decode_ms_per_frame(&self) -> Option<f64> {
-        (self.decodes > 0)
-            .then(|| self.decode_total.as_secs_f64() * 1000.0 / self.decodes as f64)
+        (self.decodes > 0).then(|| self.decode_total.as_secs_f64() * 1000.0 / self.decodes as f64)
     }
 
     /// Mean per-copy cost of the three phases, in milliseconds, or `None` before any
@@ -230,7 +228,11 @@ impl InteropDecodeStats {
         let n = self.copy.calls;
         (n > 0).then(|| {
             let per = |d: Duration| d.as_secs_f64() * 1000.0 / n as f64;
-            (per(self.copy.barrier), per(self.copy.issue), per(self.copy.sync))
+            (
+                per(self.copy.barrier),
+                per(self.copy.issue),
+                per(self.copy.sync),
+            )
         })
     }
 
@@ -595,7 +597,12 @@ impl InteropDecodeTargets {
                 );
                 self.targets.lock().unwrap().insert(
                     source_id,
-                    SourceTarget { target, held_pts: None, held: None, last_read: None },
+                    SourceTarget {
+                        target,
+                        held_pts: None,
+                        held: None,
+                        last_read: None,
+                    },
                 );
                 Ok(())
             }
@@ -897,7 +904,10 @@ mod tests {
             color_info: ColorInfo::bt709(),
             duration_pts: 0,
             is_vfr: false,
-            time_base: Rational { num: 1, den: 90_000 },
+            time_base: Rational {
+                num: 1,
+                den: 90_000,
+            },
             rotation: Default::default(),
         }
     }
@@ -971,7 +981,11 @@ mod tests {
         // `ensure_target` must reject on the host check, before the depth check,
         // so a disabled registry never even looks at the source.
         let err = targets
-            .ensure_target(SourceId::new(0), &info(1920, 1080, PixelFormat::Nv12), HwDeviceType::Cuda)
+            .ensure_target(
+                SourceId::new(0),
+                &info(1920, 1080, PixelFormat::Nv12),
+                HwDeviceType::Cuda,
+            )
             .expect_err("a disabled registry must reject every source");
         assert!(err.contains("CUDA"), "got {err:?}");
         assert_eq!(targets.live_targets(), 0, "nothing may be allocated");
@@ -1007,14 +1021,21 @@ mod tests {
                 HwDeviceType::None,
             )
             .expect_err("a software decoder must not get an interop target");
-        assert!(err.contains("NVDEC"), "the reason must name the decoder, got {err:?}");
+        assert!(
+            err.contains("NVDEC"),
+            "the reason must name the decoder, got {err:?}"
+        );
         assert_eq!(targets.live_targets(), 0, "nothing may be allocated for it");
 
         // The rejection is remembered, so the reason is logged once and the failed
         // check is not retried per frame.
         assert_eq!(targets.rejection_reason(SourceId::new(3)), Some(err));
         assert!(targets
-            .ensure_target(SourceId::new(3), &info(1920, 1080, PixelFormat::Nv12), HwDeviceType::Cuda)
+            .ensure_target(
+                SourceId::new(3),
+                &info(1920, 1080, PixelFormat::Nv12),
+                HwDeviceType::Cuda
+            )
             .is_err());
     }
 
@@ -1040,7 +1061,10 @@ mod tests {
 
         let sid = SourceId::new(0);
         let source = info(1920, 1080, PixelFormat::Nv12);
-        if targets.ensure_target(sid, &source, HwDeviceType::Cuda).is_err() {
+        if targets
+            .ensure_target(sid, &source, HwDeviceType::Cuda)
+            .is_err()
+        {
             eprintln!("SKIP: the shared texture pair could not be allocated on this host");
             return;
         }
@@ -1112,7 +1136,10 @@ mod tests {
             return;
         }
         // Two DIFFERENT geometries, which is the case a constant cannot express.
-        let shapes = [(SourceId::new(0), 1920u32, 1080u32), (SourceId::new(1), 3840, 2160)];
+        let shapes = [
+            (SourceId::new(0), 1920u32, 1080u32),
+            (SourceId::new(1), 3840, 2160),
+        ];
         let mut expect = 0u64;
         for (sid, w, h) in shapes {
             if targets

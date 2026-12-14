@@ -636,12 +636,8 @@ impl ArmReading {
         // and is not achievable by one.
         if let Some(n) = self.floor_sources {
             let m = mean(&self.frame_ms).unwrap_or(f64::NAN);
-            println!(
-                "      FLOOR: {n} source(s) delivered a frame set every {m:.2} ms on average"
-            );
-            println!(
-                "             — engine only, pictures DISCARDED, no copy and no graph."
-            );
+            println!("      FLOOR: {n} source(s) delivered a frame set every {m:.2} ms on average");
+            println!("             — engine only, pictures DISCARDED, no copy and no graph.");
             println!(
                 "             {} the 16.67 ms 60 Hz budget ({:.2}x), {} the 33.33 ms 30 Hz one ({:.2}x).",
                 if m <= BUDGET_60HZ_MS { "INSIDE" } else { "OVER" },
@@ -743,7 +739,9 @@ impl ArmReading {
                         "                       ↳ decode parity {e:>7.2} ms / {o:>7.2} ms   {gap}"
                     );
                 }
-                None => println!("                       ↳ decode parity n/a (fewer than 4 frames)"),
+                None => {
+                    println!("                       ↳ decode parity n/a (fewer than 4 frames)")
+                }
             }
         }
 
@@ -1089,7 +1087,9 @@ fn run_floor_arm(
 
         let mut out = Vec::with_capacity(n);
         for h in handles {
-            let (src, err) = h.join().map_err(|_| "a producer thread panicked".to_string())?;
+            let (src, err) = h
+                .join()
+                .map_err(|_| "a producer thread panicked".to_string())?;
             if let Some(e) = err {
                 return Err(e);
             }
@@ -1281,7 +1281,11 @@ fn run_concurrent_arm(
                         }
                     };
                     match step {
-                        Step::Frame { demux, decode, packets } => {
+                        Step::Frame {
+                            demux,
+                            decode,
+                            packets,
+                        } => {
                             if i >= WARMUP {
                                 src.demux_ms.push(ms(demux));
                                 src.decode_ms.push(ms(decode));
@@ -1321,9 +1325,8 @@ fn run_concurrent_arm(
                     Ok(p) => got.push((s, p.slot)),
                     Err(_) => {
                         if i < WARMUP {
-                            short = Some(format!(
-                                "source {s} ran out of packets during the warm-up"
-                            ));
+                            short =
+                                Some(format!("source {s} ran out of packets during the warm-up"));
                         }
                         break 'sets;
                     }
@@ -1347,7 +1350,9 @@ fn run_concurrent_arm(
 
         let mut out = Vec::with_capacity(n);
         for h in handles {
-            let (src, err) = h.join().map_err(|_| "a producer thread panicked".to_string())?;
+            let (src, err) = h
+                .join()
+                .map_err(|_| "a producer thread panicked".to_string())?;
             if let Some(e) = err {
                 return Err(e);
             }
@@ -1723,7 +1728,9 @@ fn additive_prediction(solos: &[SoloFloor], n: usize) -> Option<f64> {
     if solos.len() < n {
         return None;
     }
-    solos[..n].iter().try_fold(0.0, |acc, s| median(&s.means).map(|m| acc + m))
+    solos[..n]
+        .iter()
+        .try_fold(0.0, |acc, s| median(&s.means).map(|m| acc + m))
 }
 
 /// Spread of a repeat series as `(max-min)/median`, the same definition
@@ -1782,15 +1789,8 @@ fn linearity(additive: f64, observed: f64) -> Option<f64> {
 /// — `geometry` is read off the first fixture's own stream and printed, because a floor
 /// at another geometry needs fixtures at that geometry and the block must not label a
 /// 1080p run as a 4K one.
-fn print_task_i_verdict(
-    rows: &[FloorRow],
-    solos: &[SoloFloor],
-    repeats: usize,
-    geometry: &str,
-) {
-    println!(
-        "\n  ══ Task I — can this host's NVDEC engine make the {geometry} budget at all? ══"
-    );
+fn print_task_i_verdict(rows: &[FloorRow], solos: &[SoloFloor], repeats: usize, geometry: &str) {
+    println!("\n  ══ Task I — can this host's NVDEC engine make the {geometry} budget at all? ══");
     if rows.is_empty() {
         println!(
             "    NOT DECIDABLE: no floor arm completed, so there is no reading. A missing\n\
@@ -1799,22 +1799,12 @@ fn print_task_i_verdict(
         return;
     }
 
-    println!(
-        "    Every figure below is the WALL span in which N sources delivered a complete"
-    );
-    println!(
-        "    frame set, with the decoded pictures DISCARDED — no copy, no graph, no encoder,"
-    );
-    println!(
-        "    no pipeline. It is a LOWER BOUND on a frame, not a frame time: the pipeline"
-    );
+    println!("    Every figure below is the WALL span in which N sources delivered a complete");
+    println!("    frame set, with the decoded pictures DISCARDED — no copy, no graph, no encoder,");
+    println!("    no pipeline. It is a LOWER BOUND on a frame, not a frame time: the pipeline");
     println!("    cannot reach it, so it bounds what any change to this crate could buy.");
-    println!(
-        "    `floor` is the BETTER of two arms — sources on their own threads (`conc`) and"
-    );
-    println!(
-        "    sources decoded in turn (`serial`) — because a floor is a minimum over the"
-    );
+    println!("    `floor` is the BETTER of two arms — sources on their own threads (`conc`) and");
+    println!("    sources decoded in turn (`serial`) — because a floor is a minimum over the");
     println!(
         "    strategies tried, and calling one of them the floor would attribute this probe's"
     );
@@ -1847,8 +1837,16 @@ fn print_task_i_verdict(
 
     println!(
         "\n    {:<4} {:>9} {:>7} {:>9} {:>8} {:>9} {:>8} {:>8} {:>7} {:>6}  verdict",
-        "src", "floor ms", "arm", "conc ms", "spread", "serial ms", "add ms", "obs/add",
-        "vs 60Hz", "frames"
+        "src",
+        "floor ms",
+        "arm",
+        "conc ms",
+        "spread",
+        "serial ms",
+        "add ms",
+        "obs/add",
+        "vs 60Hz",
+        "frames"
     );
 
     for row in rows {
@@ -1872,7 +1870,8 @@ fn print_task_i_verdict(
             median(&row.serial_means)
                 .map(|v| format!("{v:.2}"))
                 .unwrap_or_else(|| "n/a".into()),
-            add.map(|v| format!("{v:.2}")).unwrap_or_else(|| "n/a".into()),
+            add.map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "n/a".into()),
             add.and_then(|a| linearity(a, med))
                 .map(|v| format!("{v:.2}x"))
                 .unwrap_or_else(|| "n/a".into()),
@@ -1887,9 +1886,7 @@ fn print_task_i_verdict(
             },
         );
     }
-    println!(
-        "    (medians of {repeats} repeat(s). `add ms` is the sum of THOSE sources' own solo"
-    );
+    println!("    (medians of {repeats} repeat(s). `add ms` is the sum of THOSE sources' own solo");
     println!(
         "     floors — what they would cost with no overlap at all — so `obs/add` near 1.00 is"
     );
@@ -1901,9 +1898,9 @@ fn print_task_i_verdict(
     // ── Saturation, read off the sweep rather than asserted ──────────────────
     let widest = rows.last().expect("non-empty");
     let widest_ms = widest.floor_ms().unwrap_or(f64::NAN);
-    match additive_prediction(solos, widest.sources).and_then(|a| {
-        linearity(a, widest_ms).map(|l| (a, l))
-    }) {
+    match additive_prediction(solos, widest.sources)
+        .and_then(|a| linearity(a, widest_ms).map(|l| (a, l)))
+    {
         Some((add, l)) if widest.sources > 1 => {
             println!(
                 "\n    SCALING: {} source(s) together cost {widest_ms:.2} ms against \
@@ -1979,9 +1976,7 @@ fn print_task_i_verdict(
              {:.2}x over —",
             widest_ms / BUDGET_60HZ_MS
         );
-        println!(
-            "             with the pictures thrown away. No pooling, fusion, scheduling or"
-        );
+        println!("             with the pictures thrown away. No pooling, fusion, scheduling or");
         println!(
             "             upload change inside this crate can close that, because none of them"
         );
@@ -2001,9 +1996,9 @@ fn print_task_i_verdict(
                  {widest_ms:.2} ms.",
                 widest.sources
             ),
-            Some(n) => println!(
-                "             At 30 Hz (33.33 ms/frame) the sweep reaches {n} source(s)."
-            ),
+            Some(n) => {
+                println!("             At 30 Hz (33.33 ms/frame) the sweep reaches {n} source(s).")
+            }
             None => println!("             30 Hz is not met at any source count either."),
         }
         println!(
@@ -2011,21 +2006,15 @@ fn print_task_i_verdict(
         );
         println!("             a result, not a failure.");
     }
-    println!(
-        "\n    SCOPE. This run's fixtures are {geometry}, so the source-count and frame-rate"
-    );
+    println!("\n    SCOPE. This run's fixtures are {geometry}, so the source-count and frame-rate");
     println!(
         "    axes are measured and the GEOMETRY axis is not: a claim at another geometry needs"
     );
-    println!(
-        "    a floor run on fixtures at it (pass their paths, or NEXIR_MEDIA_DIR — and mind"
-    );
+    println!("    a floor run on fixtures at it (pass their paths, or NEXIR_MEDIA_DIR — and mind");
     println!(
         "    gotcha 27's 64 KB floor). Nothing here is extrapolated from a different geometry,"
     );
-    println!(
-        "    and the 30 Hz column is arithmetic on the same measurement (a 30 Hz frame IS"
-    );
+    println!("    and the 30 Hz column is arithmetic on the same measurement (a 30 Hz frame IS");
     println!("    33.33 ms), not a second reading.");
 }
 

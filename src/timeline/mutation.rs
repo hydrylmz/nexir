@@ -2,7 +2,9 @@
 
 use crate::timeline::ids::{ClipId, SourceId, TrackId};
 use crate::timeline::store::TimelineStore;
-use crate::timeline::transform::{ClipTransform, BlendMode, CropRect, CornerPin, MatteMode, ClipEffects};
+use crate::timeline::transform::{
+    BlendMode, ClipEffects, ClipTransform, CornerPin, CropRect, MatteMode,
+};
 
 /// Parameters for inserting a new clip.
 #[derive(Clone, Debug)]
@@ -468,7 +470,9 @@ pub fn trim_clip_in(
     };
 
     let new_id = insert_clip(store, params)?;
-    store.keyframes.copy_clip_keyframes(id, new_id, Some((new_pts_in, pts_out)));
+    store
+        .keyframes
+        .copy_clip_keyframes(id, new_id, Some((new_pts_in, pts_out)));
     remove_clip(store, id)?;
     Ok(new_id)
 }
@@ -484,7 +488,9 @@ pub fn trim_clip_out(
         return Err(MutationError::TrimPastOppositeEnd);
     }
 
-    store.keyframes.trim_clip_keyframes(id, store.pts_in[idx], new_pts_out);
+    store
+        .keyframes
+        .trim_clip_keyframes(id, store.pts_in[idx], new_pts_out);
     store.pts_out[idx] = new_pts_out;
     Ok(())
 }
@@ -536,7 +542,9 @@ pub fn split_clip(
     store.fade_out_pts[idx] = 0;
 
     let tail_id = insert_clip(store, params)?;
-    store.keyframes.copy_clip_keyframes(id, tail_id, Some((split_pts, pts_out)));
+    store
+        .keyframes
+        .copy_clip_keyframes(id, tail_id, Some((split_pts, pts_out)));
     store.keyframes.trim_clip_keyframes(id, pts_in, split_pts);
     Ok(tail_id)
 }
@@ -903,7 +911,6 @@ pub fn insert_clip_ripple(
     insert_clip(store, params)
 }
 
-
 pub fn move_clip_ripple(
     store: &mut TimelineStore,
     id: ClipId,
@@ -1084,8 +1091,12 @@ pub fn roll_edit(
     right_id: ClipId,
     delta_pts: i64,
 ) -> Result<(), MutationError> {
-    let l_idx = store.index_of(left_id).ok_or(MutationError::ClipNotFound(left_id))?;
-    let r_idx = store.index_of(right_id).ok_or(MutationError::ClipNotFound(right_id))?;
+    let l_idx = store
+        .index_of(left_id)
+        .ok_or(MutationError::ClipNotFound(left_id))?;
+    let r_idx = store
+        .index_of(right_id)
+        .ok_or(MutationError::ClipNotFound(right_id))?;
 
     let new_cut = store.pts_out[l_idx] + delta_pts;
     if new_cut <= store.pts_in[l_idx] {

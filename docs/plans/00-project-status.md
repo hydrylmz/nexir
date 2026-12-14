@@ -677,3 +677,47 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   sign-off, not a measured result.
 - With that sign-off, every roadmap item is complete or explicitly deferred
   and the master audio-effects theme is finished.
+
+## Checkpoint — 2026-12-14 (repository hardening follow-up)
+
+- Executed `docs/plans/07-repository-hardening-followup.md` end to end with
+  owner approval for the formatting scope; all four tasks accepted with
+  evidence (see that plan's outcome record).
+- Formatting baseline established: `cargo fmt` applied to all 131 affected
+  files (111 `src/`, 14 `ui/src/`, 6 `examples/`) with one manual fix for a
+  rustfmt internal error at `ui/src/layout/timeline.rs:520`;
+  `cargo fmt --check` now passes across the workspace. Test baselines were
+  unchanged by the format (`audio::effects` 118/118,
+  `audio::output_stream` 6/6, `ui` 16/16).
+- UI warning cleanup: all 32 `float_literal_f32_fallback`
+  future-incompatibility warnings fixed with explicit `_f32` suffixes in
+  `ui/src/layout/inspector.rs`, `timeline.rs`, and `viewport.rs`; the `ui`
+  crate now compiles its test and normal targets with zero warnings. Three
+  `dead_code` warnings in the `nexir` lib (test-only helpers) were
+  classified and deferred to the owner — they are not
+  future-incompatibility warnings.
+- Physical-playback acceptance harness added:
+  `docs/acceptance/physical-playback-harness.md` plus
+  `acceptance_smoke.ps1`. Current label: `partially measured` —
+  initialization measured 7/7 (RTX 3050/Dx12 adapter, CPAL stream open, no
+  crash); audible output and desktop interaction remain documented manual
+  procedures (`not reproducible in this environment` as automation). The
+  2026-12-13 owner sign-off stands as their evidence. Discovery:
+  `test_export.mp4` is a 48-byte MP4 stub with an empty `mdat` and is not a
+  usable playback fixture; the harness documents an ffmpeg-generated tone
+  fixture instead.
+- Codebase-memory re-indexed after the format change (full mode with
+  persistence, generation 2026-12-14T16:13:25Z, 5,986 nodes / 29,824
+  edges). The current tool version keys the project by repository path
+  (`C-Users-bmiko-nexir`), so the stale `nexir` index was deleted and
+  `AGENTS.md` was corrected for the new executable location and project
+  key. All seven required scopes report no recorded issue; the ten
+  partially parsed WGSL shaders and `ARCHITECTURE.md` (UTF-16) were read
+  directly and are indexer grammar/encoding limitations, not source
+  defects.
+- Full verification on the closing tree: workspace `cargo test` passed
+  (nexir lib 418, `audio_dsp_bench` 3, `bench` 4, doctests 0) and
+  `cargo test -p ui` passed 16/16. Hardware skip separated from the
+  passes: the NVENC export tests pass via their printed-skip contract with
+  0/5 cases ran because CUDA interop is unavailable (`transport=None`), so
+  the zero-copy GPU export path was not exercised.

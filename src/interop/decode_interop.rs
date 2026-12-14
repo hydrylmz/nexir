@@ -4,11 +4,13 @@
 
 use crate::interop::cuda_context::{CudaContext, CudaError};
 use crate::interop::external_texture::SharedTexture;
-use crate::interop::ffi::cuda_gl_vk_interop::{CudaMemcpy2D, cuMemcpy2DAsync_v2};
-use crate::interop::ffi::cuda_driver::{CUdeviceptr, CUDA_SUCCESS, cuCtxSynchronize, cuStreamSynchronize};
+use crate::interop::ffi::cuda_driver::{
+    cuCtxSynchronize, cuStreamSynchronize, CUdeviceptr, CUDA_SUCCESS,
+};
+use crate::interop::ffi::cuda_gl_vk_interop::{cuMemcpy2DAsync_v2, CudaMemcpy2D};
+use crate::io::ffi::avutil::{av_frame_get_data, av_frame_get_linesize, AVFrame};
 use crate::render::device::GpuDevice;
 use crate::render::resource::ImportedTexture;
-use crate::io::ffi::avutil::{AVFrame, av_frame_get_data, av_frame_get_linesize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -27,10 +29,10 @@ use std::time::{Duration, Instant};
 /// serialise the copy against the registry's own reporting.
 #[derive(Default)]
 pub struct CopyTiming {
-    calls:      AtomicU64,
+    calls: AtomicU64,
     barrier_ns: AtomicU64,
-    issue_ns:   AtomicU64,
-    sync_ns:    AtomicU64,
+    issue_ns: AtomicU64,
+    sync_ns: AtomicU64,
 }
 
 /// A readable snapshot of [`CopyTiming`].
@@ -51,17 +53,20 @@ pub struct CopyTimingSnapshot {
 impl CopyTiming {
     fn record(&self, barrier: Duration, issue: Duration, sync: Duration) {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        self.barrier_ns.fetch_add(barrier.as_nanos() as u64, Ordering::Relaxed);
-        self.issue_ns.fetch_add(issue.as_nanos() as u64, Ordering::Relaxed);
-        self.sync_ns.fetch_add(sync.as_nanos() as u64, Ordering::Relaxed);
+        self.barrier_ns
+            .fetch_add(barrier.as_nanos() as u64, Ordering::Relaxed);
+        self.issue_ns
+            .fetch_add(issue.as_nanos() as u64, Ordering::Relaxed);
+        self.sync_ns
+            .fetch_add(sync.as_nanos() as u64, Ordering::Relaxed);
     }
 
     fn snapshot(&self) -> CopyTimingSnapshot {
         CopyTimingSnapshot {
-            calls:   self.calls.load(Ordering::Relaxed),
+            calls: self.calls.load(Ordering::Relaxed),
             barrier: Duration::from_nanos(self.barrier_ns.load(Ordering::Relaxed)),
-            issue:   Duration::from_nanos(self.issue_ns.load(Ordering::Relaxed)),
-            sync:    Duration::from_nanos(self.sync_ns.load(Ordering::Relaxed)),
+            issue: Duration::from_nanos(self.issue_ns.load(Ordering::Relaxed)),
+            sync: Duration::from_nanos(self.sync_ns.load(Ordering::Relaxed)),
         }
     }
 }
@@ -85,16 +90,16 @@ impl CopyTiming {
 /// cache. [`crate::io::interop_decode::InteropDecodeTargets`] records which pts
 /// each target currently holds and re-decodes when a different one is asked for.
 pub struct DecodeInteropTarget {
-    y_slot:  SharedTexture,
+    y_slot: SharedTexture,
     uv_slot: SharedTexture,
     /// The graph-side handle for the luma plane, with the one stable `ViewId`.
-    y_import:  ImportedTexture,
+    y_import: ImportedTexture,
     /// The graph-side handle for the interleaved chroma plane.
     uv_import: ImportedTexture,
     /// Luma dimensions this target was allocated for. Load-bearing: see
     /// [`Self::copy_from_nvdec_frame`], which refuses a frame that does not fit
     /// rather than letting `cuMemcpy2DAsync` write past the array.
-    width:  u32,
+    width: u32,
     height: u32,
     /// Where each copy's time went — see [`CopyTiming`].
     timing: CopyTiming,
@@ -118,11 +123,11 @@ impl DecodeInteropTarget {
     /// the CPU path; this constructor cannot check it, because the AVFrame that
     /// would say so does not exist yet.
     pub fn new(
-        cuda_ctx:  std::sync::Arc<CudaContext>,
-        device:    &GpuDevice,
+        cuda_ctx: std::sync::Arc<CudaContext>,
+        device: &GpuDevice,
         transport: crate::interop::capability::InteropTransport,
-        width:     u32,
-        height:    u32,
+        width: u32,
+        height: u32,
     ) -> Result<Self, CudaError> {
         // Y plane: R8Unorm, full resolution.  UV plane: Rg8Unorm, half resolution
         // (NV12 layout).  These match Phase 2/3's YuvUploadNode formats exactly,
@@ -144,16 +149,22 @@ impl DecodeInteropTarget {
             .union(wgpu::TextureUsages::STORAGE_BINDING);
 
         let y_slot = SharedTexture::new(
-            std::sync::Arc::clone(&cuda_ctx), device, transport,
+            std::sync::Arc::clone(&cuda_ctx),
+            device,
+            transport,
             "DecodeInterop Y Plane",
-            width, height,
+            width,
+            height,
             wgpu::TextureFormat::R8Unorm,
             PLANE_USAGE,
         )?;
         let uv_slot = SharedTexture::new(
-            std::sync::Arc::clone(&cuda_ctx), device, transport,
+            std::sync::Arc::clone(&cuda_ctx),
+            device,
+            transport,
             "DecodeInterop UV Plane",
-            width / 2, height / 2,
+            width / 2,
+            height / 2,
             wgpu::TextureFormat::Rg8Unorm,
             PLANE_USAGE,
         )?;
@@ -163,7 +174,7 @@ impl DecodeInteropTarget {
         // `TEXTURE_BINDING`, which is what the reading node needs: the compiler
         // aggregates usages only for resources it CREATES, so an import's flags
         // are set at allocation or not at all.
-        let y_import  = ImportedTexture::new(std::sync::Arc::clone(&y_slot.texture));
+        let y_import = ImportedTexture::new(std::sync::Arc::clone(&y_slot.texture));
         let uv_import = ImportedTexture::new(std::sync::Arc::clone(&uv_slot.texture));
 
         Ok(Self {
@@ -211,9 +222,9 @@ impl DecodeInteropTarget {
     pub fn copy_from_nvdec_frame(
         &self,
         cuda_ctx: &CudaContext,
-        frame:    *const AVFrame,
-        width:    u32,
-        height:   u32,
+        frame: *const AVFrame,
+        width: u32,
+        height: u32,
     ) -> Result<(), CudaError> {
         // Step 0 — the frame must fit the allocation.
         //
@@ -240,13 +251,13 @@ impl DecodeInteropTarget {
         let (y_devptr, uv_devptr, pitch) = unsafe {
             let data = av_frame_get_data(frame);
             let linesize = av_frame_get_linesize(frame);
-            let y_ptr  = *data.add(0) as u64;
+            let y_ptr = *data.add(0) as u64;
             let uv_ptr = *data.add(1) as u64;
-            let pitch  = *linesize.add(0) as usize;
+            let pitch = *linesize.add(0) as usize;
             (y_ptr as CUdeviceptr, uv_ptr as CUdeviceptr, pitch)
         };
 
-        let y_array  = self.y_slot.external.cuda_array();
+        let y_array = self.y_slot.external.cuda_array();
         let uv_array = self.uv_slot.external.cuda_array();
 
         // Step 1.5 — WAIT FOR THE DECODER, and this is not the same wait as step 3.
@@ -312,7 +323,9 @@ impl DecodeInteropTarget {
                 height: height as usize,
             };
             let r = cuMemcpy2DAsync_v2(&y_copy, stream);
-            if r != CUDA_SUCCESS { return r; }
+            if r != CUDA_SUCCESS {
+                return r;
+            }
 
             // UV plane — half resolution (NV12: interleaved U and V)
             let uv_copy = CudaMemcpy2D {
@@ -322,7 +335,7 @@ impl DecodeInteropTarget {
                 src_host: std::ptr::null(),
                 src_device: uv_devptr,
                 src_array: std::ptr::null_mut(),
-                src_pitch: pitch,  // NV12 UV pitch is same as Y pitch
+                src_pitch: pitch, // NV12 UV pitch is same as Y pitch
                 dst_x_in_bytes: 0,
                 dst_y: 0,
                 dst_member_type: 3,

@@ -41,23 +41,23 @@ fn every_offered_extension_classifies_and_agrees_with_the_library() {
 
     // (path, expected kind) — the full set from the dialog's filter.
     let cases: &[(&str, MediaKind)] = &[
-        ("a.mp4",  MediaKind::Video),
-        ("a.mov",  MediaKind::Video),
-        ("a.mkv",  MediaKind::Video),
-        ("a.avi",  MediaKind::Video),
+        ("a.mp4", MediaKind::Video),
+        ("a.mov", MediaKind::Video),
+        ("a.mkv", MediaKind::Video),
+        ("a.avi", MediaKind::Video),
         ("a.webm", MediaKind::Video),
-        ("a.mxf",  MediaKind::Video),
-        ("a.m4v",  MediaKind::Video),
-        ("a.mp3",  MediaKind::Audio),
-        ("a.wav",  MediaKind::Audio),
-        ("a.aac",  MediaKind::Audio),
+        ("a.mxf", MediaKind::Video),
+        ("a.m4v", MediaKind::Video),
+        ("a.mp3", MediaKind::Audio),
+        ("a.wav", MediaKind::Audio),
+        ("a.aac", MediaKind::Audio),
         ("a.flac", MediaKind::Audio),
-        ("a.ogg",  MediaKind::Audio),
-        ("a.m4a",  MediaKind::Audio),
-        ("a.png",  MediaKind::Image),
-        ("a.jpg",  MediaKind::Image),
+        ("a.ogg", MediaKind::Audio),
+        ("a.m4a", MediaKind::Audio),
+        ("a.png", MediaKind::Image),
+        ("a.jpg", MediaKind::Image),
         ("a.jpeg", MediaKind::Image),
-        ("a.bmp",  MediaKind::Image),
+        ("a.bmp", MediaKind::Image),
         ("a.tiff", MediaKind::Image),
         ("a.webp", MediaKind::Image),
     ];
@@ -73,7 +73,8 @@ fn every_offered_extension_classifies_and_agrees_with_the_library() {
         // The cross-check: the UI's notion of "image" must be the library's.
         let library_says_image = is_still_image_path(std::path::Path::new(path));
         assert_eq!(
-            entry.kind == MediaKind::Image, library_says_image,
+            entry.kind == MediaKind::Image,
+            library_says_image,
             "{path}: the media pool says image={} but \
              `is_still_image_path` says {library_says_image}. These two lists \
              disagreeing means a still is scheduled at a frame rate it does not \
@@ -82,11 +83,17 @@ fn every_offered_extension_classifies_and_agrees_with_the_library() {
         );
 
         // Every entry keeps a displayable name, since the row renders it.
-        assert!(!entry.name.is_empty(), "{path} produced an empty display name");
+        assert!(
+            !entry.name.is_empty(),
+            "{path} produced an empty display name"
+        );
     }
 
     // Case must not matter: users have .MP4 and .PNG files.
-    for (upper, want) in [("CLIP.MP4", MediaKind::Video), ("STILL.PNG", MediaKind::Image)] {
+    for (upper, want) in [
+        ("CLIP.MP4", MediaKind::Video),
+        ("STILL.PNG", MediaKind::Image),
+    ] {
         let entry = MediaEntry::from_path(PathBuf::from(upper));
         assert_eq!(
             entry.kind, want,
@@ -100,7 +107,8 @@ fn every_offered_extension_classifies_and_agrees_with_the_library() {
     // whether it opens.
     let unknown = MediaEntry::from_path(PathBuf::from("mystery.r3d"));
     assert_eq!(
-        unknown.kind, MediaKind::Video,
+        unknown.kind,
+        MediaKind::Video,
         "an unrecognised extension must default to Video, not vanish"
     );
     // And a file with no extension at all must not panic.
@@ -123,11 +131,13 @@ fn importing_the_same_file_twice_does_not_duplicate_it() {
 
     // The same two again, plus one new one.
     assert_eq!(
-        import(&mut state, &["a.mp4", "b.wav", "c.png"]), 1,
+        import(&mut state, &["a.mp4", "b.wav", "c.png"]),
+        1,
         "a re-import reported adding more than the one genuinely new file"
     );
     assert_eq!(
-        state.entries.len(), 3,
+        state.entries.len(),
+        3,
         "duplicate entries were added: {:?}",
         state.entries.iter().map(|e| &e.name).collect::<Vec<_>>()
     );
@@ -137,7 +147,8 @@ fn importing_the_same_file_twice_does_not_duplicate_it() {
     // whatever it was given.
     let mut fresh = MediaPoolState::default();
     assert_eq!(
-        import(&mut fresh, &["dup.mp4", "dup.mp4", "dup.mp4"]), 1,
+        import(&mut fresh, &["dup.mp4", "dup.mp4", "dup.mp4"]),
+        1,
         "the same path repeated inside one batch produced multiple entries"
     );
     assert_eq!(fresh.entries.len(), 1);
@@ -147,7 +158,11 @@ fn importing_the_same_file_twice_does_not_duplicate_it() {
     let mut ordered = MediaPoolState::default();
     import(&mut ordered, &["z.mp4", "a.mp4", "m.wav"]);
     assert_eq!(
-        ordered.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        ordered
+            .entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>(),
         vec!["z.mp4", "a.mp4", "m.wav"],
         "the entry list was reordered relative to the import"
     );
@@ -168,18 +183,24 @@ fn applying_with_nothing_queued_changes_nothing() {
 
     for _ in 0..10 {
         assert_eq!(
-            state.apply_pending_import(), 0,
+            state.apply_pending_import(),
+            0,
             "an empty apply reported adding entries"
         );
     }
 
     assert_eq!(
-        state.entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
+        state
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .collect::<Vec<_>>(),
         before,
         "repeated empty applies modified the entry list"
     );
     assert_eq!(
-        state.selected, Some(0),
+        state.selected,
+        Some(0),
         "an empty apply disturbed the selection"
     );
     assert!(
@@ -200,9 +221,6 @@ fn an_empty_selection_adds_nothing() {
 
     state.pending_import = Some(Vec::new());
     assert_eq!(state.apply_pending_import(), 0);
-    assert_eq!(
-        state.entries.len(), 1,
-        "an empty selection added an entry"
-    );
+    assert_eq!(state.entries.len(), 1, "an empty selection added an entry");
     assert!(state.pending_import.is_none());
 }

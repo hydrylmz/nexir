@@ -1,12 +1,12 @@
 // src/io/frame_cache.rs
 
-use std::sync::{Arc, Mutex};
-use std::num::NonZeroUsize;
-use dashmap::DashMap;
-use lru::LruCache;
+use crate::io::slot_pool::{FrameSlotId, FrameSlotPool};
 use crate::timeline::ids::SourceId;
 use crate::timeline::source::DecodedFrameMeta;
-use crate::io::slot_pool::{FrameSlotId, FrameSlotPool};
+use dashmap::DashMap;
+use lru::LruCache;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
 
 type CacheKey = (SourceId, i64); // (source, pts in project timebase)
 
@@ -22,9 +22,9 @@ pub struct FrameCache {
     /// DashMap for O(1) concurrent reads from multiple threads.
     index: DashMap<CacheKey, CachedFrame>,
     /// LRU tracker — mutex-protected because eviction order requires serialisation.
-    lru:   Mutex<LruCache<CacheKey, ()>>,
+    lru: Mutex<LruCache<CacheKey, ()>>,
     /// Pool reference for releasing evicted slots.
-    pool:  Arc<FrameSlotPool>,
+    pool: Arc<FrameSlotPool>,
 }
 
 impl FrameCache {

@@ -45,10 +45,10 @@ mod nv12_encode {
     /// An NV12 frame read back from the GPU, with the row padding still in place
     /// so the tests can assert on what the padding contains.
     struct Nv12Readback {
-        bytes:  Vec<u8>,
-        width:  u32,
+        bytes: Vec<u8>,
+        width: u32,
         height: u32,
-        pitch:  u32,
+        pitch: u32,
     }
 
     impl Nv12Readback {
@@ -78,10 +78,10 @@ mod nv12_encode {
     /// partway into an export, where failure reaches the user as a panic.
     fn run_encode(
         device: &GpuDevice,
-        width:  u32,
+        width: u32,
         height: u32,
-        pitch:  u32,
-        color:  ColorInfo,
+        pitch: u32,
+        color: ColorInfo,
         pixels: &[(f32, f32, f32)],
     ) -> Nv12Readback {
         assert_eq!(
@@ -92,7 +92,11 @@ mod nv12_encode {
 
         let in_texture = device.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("nv12_encode test input"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -121,7 +125,11 @@ mod nv12_encode {
                 bytes_per_row: Some(width * 8),
                 rows_per_image: Some(height),
             },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
 
         let size = Nv12EncodeNode::buffer_size(height, pitch);
@@ -156,7 +164,12 @@ mod nv12_encode {
         let bytes = slice.get_mapped_range().to_vec();
         readback.unmap();
 
-        Nv12Readback { bytes, width, height, pitch }
+        Nv12Readback {
+            bytes,
+            width,
+            height,
+            pitch,
+        }
     }
 
     /// The headline check: every pixel of a flat colour must equal what the CPU
@@ -174,9 +187,9 @@ mod nv12_encode {
 
         // (label, rgb, expected Y/U/V) — the same four bars the C probe used.
         let cases: [(&str, (f32, f32, f32), [u8; 3]); 4] = [
-            ("red",   (1.0, 0.0, 0.0), [63,  102, 240]),
-            ("green", (0.0, 1.0, 0.0), [173, 42,  26]),
-            ("blue",  (0.0, 0.0, 1.0), [32,  240, 118]),
+            ("red", (1.0, 0.0, 0.0), [63, 102, 240]),
+            ("green", (0.0, 1.0, 0.0), [173, 42, 26]),
+            ("blue", (0.0, 0.0, 1.0), [32, 240, 118]),
             ("white", (1.0, 1.0, 1.0), [235, 128, 128]),
         ];
 
@@ -200,9 +213,11 @@ mod nv12_encode {
             for y in 0..8 {
                 for x in 0..8 {
                     assert_eq!(
-                        got.luma(x, y), want[0],
+                        got.luma(x, y),
+                        want[0],
                         "{label}: luma at ({x},{y}) is {}, expected {}",
-                        got.luma(x, y), want[0]
+                        got.luma(x, y),
+                        want[0]
                     );
                 }
             }
@@ -211,9 +226,12 @@ mod nv12_encode {
                 for cx in 0..cw {
                     let (cb, cr) = got.chroma(cx, cy);
                     assert_eq!(
-                        (cb, cr), (want[1], want[2]),
+                        (cb, cr),
+                        (want[1], want[2]),
                         "{label}: chroma at ({cx},{cy}) is ({cb},{cr}), expected \
-                         ({},{})", want[1], want[2]
+                         ({},{})",
+                        want[1],
+                        want[2]
                     );
                 }
             }
@@ -247,15 +265,19 @@ mod nv12_encode {
                 let want = RgbToYuv::new(color, 4, 4).apply_u8(rgb.0, rgb.1, rgb.2);
 
                 assert_eq!(
-                    got.luma(0, 0), want[0],
+                    got.luma(0, 0),
+                    want[0],
                     "{matrix:?}/{range:?}: luma {} != reference {}",
-                    got.luma(0, 0), want[0]
+                    got.luma(0, 0),
+                    want[0]
                 );
                 let (cb, cr) = got.chroma(0, 0);
                 assert_eq!(
-                    (cb, cr), (want[1], want[2]),
+                    (cb, cr),
+                    (want[1], want[2]),
                     "{matrix:?}/{range:?}: chroma ({cb},{cr}) != reference ({},{})",
-                    want[1], want[2]
+                    want[1],
+                    want[2]
                 );
             }
         }
@@ -275,11 +297,10 @@ mod nv12_encode {
         let pixels = vec![rgb; 16];
 
         let luma_for = |matrix| {
-            run_encode(&device, 4, 4, 4, info(matrix, ColorRange::Limited), &pixels)
-                .luma(0, 0)
+            run_encode(&device, 4, 4, 4, info(matrix, ColorRange::Limited), &pixels).luma(0, 0)
         };
-        let bt601  = luma_for(MatrixCoefficients::Bt601);
-        let bt709  = luma_for(MatrixCoefficients::Bt709);
+        let bt601 = luma_for(MatrixCoefficients::Bt601);
+        let bt709 = luma_for(MatrixCoefficients::Bt709);
         let bt2020 = luma_for(MatrixCoefficients::Bt2020);
 
         assert!(
@@ -306,8 +327,10 @@ mod nv12_encode {
         // One 2x2 block: red, green / blue, white.  Its average is a mid grey-ish
         // colour whose chroma differs from any of the four corners.
         let pixels = vec![
-            (1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
-            (0.0, 0.0, 1.0), (1.0, 1.0, 1.0),
+            (1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (1.0, 1.0, 1.0),
         ];
         let color = info(MatrixCoefficients::Bt709, ColorRange::Limited);
         let got = run_encode(&device, 2, 2, 4, color, &pixels);
@@ -321,17 +344,20 @@ mod nv12_encode {
         let want = reference.apply_u8(avg.0, avg.1, avg.2);
         let (cb, cr) = got.chroma(0, 0);
         assert_eq!(
-            (cb, cr), (want[1], want[2]),
+            (cb, cr),
+            (want[1], want[2]),
             "chroma ({cb},{cr}) is not the block average ({},{}) — the shader is \
              point-sampling instead of averaging",
-            want[1], want[2]
+            want[1],
+            want[2]
         );
 
         // And a point sample of the top-left pixel would give something else, so
         // the assertion above has teeth.
         let point = reference.apply_u8(1.0, 0.0, 0.0);
         assert_ne!(
-            (want[1], want[2]), (point[1], point[2]),
+            (want[1], want[2]),
+            (point[1], point[2]),
             "test bug: this pattern cannot distinguish averaging from point sampling"
         );
 
@@ -340,9 +366,11 @@ mod nv12_encode {
             let (x, y) = (i as u32 % 2, i as u32 / 2);
             let want_y = reference.apply_u8(r, g, b)[0];
             assert_eq!(
-                got.luma(x, y), want_y,
+                got.luma(x, y),
+                want_y,
                 "luma at ({x},{y}) is {}, expected {want_y} — luma must stay full \
-                 resolution", got.luma(x, y)
+                 resolution",
+                got.luma(x, y)
             );
         }
     }
@@ -387,7 +415,8 @@ mod nv12_encode {
             let want = reference.apply_u8(v, v, v)[0];
             for x in 0..W {
                 assert_eq!(
-                    got.luma(x, y), want,
+                    got.luma(x, y),
+                    want,
                     "luma at ({x},{y}) with pitch {PITCH} is {}, expected {want} — \
                      rows are not being written at y*pitch",
                     got.luma(x, y)
@@ -403,7 +432,8 @@ mod nv12_encode {
             for cx in 0..cw {
                 let (cb, cr) = got.chroma(cx, cy);
                 assert_eq!(
-                    (cb, cr), (128, 128),
+                    (cb, cr),
+                    (128, 128),
                     "chroma at ({cx},{cy}) is ({cb},{cr}), expected neutral (128,128) \
                      for greyscale input — the chroma plane is not at pitch*height"
                 );
@@ -428,16 +458,20 @@ mod nv12_encode {
             let edge = got.luma(W - 1, y);
             for x in W..8 {
                 assert_eq!(
-                    got.luma(x, y), edge,
+                    got.luma(x, y),
+                    edge,
                     "row {y} byte {x} is in the straddling word and must hold the \
-                     replicated edge pixel {edge}, got {}", got.luma(x, y)
+                     replicated edge pixel {edge}, got {}",
+                    got.luma(x, y)
                 );
             }
             for x in 8..PITCH {
                 assert_eq!(
-                    got.luma(x, y), 0,
+                    got.luma(x, y),
+                    0,
                     "row {y} byte {x} lies in a word entirely past the frame and \
-                     must never be written, got {}", got.luma(x, y)
+                     must never be written, got {}",
+                    got.luma(x, y)
                 );
             }
         }
@@ -470,10 +504,12 @@ mod nv12_encode {
         for y in 0..H {
             for x in 0..W {
                 assert_eq!(
-                    got.luma(x, y), want[0],
+                    got.luma(x, y),
+                    want[0],
                     "luma at ({x},{y}) of {W}x{H}: got {}, expected {} — the \
                      unaligned dispatch dropped or corrupted a pixel",
-                    got.luma(x, y), want[0]
+                    got.luma(x, y),
+                    want[0]
                 );
             }
         }
@@ -486,10 +522,12 @@ mod nv12_encode {
             for cx in 0..cw {
                 let (cb, cr) = got.chroma(cx, cy);
                 assert_eq!(
-                    (cb, cr), (want[1], want[2]),
+                    (cb, cr),
+                    (want[1], want[2]),
                     "chroma at ({cx},{cy}) of {W}x{H}: got ({cb},{cr}), expected \
                      ({},{}) — the clamped edge block is wrong",
-                    want[1], want[2]
+                    want[1],
+                    want[2]
                 );
             }
         }
@@ -511,20 +549,25 @@ mod nv12_encode {
         let pixels = vec![(4.0f32, 4.0, 4.0); 16];
         let bright = run_encode(&device, 4, 4, 4, color, &pixels);
         assert_eq!(
-            bright.luma(0, 0), 235,
+            bright.luma(0, 0),
+            235,
             "super-white must clamp to legal white 235, got {}",
             bright.luma(0, 0)
         );
         assert_eq!(
-            bright.chroma(0, 0), (128, 128),
-            "clamped white must stay neutral, got {:?}", bright.chroma(0, 0)
+            bright.chroma(0, 0),
+            (128, 128),
+            "clamped white must stay neutral, got {:?}",
+            bright.chroma(0, 0)
         );
 
         let pixels = vec![(-2.0f32, -2.0, -2.0); 16];
         let dark = run_encode(&device, 4, 4, 4, color, &pixels);
         assert_eq!(
-            dark.luma(0, 0), 16,
-            "sub-black must clamp to legal black 16, got {}", dark.luma(0, 0)
+            dark.luma(0, 0),
+            16,
+            "sub-black must clamp to legal black 16, got {}",
+            dark.luma(0, 0)
         );
 
         // Out of range in one channel only: must match legal pure red exactly,

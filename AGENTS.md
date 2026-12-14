@@ -72,20 +72,20 @@ Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC test
 
 ## Indexing
 
-The repository uses codebase-memory through the configured OpenCode MCP server. The graph is indexed as project `nexir`; agents should call MCP tools automatically and the user does not need to run commands.
+The repository uses codebase-memory through the configured OpenCode MCP server. The graph is indexed as project `C-Users-bmiko-nexir` (the current tool version keys the project by repository path, ignoring the `--name` flag); agents should call MCP tools automatically and the user does not need to run commands.
 
 The executable is installed at:
 
 ```text
-C:/Users/bmiko/AppData/Roaming/npm/node_modules/codebase-memory-mcp/bin/codebase-memory-mcp.exe
+C:/Users/bmiko/AppData/Local/Programs/codebase-memory-mcp/codebase-memory-mcp.exe
 ```
 
 Use these PowerShell commands only as a fallback when structural MCP tools are unavailable:
 
 ```text
-$cbm = "C:/Users/bmiko/AppData/Roaming/npm/node_modules/codebase-memory-mcp/bin/codebase-memory-mcp.exe"
+$cbm = "C:/Users/bmiko/AppData/Local/Programs/codebase-memory-mcp/codebase-memory-mcp.exe"
 & $cbm cli list_projects
-& $cbm cli index_status --project nexir --diagnostics summary --format json
+& $cbm cli index_status --project C-Users-bmiko-nexir --diagnostics summary --format json
 & $cbm cli search_graph --name-pattern ".*Pattern.*" --label Function
 & $cbm cli trace_path --function-name "FunctionName" --direction both --depth 3
 & $cbm cli get_architecture
@@ -95,7 +95,7 @@ $cbm = "C:/Users/bmiko/AppData/Roaming/npm/node_modules/codebase-memory-mcp/bin/
 Before structural exploration, check `list_projects` and `index_status`. Re-index after large source/module changes or plan cleanup:
 
 ```text
-& $cbm cli index_repository --repo-path "C:/Users/bmiko/nexir" --name nexir --mode full --persistence true
+& $cbm cli index_repository --repo-path "C:/Users/bmiko/nexir" --mode full --persistence true
 ```
 
 Use graph results for symbols, callers, callees, architecture, and impact. Use Glob/Grep/Read for Markdown, literals, configs, Git state, and coverage-gap fallbacks. Before exhaustive or negative claims, check graph coverage and read any reported partial or unusable ranges directly.

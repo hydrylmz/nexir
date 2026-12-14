@@ -27,7 +27,7 @@ pub fn process_rss_bytes() -> Option<u64> {
     use winapi::um::psapi::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 
     // Zeroed then `cb` set, as the API requires: it uses `cb` to decide which
-        // version of the struct the caller compiled against.
+    // version of the struct the caller compiled against.
     let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
     pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
     // SAFETY: `GetCurrentProcess` is a pseudo-handle needing no close, and `pmc`
@@ -55,10 +55,22 @@ pub fn process_cpu_time() -> Option<std::time::Duration> {
     use winapi::shared::minwindef::FILETIME;
     use winapi::um::processthreadsapi::{GetCurrentProcess, GetProcessTimes};
 
-    let mut creation = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    let mut exit = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    let mut kernel = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    let mut user = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut creation = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut exit = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut kernel = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut user = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
     // SAFETY: four live FILETIMEs and a pseudo-handle.
     let ok = unsafe {
         GetProcessTimes(
@@ -148,7 +160,10 @@ mod tests {
     fn process_rss_is_plausible_or_absent() {
         match super::process_rss_bytes() {
             Some(b) => {
-                assert!(b > 4 << 20, "RSS {b} is implausibly small — is this a stub?");
+                assert!(
+                    b > 4 << 20,
+                    "RSS {b} is implausibly small — is this a stub?"
+                );
                 assert!(b < 64u64 << 30, "RSS {b} exceeds any plausible value");
             }
             None => eprintln!("SKIP: no RSS query on this platform"),

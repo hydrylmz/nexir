@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 /// Clone-safe via Arc internals. Pass `&GpuDevice` everywhere — never clone the device.
 pub struct GpuDevice {
     pub instance: wgpu::Instance,
-    pub adapter:  wgpu::Adapter,
-    pub device:   Arc<wgpu::Device>,
-    pub queue:    Arc<wgpu::Queue>,
+    pub adapter: wgpu::Adapter,
+    pub device: Arc<wgpu::Device>,
+    pub queue: Arc<wgpu::Queue>,
     /// Best texture format supported by the adapter for RGBA16Float rendering.
     pub hdr_format: wgpu::TextureFormat,
     /// Surface format (the swapchain's pixel format, always SDR).
@@ -33,7 +33,12 @@ impl GpuDevice {
         let adapters = instance.enumerate_adapters(wgpu::Backends::all());
         for adapter in &adapters {
             let info = adapter.get_info();
-            log::info!("Found GPU Adapter: {} (Vendor: 0x{:X}, Backend: {:?})", info.name, info.vendor, info.backend);
+            log::info!(
+                "Found GPU Adapter: {} (Vendor: 0x{:X}, Backend: {:?})",
+                info.name,
+                info.vendor,
+                info.backend
+            );
         }
 
         let mut chosen_idx = None;
@@ -117,23 +122,33 @@ impl GpuDevice {
 
         let adapter = match chosen_adapter {
             Some(a) => a,
-            None => instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-            }).await.ok_or(DeviceError::NoAdapter)?
+            None => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                })
+                .await
+                .ok_or(DeviceError::NoAdapter)?,
         };
 
-        log::info!("Selected GPU Adapter: {} (Vendor: 0x{:X}, Backend: {:?})", adapter.get_info().name, adapter.get_info().vendor, adapter.get_info().backend);
+        log::info!(
+            "Selected GPU Adapter: {} (Vendor: 0x{:X}, Backend: {:?})",
+            adapter.get_info().name,
+            adapter.get_info().vendor,
+            adapter.get_info().backend
+        );
 
         let adapter_features = adapter.features();
         let has_binding_arrays = adapter_features.contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
-            && adapter_features.contains(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+            && adapter_features.contains(
+                wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+            );
 
         let mut required_features = wgpu::Features::PUSH_CONSTANTS;
         if has_binding_arrays {
             required_features |= wgpu::Features::TEXTURE_BINDING_ARRAY
-                               | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+                | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         }
         if adapter_features.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
             required_features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
@@ -147,21 +162,27 @@ impl GpuDevice {
         }
 
         // Step 3: Request device and queue
-        let (device, queue) = adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("video_engine_device"),
-                required_features,
-                required_limits: wgpu::Limits {
-                    max_push_constant_size: 128,
-                    ..wgpu::Limits::default()
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("video_engine_device"),
+                    required_features,
+                    required_limits: wgpu::Limits {
+                        max_push_constant_size: 128,
+                        ..wgpu::Limits::default()
+                    },
                 },
-            },
-            None,
-        ).await.map_err(DeviceError::NoDevice)?;
+                None,
+            )
+            .await
+            .map_err(DeviceError::NoDevice)?;
 
         // Step 4: Detect hdr_format
         let format_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
-        let hdr_format = if format_features.allowed_usages.contains(wgpu::TextureUsages::STORAGE_BINDING) {
+        let hdr_format = if format_features
+            .allowed_usages
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        {
             wgpu::TextureFormat::Rgba16Float
         } else {
             wgpu::TextureFormat::Rgba8Unorm
@@ -197,29 +218,41 @@ impl GpuDevice {
 
         // The surface needs to be created before we request the adapter,
         // so we can request an adapter compatible with this surface.
-        let surface = instance.create_surface(target).map_err(|_| DeviceError::SurfaceIncompatible)?;
+        let surface = instance
+            .create_surface(target)
+            .map_err(|_| DeviceError::SurfaceIncompatible)?;
 
         let chosen_adapter = Self::select_best_adapter(&instance, Some(&surface));
 
         let adapter = match chosen_adapter {
             Some(a) => a,
-            None => instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            }).await.ok_or(DeviceError::NoAdapter)?
+            None => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: false,
+                })
+                .await
+                .ok_or(DeviceError::NoAdapter)?,
         };
 
-        log::info!("Selected GPU Adapter: {} (Vendor: 0x{:X}, Backend: {:?})", adapter.get_info().name, adapter.get_info().vendor, adapter.get_info().backend);
+        log::info!(
+            "Selected GPU Adapter: {} (Vendor: 0x{:X}, Backend: {:?})",
+            adapter.get_info().name,
+            adapter.get_info().vendor,
+            adapter.get_info().backend
+        );
 
         let adapter_features = adapter.features();
         let has_binding_arrays = adapter_features.contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
-            && adapter_features.contains(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+            && adapter_features.contains(
+                wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+            );
 
         let mut required_features = wgpu::Features::PUSH_CONSTANTS;
         if has_binding_arrays {
             required_features |= wgpu::Features::TEXTURE_BINDING_ARRAY
-                               | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+                | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         }
         if adapter_features.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
             required_features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
@@ -234,20 +267,26 @@ impl GpuDevice {
             required_features |= wgpu::Features::TIMESTAMP_QUERY;
         }
 
-        let (device, queue) = adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("video_engine_device"),
-                required_features,
-                required_limits: wgpu::Limits {
-                    max_push_constant_size: 128,
-                    ..wgpu::Limits::default()
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("video_engine_device"),
+                    required_features,
+                    required_limits: wgpu::Limits {
+                        max_push_constant_size: 128,
+                        ..wgpu::Limits::default()
+                    },
                 },
-            },
-            None,
-        ).await.map_err(DeviceError::NoDevice)?;
+                None,
+            )
+            .await
+            .map_err(DeviceError::NoDevice)?;
 
         let format_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
-        let hdr_format = if format_features.allowed_usages.contains(wgpu::TextureUsages::STORAGE_BINDING) {
+        let hdr_format = if format_features
+            .allowed_usages
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        {
             wgpu::TextureFormat::Rgba16Float
         } else {
             wgpu::TextureFormat::Rgba8Unorm
@@ -271,30 +310,30 @@ impl GpuDevice {
     }
 
     /// Configure (or reconfigure) the swapchain for a given surface and size.
-    pub fn configure_surface(
-        &self,
-        surface: &wgpu::Surface,
-        width:   u32,
-        height:  u32,
-    ) {
+    pub fn configure_surface(&self, surface: &wgpu::Surface, width: u32, height: u32) {
         // Step 1: Get surface formats
         let capabilities = surface.get_capabilities(&self.adapter);
-        let chosen_format = capabilities.formats.iter()
+        let chosen_format = capabilities
+            .formats
+            .iter()
             .find(|f| f.is_srgb())
             .copied()
             .unwrap_or(capabilities.formats[0]);
 
         // Step 2: Configure surface
-        surface.configure(&self.device, &wgpu::SurfaceConfiguration {
-            usage:        wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format:       chosen_format,
-            width,
-            height,
-            present_mode: wgpu::PresentMode::Mailbox,
-            alpha_mode:   wgpu::CompositeAlphaMode::Opaque,
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
-        });
+        surface.configure(
+            &self.device,
+            &wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: chosen_format,
+                width,
+                height,
+                present_mode: wgpu::PresentMode::Mailbox,
+                alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                view_formats: vec![],
+                desired_maximum_frame_latency: 2,
+            },
+        );
 
         // Step 3: Update format
         *self.surface_format.lock().unwrap() = chosen_format;
@@ -302,9 +341,10 @@ impl GpuDevice {
 
     /// Begin a frame: create a CommandEncoder.
     pub fn begin_frame(&self) -> wgpu::CommandEncoder {
-        self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("frame_encoder"),
-        })
+        self.device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame_encoder"),
+            })
     }
 
     /// Submit a completed CommandEncoder to the GPU queue. Returns the
@@ -317,15 +357,19 @@ impl GpuDevice {
     /// Allocate a GPU texture with standard parameters for this engine.
     pub fn create_texture(
         &self,
-        label:  Option<&str>,
-        width:  u32,
+        label: Option<&str>,
+        width: u32,
         height: u32,
         format: wgpu::TextureFormat,
-        usage:  wgpu::TextureUsages,
+        usage: wgpu::TextureUsages,
     ) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {
             label,
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,

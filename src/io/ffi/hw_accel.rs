@@ -1,9 +1,9 @@
 // src/io/ffi/hw_accel.rs
 // Hardware acceleration probe and device initialisation.
 
-use super::avutil::AVBufferRef;
 #[allow(unused_imports)]
 use super::avcodec::AVCodecContext;
+use super::avutil::AVBufferRef;
 
 #[repr(C)]
 pub struct AVHWDeviceContext {
@@ -13,24 +13,24 @@ pub struct AVHWDeviceContext {
 /// Hardware device types we support, in preference order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum HwDeviceType {
-    Cuda,          // NVIDIA — AV_HWDEVICE_TYPE_CUDA = 2
-    D3D11Va,       // Windows — AV_HWDEVICE_TYPE_D3D11VA = 11
-    D3D12Va,       // Windows — AV_HWDEVICE_TYPE_D3D12VA = 13
-    VideoToolbox,  // macOS — AV_HWDEVICE_TYPE_VIDEOTOOLBOX = 9
-    Vaapi,         // Linux — AV_HWDEVICE_TYPE_VAAPI = 6
-    None,          // software fallback (no hardware)
+    Cuda,         // NVIDIA — AV_HWDEVICE_TYPE_CUDA = 2
+    D3D11Va,      // Windows — AV_HWDEVICE_TYPE_D3D11VA = 11
+    D3D12Va,      // Windows — AV_HWDEVICE_TYPE_D3D12VA = 13
+    VideoToolbox, // macOS — AV_HWDEVICE_TYPE_VIDEOTOOLBOX = 9
+    Vaapi,        // Linux — AV_HWDEVICE_TYPE_VAAPI = 6
+    None,         // software fallback (no hardware)
 }
 
 impl HwDeviceType {
     /// FFmpeg AV_HWDEVICE_TYPE_* integer value for this type.
     pub fn ffi_value(self) -> i32 {
         match self {
-            HwDeviceType::Cuda         => 2,
-            HwDeviceType::D3D11Va      => 11,
-            HwDeviceType::D3D12Va      => 13,
+            HwDeviceType::Cuda => 2,
+            HwDeviceType::D3D11Va => 11,
+            HwDeviceType::D3D12Va => 13,
             HwDeviceType::VideoToolbox => 9,
-            HwDeviceType::Vaapi        => 6,
-            HwDeviceType::None         => 0,
+            HwDeviceType::Vaapi => 6,
+            HwDeviceType::None => 0,
         }
     }
 
@@ -71,18 +71,18 @@ unsafe extern "C" {
     /// On success: `*device_ctx` points to a ref-counted `AVBufferRef`, returns 0.
     /// On failure: `*device_ctx = NULL`, returns negative AVERROR.
     pub fn av_hwdevice_ctx_create(
-        device_ctx:  *mut *mut AVBufferRef,
+        device_ctx: *mut *mut AVBufferRef,
         device_type: std::ffi::c_int,
-        device:      *const std::ffi::c_char,
-        opts:        *mut super::avutil::AVDictionary,
-        flags:       std::ffi::c_int,
+        device: *const std::ffi::c_char,
+        opts: *mut super::avutil::AVDictionary,
+        flags: std::ffi::c_int,
     ) -> std::ffi::c_int;
 
     /// Transfer a hardware frame to a software frame.
     /// `dst` must be a pre-allocated software `AVFrame`.
     pub fn av_hwframe_transfer_data(
-        dst:   *mut super::avutil::AVFrame,
-        src:   *const super::avutil::AVFrame,
+        dst: *mut super::avutil::AVFrame,
+        src: *const super::avutil::AVFrame,
         flags: std::ffi::c_int,
     ) -> std::ffi::c_int;
 
@@ -94,12 +94,14 @@ unsafe extern "C" {
 ///
 /// Returns `Ok(Some((type, ctx)))` if a hardware device was successfully created,
 /// `Ok(None)` if all types failed (software fallback), or `Err` on a hard failure.
-pub fn probe_hardware_device()
-    -> Result<Option<(HwDeviceType, *mut AVBufferRef)>, HwAccelError>
-{
+pub fn probe_hardware_device() -> Result<Option<(HwDeviceType, *mut AVBufferRef)>, HwAccelError> {
     // Step 1 — Build platform-specific preference list
     #[cfg(target_os = "windows")]
-    let preferred: &[HwDeviceType] = &[HwDeviceType::Cuda, HwDeviceType::D3D11Va, HwDeviceType::D3D12Va];
+    let preferred: &[HwDeviceType] = &[
+        HwDeviceType::Cuda,
+        HwDeviceType::D3D11Va,
+        HwDeviceType::D3D12Va,
+    ];
     #[cfg(target_os = "macos")]
     let preferred: &[HwDeviceType] = &[HwDeviceType::VideoToolbox];
     #[cfg(target_os = "linux")]

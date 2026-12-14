@@ -31,7 +31,7 @@ impl ResourceId {
     /// Well-known IDs for the fixed resources every graph has.
     /// Nodes can declare reads/writes against these without coordination.
     pub const FINAL_COLOR: ResourceId = ResourceId(0); // the RTT output texture
-    pub const SCREEN:      ResourceId = ResourceId(1); // the swapchain image (write-only)
+    pub const SCREEN: ResourceId = ResourceId(1); // the swapchain image (write-only)
 
     /// Allocate a unique transient ResourceId at graph build time.
     /// Simply increment the graph's internal counter.
@@ -55,12 +55,14 @@ pub enum TextureAccess {
 impl TextureAccess {
     pub fn to_wgpu_usage(self) -> wgpu::TextureUsages {
         match self {
-            Self::Sampled         => wgpu::TextureUsages::TEXTURE_BINDING,
-            Self::StorageRead     => wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-            Self::StorageWrite    => wgpu::TextureUsages::STORAGE_BINDING,
+            Self::Sampled => wgpu::TextureUsages::TEXTURE_BINDING,
+            Self::StorageRead => {
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING
+            }
+            Self::StorageWrite => wgpu::TextureUsages::STORAGE_BINDING,
             Self::ColorAttachment => wgpu::TextureUsages::RENDER_ATTACHMENT,
-            Self::CopySrc         => wgpu::TextureUsages::COPY_SRC,
-            Self::CopyDst         => wgpu::TextureUsages::COPY_DST,
+            Self::CopySrc => wgpu::TextureUsages::COPY_SRC,
+            Self::CopyDst => wgpu::TextureUsages::COPY_DST,
         }
     }
 }
@@ -68,10 +70,10 @@ impl TextureAccess {
 /// Describes how a texture resource should be created if it doesn't already exist.
 #[derive(Clone, Debug)]
 pub struct ResourceDescriptor {
-    pub label:  Option<String>,
+    pub label: Option<String>,
     /// Width and height. Use `ResolutionSource::Canvas` to match the project canvas size,
     /// or `ResolutionSource::Fixed(w,h)` for fixed-size intermediates.
-    pub size:   ResolutionSource,
+    pub size: ResolutionSource,
     pub format: wgpu::TextureFormat,
 }
 
@@ -86,8 +88,8 @@ pub enum ResolutionSource {
 /// Declares the resources a node reads and writes.
 /// Passed to `RenderNode::declare_resources()` during graph compilation.
 pub struct ResourceBuilder {
-    pub reads:   Vec<(ResourceId, TextureAccess)>,
-    pub writes:  Vec<(ResourceId, TextureAccess)>,
+    pub reads: Vec<(ResourceId, TextureAccess)>,
+    pub writes: Vec<(ResourceId, TextureAccess)>,
     pub creates: Vec<(ResourceId, ResourceDescriptor)>,
     /// Resources this node reads that are supplied from OUTSIDE the graph — an
     /// NVDEC decode target, not a pooled intermediate. See [`ImportedTexture`].
@@ -98,7 +100,7 @@ pub struct ResourceBuilder {
     /// *is* its own producer, and saying so here is what keeps that error meaningful
     /// for the case it was written for.
     pub imports: Vec<(ResourceId, TextureAccess)>,
-    id_counter:  u32,
+    id_counter: u32,
 }
 
 impl ResourceBuilder {
@@ -134,7 +136,11 @@ impl ResourceBuilder {
     }
 
     /// Declare that this node creates a new transient resource and immediately writes it.
-    pub fn create(&mut self, descriptor: ResourceDescriptor, write_access: TextureAccess) -> ResourceId {
+    pub fn create(
+        &mut self,
+        descriptor: ResourceDescriptor,
+        write_access: TextureAccess,
+    ) -> ResourceId {
         let id = ResourceId::next(&mut self.id_counter);
         self.creates.push((id, descriptor));
         self.writes.push((id, write_access));
@@ -146,11 +152,11 @@ impl ResourceBuilder {
 /// Wraps a reference to a wgpu::Texture with its precomputed view.
 pub struct ResolvedResource<'a> {
     pub texture: &'a wgpu::Texture,
-    pub view:    &'a wgpu::TextureView,
+    pub view: &'a wgpu::TextureView,
     pub view_id: ViewId,
-    pub format:  wgpu::TextureFormat,
-    pub width:   u32,
-    pub height:  u32,
+    pub format: wgpu::TextureFormat,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// A texture the pool owns: handed out by [`TransientTexturePool::acquire`] and
@@ -184,7 +190,7 @@ pub type TransientResource = (wgpu::Texture, wgpu::TextureView, ViewId);
 #[derive(Clone)]
 pub struct ImportedTexture {
     texture: Arc<wgpu::Texture>,
-    view:    Arc<wgpu::TextureView>,
+    view: Arc<wgpu::TextureView>,
     view_id: ViewId,
 }
 
@@ -199,7 +205,11 @@ impl ImportedTexture {
     /// time rather than as a graph error.
     pub fn new(texture: Arc<wgpu::Texture>) -> Self {
         let view = Arc::new(texture.create_view(&wgpu::TextureViewDescriptor::default()));
-        Self { texture, view, view_id: ViewId::new() }
+        Self {
+            texture,
+            view,
+            view_id: ViewId::new(),
+        }
     }
 
     /// The stable id every bind-group cache keys on. Equal across clones, and
@@ -215,11 +225,11 @@ impl ImportedTexture {
     pub fn resolved(&self) -> ResolvedResource<'_> {
         ResolvedResource {
             texture: &self.texture,
-            view:    &self.view,
+            view: &self.view,
             view_id: self.view_id,
-            format:  self.texture.format(),
-            width:   self.texture.width(),
-            height:  self.texture.height(),
+            format: self.texture.format(),
+            width: self.texture.width(),
+            height: self.texture.height(),
         }
     }
 }
@@ -251,7 +261,7 @@ impl std::fmt::Debug for ImportedTexture {
 #[derive(Clone, Debug)]
 pub struct InteropPlanes {
     /// Luma, `R8Unorm` at the frame's full size.
-    pub y:  ImportedTexture,
+    pub y: ImportedTexture,
     /// Interleaved chroma, `Rg8Unorm` at half size.
     pub uv: ImportedTexture,
 }
@@ -276,9 +286,9 @@ impl GraphResource {
                 texture: tex,
                 view,
                 view_id: *view_id,
-                format:  tex.format(),
-                width:   tex.width(),
-                height:  tex.height(),
+                format: tex.format(),
+                width: tex.width(),
+                height: tex.height(),
             },
             Self::Imported(imported) => imported.resolved(),
         }
@@ -328,14 +338,21 @@ impl ImportedResources {
 
     /// Bind (or rebind) `id` to an externally-owned texture for this frame.
     pub fn bind(&mut self, id: ResourceId, texture: ImportedTexture) {
-        match self.entries.iter_mut().find(|(existing, _)| *existing == id) {
+        match self
+            .entries
+            .iter_mut()
+            .find(|(existing, _)| *existing == id)
+        {
             Some(slot) => slot.1 = texture,
             None => self.entries.push((id, texture)),
         }
     }
 
     pub fn get(&self, id: ResourceId) -> Option<&ImportedTexture> {
-        self.entries.iter().find(|(existing, _)| *existing == id).map(|(_, tex)| tex)
+        self.entries
+            .iter()
+            .find(|(existing, _)| *existing == id)
+            .map(|(_, tex)| tex)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -420,8 +437,8 @@ impl PoolStats {
 #[derive(PartialEq, Eq, Hash)]
 struct TextureKey {
     format: wgpu::TextureFormat,
-    usage:  wgpu::TextureUsages,
-    width:  u32,
+    usage: wgpu::TextureUsages,
+    width: u32,
     height: u32,
 }
 
@@ -502,23 +519,23 @@ impl TransientTexturePool {
         &mut self,
         device: &GpuDevice,
         format: wgpu::TextureFormat,
-        usage:  wgpu::TextureUsages,
-        width:  u32,
+        usage: wgpu::TextureUsages,
+        width: u32,
         height: u32,
     ) -> (wgpu::Texture, wgpu::TextureView, ViewId) {
-        let key = TextureKey { format, usage, width, height };
+        let key = TextureKey {
+            format,
+            usage,
+            width,
+            height,
+        };
         if let Some(res) = self.buckets.get_mut(&key).and_then(|v| v.pop_front()) {
             self.hits += 1;
             res
         } else {
             self.misses += 1;
-            let tex = device.create_texture(
-                Some("transient_texture"),
-                width,
-                height,
-                format,
-                usage,
-            );
+            let tex =
+                device.create_texture(Some("transient_texture"), width, height, format, usage);
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
             (tex, view, ViewId::new())
         }
@@ -528,8 +545,8 @@ impl TransientTexturePool {
     pub fn release(&mut self, resource: (wgpu::Texture, wgpu::TextureView, ViewId)) {
         let key = TextureKey {
             format: resource.0.format(),
-            usage:  resource.0.usage(),
-            width:  resource.0.width(),
+            usage: resource.0.usage(),
+            width: resource.0.width(),
             height: resource.0.height(),
         };
         let bucket = self.buckets.entry(key).or_default();
@@ -563,7 +580,12 @@ mod tests {
             "0 of 0 acquisitions is undefined, not 0%"
         );
         assert_eq!(
-            PoolStats { hits: 3, misses: 1, ..Default::default() }.miss_rate(),
+            PoolStats {
+                hits: 3,
+                misses: 1,
+                ..Default::default()
+            }
+            .miss_rate(),
             Some(0.25)
         );
     }
@@ -637,7 +659,8 @@ mod tests {
             "{SURPLUS} textures over the cap must be dropped, not silently kept"
         );
         assert_eq!(
-            pool.stats().peak_bucket, POOL_BUCKET_CAPACITY,
+            pool.stats().peak_bucket,
+            POOL_BUCKET_CAPACITY,
             "a bucket at the cap reports the cap: the true peak is unknown and higher"
         );
 
@@ -755,12 +778,17 @@ mod tests {
         let mut frame: Vec<_> = (0..N)
             .map(|_| pool.acquire(&device, fmt, usage, 64, 64))
             .collect();
-        assert_eq!(pool.stats().misses, N as u64, "a cold pool must allocate all of them");
+        assert_eq!(
+            pool.stats().misses,
+            N as u64,
+            "a cold pool must allocate all of them"
+        );
         for res in frame.drain(..) {
             pool.release(res);
         }
         assert_eq!(
-            pool.stats().evicted, 0,
+            pool.stats().evicted,
+            0,
             "a frame's peak must fit the bucket: {} evicted",
             pool.stats().evicted
         );
@@ -770,7 +798,8 @@ mod tests {
             .map(|_| pool.acquire(&device, fmt, usage, 64, 64))
             .collect();
         assert_eq!(
-            pool.stats().misses, before,
+            pool.stats().misses,
+            before,
             "the second frame must reuse every texture; {} new allocations",
             pool.stats().misses - before
         );
@@ -810,9 +839,13 @@ mod tests {
         // One pooled slot and one import that would land in the very same bucket.
         let transient = pool.acquire(&device, fmt, usage, 64, 64);
         let transient_id = transient.2;
-        let imported = ImportedTexture::new(Arc::new(
-            device.create_texture(Some("decoder_owned"), 64, 64, fmt, usage),
-        ));
+        let imported = ImportedTexture::new(Arc::new(device.create_texture(
+            Some("decoder_owned"),
+            64,
+            64,
+            fmt,
+            usage,
+        )));
         let imported_id = imported.view_id();
         assert_ne!(transient_id, imported_id);
 
@@ -929,7 +962,10 @@ mod tests {
         set.bind(ResourceId(7), first.clone());
         set.bind(ResourceId(7), second.clone());
         assert_eq!(set.len(), 1, "a rebind must replace, not append");
-        assert_eq!(set.get(ResourceId(7)).map(|t| t.view_id()), Some(second.view_id()));
+        assert_eq!(
+            set.get(ResourceId(7)).map(|t| t.view_id()),
+            Some(second.view_id())
+        );
         assert!(set.get(ResourceId(8)).is_none());
 
         set.bind(ResourceId(8), first.clone());

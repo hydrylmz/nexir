@@ -1,14 +1,14 @@
-use std::path::PathBuf;
 use crate::timeline::rational::Rational;
 use crate::timeline::source::{ColorInfo, ColorRange, MatrixCoefficients};
+use std::path::PathBuf;
 
 /// Target output codec for video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoCodec {
-    H264,    // AV_CODEC_ID_H264   = 27  — universal compatibility
-    H265,    // AV_CODEC_ID_HEVC   = 173 — better compression, slower encode
-    ProRes,  // AV_CODEC_ID_PRORES = 147 — lossless-ish, large files, fast encode
-    Vp9,     // AV_CODEC_ID_VP9    = 167 — web delivery
+    H264,   // AV_CODEC_ID_H264   = 27  — universal compatibility
+    H265,   // AV_CODEC_ID_HEVC   = 173 — better compression, slower encode
+    ProRes, // AV_CODEC_ID_PRORES = 147 — lossless-ish, large files, fast encode
+    Vp9,    // AV_CODEC_ID_VP9    = 167 — web delivery
 }
 
 impl VideoCodec {
@@ -38,9 +38,9 @@ impl VideoCodec {
 /// Target output codec for audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioCodec {
-    Aac,   // AV_CODEC_ID_AAC  = 86018 — universal
-    Opus,  // AV_CODEC_ID_OPUS = 86076 — best quality/size ratio
-    Pcm,   // AV_CODEC_ID_PCM_S16LE = 65536 — lossless, large
+    Aac,  // AV_CODEC_ID_AAC  = 86018 — universal
+    Opus, // AV_CODEC_ID_OPUS = 86076 — best quality/size ratio
+    Pcm,  // AV_CODEC_ID_PCM_S16LE = 65536 — lossless, large
 }
 
 impl AudioCodec {
@@ -56,9 +56,9 @@ impl AudioCodec {
 /// Container format for the output file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Container {
-    Mp4,  // "mp4"  — most compatible
-    Mkv,  // "matroska" — flexible, good for H.265/VP9
-    Mov,  // "mov"  — required for ProRes
+    Mp4, // "mp4"  — most compatible
+    Mkv, // "matroska" — flexible, good for H.265/VP9
+    Mov, // "mov"  — required for ProRes
 }
 
 impl Container {
@@ -111,13 +111,13 @@ impl Hdr10Metadata {
     pub fn bt2020_1000_nits() -> Self {
         Self {
             // BT.2020: R(0.708,0.292) G(0.170,0.797) B(0.131,0.046)
-            primaries:     [35400, 14600, 8500, 39850, 6550, 2300],
+            primaries: [35400, 14600, 8500, 39850, 6550, 2300],
             // D65: (0.3127, 0.3290)
-            white_point:   [15635, 16450],
+            white_point: [15635, 16450],
             min_luminance: 1,          // 0.0001 cd/m²
             max_luminance: 10_000_000, // 1000 cd/m²
-            max_cll:       1000,
-            max_fall:      400,
+            max_cll: 1000,
+            max_fall: 400,
         }
     }
 
@@ -153,13 +153,13 @@ impl CpuPreset {
         match self {
             Self::Ultrafast => "ultrafast",
             Self::Superfast => "superfast",
-            Self::Veryfast  => "veryfast",
-            Self::Faster    => "faster",
-            Self::Fast      => "fast",
-            Self::Medium    => "medium",
-            Self::Slow      => "slow",
-            Self::Slower    => "slower",
-            Self::Veryslow  => "veryslow",
+            Self::Veryfast => "veryfast",
+            Self::Faster => "faster",
+            Self::Fast => "fast",
+            Self::Medium => "medium",
+            Self::Slow => "slow",
+            Self::Slower => "slower",
+            Self::Veryslow => "veryslow",
         }
     }
 }
@@ -167,20 +167,20 @@ impl CpuPreset {
 /// Complete description of an export job.
 #[derive(Debug, Clone)]
 pub struct ExportJob {
-    pub output_path:   PathBuf,
-    pub container:     Container,
-    pub video_codec:   VideoCodec,
-    pub audio_codec:   AudioCodec,
-    pub quality:       VideoQuality,
+    pub output_path: PathBuf,
+    pub container: Container,
+    pub video_codec: VideoCodec,
+    pub audio_codec: AudioCodec,
+    pub quality: VideoQuality,
     pub audio_bitrate: u64,
-    pub pts_in:        i64,
-    pub pts_out:       i64,
-    pub width:         u32,
-    pub height:        u32,
-    pub frame_rate:    Rational,
-    pub project_tb:    Rational,
+    pub pts_in: i64,
+    pub pts_out: i64,
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate: Rational,
+    pub project_tb: Rational,
     pub render_threads: usize,
-    pub cpu_preset:    CpuPreset,
+    pub cpu_preset: CpuPreset,
     /// Colour description written onto the output stream (encoder VUI + container
     /// `colr` / Matroska colour element).
     ///
@@ -194,13 +194,13 @@ pub struct ExportJob {
     /// display / content light level side data below is attached. Setting it by
     /// hand and leaving `hdr10` at `None` is legal but produces a file with no
     /// static metadata, which many displays treat as an unmastered grade.
-    pub output_color:  ColorInfo,
+    pub output_color: ColorInfo,
     /// HDR10 static metadata (SMPTE ST 2086 + CTA-861.3), attached to both the
     /// encoder and the container when present.
     ///
     /// `None` for every SDR export. [`Self::set_hdr10`] fills it in alongside
     /// `output_color`; nothing else in the pipeline writes it.
-    pub hdr10:         Option<Hdr10Metadata>,
+    pub hdr10: Option<Hdr10Metadata>,
 }
 
 impl ExportJob {
@@ -228,11 +228,7 @@ impl ExportJob {
     /// there is one formula rather than three transcriptions of it.
     pub fn frame_pts(&self, n: usize) -> i64 {
         self.pts_in
-            + crate::timeline::rational::frame_to_pts(
-                n as i64,
-                self.frame_rate,
-                self.project_tb,
-            )
+            + crate::timeline::rational::frame_to_pts(n as i64, self.frame_rate, self.project_tb)
     }
 
     /// True when this job asks for an HDR (PQ or HLG) output.
@@ -293,8 +289,8 @@ impl ExportJob {
     /// only, which is why it was already special-cased here.
     pub fn encoder_pix_fmt(&self, is_hw: bool) -> i32 {
         use crate::io::ffi::avutil::{
-            AV_PIX_FMT_NV12, AV_PIX_FMT_P010LE, AV_PIX_FMT_YUV420P,
-            AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_YUV422P10LE,
+            AV_PIX_FMT_NV12, AV_PIX_FMT_P010LE, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV420P10LE,
+            AV_PIX_FMT_YUV422P10LE,
         };
 
         // ProRes: always 10-bit 4:2:2, HDR or not.
@@ -303,9 +299,9 @@ impl ExportJob {
         }
 
         match (is_hw, self.encode_bit_depth() >= 10) {
-            (true,  true)  => AV_PIX_FMT_P010LE,
-            (true,  false) => AV_PIX_FMT_NV12,
-            (false, true)  => AV_PIX_FMT_YUV420P10LE,
+            (true, true) => AV_PIX_FMT_P010LE,
+            (true, false) => AV_PIX_FMT_NV12,
+            (false, true) => AV_PIX_FMT_YUV420P10LE,
             (false, false) => AV_PIX_FMT_YUV420P,
         }
     }
@@ -319,9 +315,9 @@ impl ExportJob {
     pub fn sws_colorspace(&self) -> i32 {
         // SWS_CS_ITU709 = 1, SWS_CS_ITU601 = 5, SWS_CS_BT2020 = 9.
         match self.output_color.matrix {
-            MatrixCoefficients::Bt709   => 1,
-            MatrixCoefficients::Bt601   => 5,
-            MatrixCoefficients::Bt2020  => 9,
+            MatrixCoefficients::Bt709 => 1,
+            MatrixCoefficients::Bt601 => 5,
+            MatrixCoefficients::Bt2020 => 9,
             MatrixCoefficients::Unknown => 1,
         }
     }
@@ -330,7 +326,7 @@ impl ExportJob {
     pub fn sws_dst_range(&self) -> i32 {
         match self.output_color.range {
             ColorRange::Full => 1,
-            _                => 0,
+            _ => 0,
         }
     }
 
@@ -412,8 +408,10 @@ impl ExportJob {
 impl ExportJob {
     pub fn preset_web_h264(
         output_path: PathBuf,
-        pts_in: i64, pts_out: i64,
-        width: u32, height: u32,
+        pts_in: i64,
+        pts_out: i64,
+        width: u32,
+        height: u32,
         frame_rate: Rational,
         project_tb: Rational,
     ) -> Self {
@@ -439,8 +437,10 @@ impl ExportJob {
 
     pub fn preset_prores_master(
         output_path: PathBuf,
-        pts_in: i64, pts_out: i64,
-        width: u32, height: u32,
+        pts_in: i64,
+        pts_out: i64,
+        width: u32,
+        height: u32,
         frame_rate: Rational,
         project_tb: Rational,
     ) -> Self {
@@ -450,7 +450,7 @@ impl ExportJob {
             video_codec: VideoCodec::ProRes,
             audio_codec: AudioCodec::Pcm,
             quality: VideoQuality::TargetBitrate(200_000_000), // Default high bitrate for ProRes
-            audio_bitrate: 1_536_000, // uncompressed 48k stereo 16-bit
+            audio_bitrate: 1_536_000,                          // uncompressed 48k stereo 16-bit
             pts_in,
             pts_out,
             width,

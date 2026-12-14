@@ -8,7 +8,7 @@ pub const KI: f64 = 0.01;
 pub const MAX_CORRECTION_NS: f64 = 5_000_000.0; // 5 ms/s
 
 pub struct DriftCorrector {
-    clock:    Arc<MasterClock>,
+    clock: Arc<MasterClock>,
     integral: f64,       // accumulated integral term (nanoseconds)
     last_update_ns: i64, // wall clock of last update() call
 }
@@ -27,7 +27,7 @@ impl DriftCorrector {
         let now = now_ns();
         let mut dt = (now - self.last_update_ns) as f64 / 1_000_000_000.0;
         self.last_update_ns = now;
-        
+
         dt = dt.clamp(0.001, 0.1);
 
         let error = self.clock.wall_drift_ns() as f64;

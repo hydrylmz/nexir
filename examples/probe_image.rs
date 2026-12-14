@@ -1,7 +1,7 @@
-use std::env;
-use std::path::Path;
 use image::io::Reader as ImageReader;
 use image::GenericImageView;
+use std::env;
+use std::path::Path;
 
 fn main() {
     let mut args = env::args().skip(1);
@@ -26,8 +26,12 @@ fn main() {
                     let mut max_a = 0u8;
                     for p in rgba.pixels() {
                         let a = p.0[3];
-                        if a < min_a { min_a = a; }
-                        if a > max_a { max_a = a; }
+                        if a < min_a {
+                            min_a = a;
+                        }
+                        if a > max_a {
+                            max_a = a;
+                        }
                     }
                     println!("Alpha min={} max={}", min_a, max_a);
                 }

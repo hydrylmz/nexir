@@ -25,8 +25,7 @@ fn main() {
         stream.width, stream.height, stream.time_base, stream.frame_rate, stream.duration
     );
 
-    let mut decoder =
-        Decoder::open(&stream, stream.codecpar, true).expect("Decoder::open");
+    let mut decoder = Decoder::open(&stream, stream.codecpar, true).expect("Decoder::open");
     println!("decoder hw_type: {:?}", decoder.hw_type());
 
     let mut buf = vec![0u8; 320 * 240 * 6 + 4096];
@@ -197,7 +196,9 @@ fn main() {
                         }
                     }
                     Ok(None) => {
-                        println!("frame {i:>3} target {target:>6}: drain returned None (fully drained)");
+                        println!(
+                            "frame {i:>3} target {target:>6}: drain returned None (fully drained)"
+                        );
                         break;
                     }
                     Err(e) => {

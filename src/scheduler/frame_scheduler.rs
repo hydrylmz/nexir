@@ -202,8 +202,7 @@ impl FrameScheduler {
                 0
             } else if is_vfr {
                 let stream_pts = project_tb.rescale_pts(clip.source_pts, time_base);
-                let stream_frame_duration =
-                    time_base.den * fps.den / (time_base.num * fps.num);
+                let stream_frame_duration = time_base.den * fps.den / (time_base.num * fps.num);
                 let quantized_stream_pts = if stream_frame_duration > 0 {
                     (stream_pts / stream_frame_duration) * stream_frame_duration
                 } else {
@@ -222,9 +221,7 @@ impl FrameScheduler {
             // own textures has no cache to wait for. `decode_interop` returns `None`
             // for every source that cannot use it, so the wait below is unchanged
             // for those.
-            if let Some(interop) =
-                self.io_layer.decode_interop(clip.source_id, quantized_pts)
-            {
+            if let Some(interop) = self.io_layer.decode_interop(clip.source_id, quantized_pts) {
                 entries.push(ClipRenderEntry {
                     source_id: clip.source_id,
                     texture_slot: 0,
@@ -350,8 +347,7 @@ impl FrameScheduler {
                 0 // For images or unknown, always ask for frame 0
             } else if is_vfr {
                 let stream_pts = project_tb.rescale_pts(clip.source_pts, time_base);
-                let stream_frame_duration =
-                    time_base.den * fps.den / (time_base.num * fps.num);
+                let stream_frame_duration = time_base.den * fps.den / (time_base.num * fps.num);
                 let quantized_stream_pts = if stream_frame_duration > 0 {
                     (stream_pts / stream_frame_duration) * stream_frame_duration
                 } else {
@@ -465,6 +461,6 @@ impl FrameScheduler {
 fn still_image_frame_meta() -> crate::timeline::source::DecodedFrameMeta {
     crate::timeline::source::DecodedFrameMeta {
         layout: crate::timeline::source::FrameLayout::YUV420P8,
-        color:  crate::timeline::source::ColorInfo::srgb(),
+        color: crate::timeline::source::ColorInfo::srgb(),
     }
 }

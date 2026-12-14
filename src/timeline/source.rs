@@ -125,7 +125,6 @@ impl PixelFormat {
     }
 }
 
-
 #[derive(Debug, Copy, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TransferFunction {
     Bt709,
@@ -197,7 +196,11 @@ impl ColorInfo {
 
     pub fn bt2020(is_hdr: bool, bit_depth: u8) -> Self {
         Self {
-            transfer_fn: if is_hdr { TransferFunction::Pq } else { TransferFunction::Bt2020 },
+            transfer_fn: if is_hdr {
+                TransferFunction::Pq
+            } else {
+                TransferFunction::Bt2020
+            },
             range: ColorRange::Limited,
             matrix: MatrixCoefficients::Bt2020,
             primaries: ColorPrimaries::Bt2020,
@@ -288,7 +291,10 @@ impl ColorInfo {
         match self.matrix {
             MatrixCoefficients::Unknown => {
                 if self.primaries == ColorPrimaries::Bt2020
-                    || matches!(self.transfer_fn, TransferFunction::Pq | TransferFunction::Hlg | TransferFunction::Bt2020)
+                    || matches!(
+                        self.transfer_fn,
+                        TransferFunction::Pq | TransferFunction::Hlg | TransferFunction::Bt2020
+                    )
                     || (width >= 3840 || height >= 2160)
                 {
                     MatrixCoefficients::Bt2020
@@ -323,8 +329,10 @@ impl ColorInfo {
 
     /// Whether this color profile represents high dynamic range (HDR10, HLG, or 10-bit BT.2020).
     pub fn is_hdr(&self) -> bool {
-        matches!(self.transfer_fn, TransferFunction::Pq | TransferFunction::Hlg)
-            || (self.matrix == MatrixCoefficients::Bt2020 && self.bit_depth >= 10)
+        matches!(
+            self.transfer_fn,
+            TransferFunction::Pq | TransferFunction::Hlg
+        ) || (self.matrix == MatrixCoefficients::Bt2020 && self.bit_depth >= 10)
     }
 
     // ── FFmpeg enum mapping ────────────────────────────────────────────────
@@ -338,9 +346,9 @@ impl ColorInfo {
     /// `AVColorSpace` (matrix coefficients) for `AVCodecContext::colorspace`.
     pub fn av_color_space(&self) -> i32 {
         match self.matrix {
-            MatrixCoefficients::Bt709   => 1,
-            MatrixCoefficients::Bt601   => 5, // AVCOL_SPC_BT470BG
-            MatrixCoefficients::Bt2020  => 9, // AVCOL_SPC_BT2020_NCL
+            MatrixCoefficients::Bt709 => 1,
+            MatrixCoefficients::Bt601 => 5,   // AVCOL_SPC_BT470BG
+            MatrixCoefficients::Bt2020 => 9,  // AVCOL_SPC_BT2020_NCL
             MatrixCoefficients::Unknown => 2, // AVCOL_SPC_UNSPECIFIED
         }
     }
@@ -349,7 +357,7 @@ impl ColorInfo {
     pub fn av_color_range(&self) -> i32 {
         match self.range {
             ColorRange::Limited => 1, // AVCOL_RANGE_MPEG
-            ColorRange::Full    => 2, // AVCOL_RANGE_JPEG
+            ColorRange::Full => 2,    // AVCOL_RANGE_JPEG
             ColorRange::Unknown => 0, // AVCOL_RANGE_UNSPECIFIED
         }
     }
@@ -357,21 +365,21 @@ impl ColorInfo {
     /// `AVColorTransferCharacteristic` for `AVCodecContext::color_trc`.
     pub fn av_color_trc(&self) -> i32 {
         match self.transfer_fn {
-            TransferFunction::Bt709   => 1,
-            TransferFunction::Linear  => 8,
-            TransferFunction::Srgb    => 13, // AVCOL_TRC_IEC61966_2_1
-            TransferFunction::Bt2020  => 14, // AVCOL_TRC_BT2020_10
-            TransferFunction::Pq      => 16, // AVCOL_TRC_SMPTE2084
-            TransferFunction::Hlg     => 18, // AVCOL_TRC_ARIB_STD_B67
-            TransferFunction::Unknown => 2,  // AVCOL_TRC_UNSPECIFIED
+            TransferFunction::Bt709 => 1,
+            TransferFunction::Linear => 8,
+            TransferFunction::Srgb => 13,   // AVCOL_TRC_IEC61966_2_1
+            TransferFunction::Bt2020 => 14, // AVCOL_TRC_BT2020_10
+            TransferFunction::Pq => 16,     // AVCOL_TRC_SMPTE2084
+            TransferFunction::Hlg => 18,    // AVCOL_TRC_ARIB_STD_B67
+            TransferFunction::Unknown => 2, // AVCOL_TRC_UNSPECIFIED
         }
     }
 
     /// `AVColorPrimaries` for `AVCodecContext::color_primaries`.
     pub fn av_color_primaries(&self) -> i32 {
         match self.primaries {
-            ColorPrimaries::Bt709   => 1,
-            ColorPrimaries::Bt2020  => 9,
+            ColorPrimaries::Bt709 => 1,
+            ColorPrimaries::Bt2020 => 9,
             ColorPrimaries::Unknown => 2, // AVCOL_PRI_UNSPECIFIED
         }
     }
@@ -418,17 +426,37 @@ impl Default for FrameLayout {
 
 impl FrameLayout {
     /// 8-bit planar 4:2:0 — the format the decoder converts unknown inputs to.
-    pub const YUV420P8: Self = Self { bit_depth: 8, semi_planar: false, msb_aligned: false };
+    pub const YUV420P8: Self = Self {
+        bit_depth: 8,
+        semi_planar: false,
+        msb_aligned: false,
+    };
     /// 8-bit semi-planar 4:2:0 (NV12), what most hardware decoders emit.
-    pub const NV12: Self = Self { bit_depth: 8, semi_planar: true, msb_aligned: false };
+    pub const NV12: Self = Self {
+        bit_depth: 8,
+        semi_planar: true,
+        msb_aligned: false,
+    };
     /// 10-bit semi-planar 4:2:0 (P010): codes MSB-aligned in 16-bit words.
-    pub const P010: Self = Self { bit_depth: 10, semi_planar: true, msb_aligned: true };
+    pub const P010: Self = Self {
+        bit_depth: 10,
+        semi_planar: true,
+        msb_aligned: true,
+    };
     /// 10-bit planar 4:2:0 (YUV420P10LE): codes LSB-aligned in 16-bit words.
-    pub const YUV420P10: Self = Self { bit_depth: 10, semi_planar: false, msb_aligned: false };
+    pub const YUV420P10: Self = Self {
+        bit_depth: 10,
+        semi_planar: false,
+        msb_aligned: false,
+    };
 
     /// Bytes per sample in the buffer: 1 for 8-bit, 2 for 10/12-bit.
     pub fn bytes_per_sample(&self) -> usize {
-        if self.bit_depth > 8 { 2 } else { 1 }
+        if self.bit_depth > 8 {
+            2
+        } else {
+            1
+        }
     }
 
     /// True when this layout needs 16-bit GPU textures (R16Unorm / Rg16Unorm).
@@ -448,18 +476,17 @@ impl FrameLayout {
 #[derive(Debug, Copy, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DecodedFrameMeta {
     pub layout: FrameLayout,
-    pub color:  ColorInfo,
+    pub color: ColorInfo,
 }
 
 impl Default for DecodedFrameMeta {
     fn default() -> Self {
         Self {
             layout: FrameLayout::YUV420P8,
-            color:  ColorInfo::bt709(),
+            color: ColorInfo::bt709(),
         }
     }
 }
-
 
 /// SoA source registry — all arrays parallel, indexed by SourceId.
 #[derive(Debug, Clone)]
@@ -558,7 +585,10 @@ impl SourceRegistry {
 
     pub fn media_status(&self, id: SourceId) -> MediaStatus {
         if let Some(idx) = self.ids.iter().position(|&x| x == id) {
-            self.statuses.get(idx).copied().unwrap_or(MediaStatus::Missing)
+            self.statuses
+                .get(idx)
+                .copied()
+                .unwrap_or(MediaStatus::Missing)
         } else {
             MediaStatus::Missing
         }
@@ -603,19 +633,19 @@ impl SourceRegistry {
         let chroma_w = (info.width as u64).div_ceil(2);
         let chroma_h = (info.height as u64).div_ceil(2);
         let bytes = match info.pixel_fmt {
-            PixelFormat::Yuv420p   => pixels + chroma_w * chroma_h * 2,
-            PixelFormat::Yuv422p   => pixels * 2,
-            PixelFormat::Yuv444p   => pixels * 3,
-            PixelFormat::Nv12      => pixels + chroma_w * chroma_h * 2,
+            PixelFormat::Yuv420p => pixels + chroma_w * chroma_h * 2,
+            PixelFormat::Yuv422p => pixels * 2,
+            PixelFormat::Yuv444p => pixels * 3,
+            PixelFormat::Nv12 => pixels + chroma_w * chroma_h * 2,
             // P010 and 10/12-bit formats are 2 bytes per sample
-            PixelFormat::P010      => (pixels + chroma_w * chroma_h * 2) * 2,
+            PixelFormat::P010 => (pixels + chroma_w * chroma_h * 2) * 2,
             PixelFormat::Yuv420p10 => (pixels + chroma_w * chroma_h * 2) * 2,
             PixelFormat::Yuv422p10 => pixels * 4,
             PixelFormat::Yuv444p10 => pixels * 6,
             PixelFormat::Yuv420p12 => (pixels + chroma_w * chroma_h * 2) * 2,
             PixelFormat::Yuv444p12 => pixels * 6,
-            PixelFormat::Rgba8     => pixels * 4,
-            PixelFormat::Rgba16f   => pixels * 8,
+            PixelFormat::Rgba8 => pixels * 4,
+            PixelFormat::Rgba16f => pixels * 8,
         };
 
         // Round up to nearest 256
@@ -688,7 +718,10 @@ pub fn detect_image_sequence_pattern(filename: &str) -> Option<(String, usize, u
     let ext = path.extension()?.to_str()?;
 
     // Find trailing sequence digits in the file stem
-    let digits_start = stem.rfind(|c: char| !c.is_ascii_digit()).map(|i| i + 1).unwrap_or(0);
+    let digits_start = stem
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map(|i| i + 1)
+        .unwrap_or(0);
     if digits_start >= stem.len() {
         return None;
     }
@@ -789,22 +822,31 @@ mod tests {
         // (matrix, range, trc, primaries) — all fully specified, so `from_ffmpeg`
         // applies none of its heuristics and the mapping is a pure inverse.
         let cases = [
-            (1, 1, 1, 1, 8u8),    // Rec.709 limited 8-bit
-            (1, 2, 13, 1, 8),     // sRGB full range
-            (5, 1, 1, 1, 8),      // Rec.601 (AVCOL_SPC_BT470BG)
-            (9, 1, 16, 9, 10),    // HDR10: BT.2020 NCL + PQ
-            (9, 1, 18, 9, 10),    // HLG
-            (9, 1, 14, 9, 10),    // BT.2020 10-bit SDR transfer
-            (1, 1, 8, 1, 16),     // linear light
+            (1, 1, 1, 1, 8u8), // Rec.709 limited 8-bit
+            (1, 2, 13, 1, 8),  // sRGB full range
+            (5, 1, 1, 1, 8),   // Rec.601 (AVCOL_SPC_BT470BG)
+            (9, 1, 16, 9, 10), // HDR10: BT.2020 NCL + PQ
+            (9, 1, 18, 9, 10), // HLG
+            (9, 1, 14, 9, 10), // BT.2020 10-bit SDR transfer
+            (1, 1, 8, 1, 16),  // linear light
         ];
 
         for (matrix, range, trc, primaries, depth) in cases {
             let ci = ColorInfo::from_ffmpeg(matrix, range, trc, primaries, depth, 1920, 1080);
-            assert_eq!(ci.av_color_space(), matrix, "matrix {matrix} did not round-trip");
-            assert_eq!(ci.av_color_range(), range, "range {range} did not round-trip");
+            assert_eq!(
+                ci.av_color_space(),
+                matrix,
+                "matrix {matrix} did not round-trip"
+            );
+            assert_eq!(
+                ci.av_color_range(),
+                range,
+                "range {range} did not round-trip"
+            );
             assert_eq!(ci.av_color_trc(), trc, "trc {trc} did not round-trip");
             assert_eq!(
-                ci.av_color_primaries(), primaries,
+                ci.av_color_primaries(),
+                primaries,
                 "primaries {primaries} did not round-trip"
             );
         }
@@ -817,14 +859,14 @@ mod tests {
     fn test_av_color_unknown_maps_to_unspecified() {
         let ci = ColorInfo {
             transfer_fn: TransferFunction::Unknown,
-            range:       ColorRange::Unknown,
-            matrix:      MatrixCoefficients::Unknown,
-            primaries:   ColorPrimaries::Unknown,
-            bit_depth:   8,
+            range: ColorRange::Unknown,
+            matrix: MatrixCoefficients::Unknown,
+            primaries: ColorPrimaries::Unknown,
+            bit_depth: 8,
         };
-        assert_eq!(ci.av_color_space(), 2);     // AVCOL_SPC_UNSPECIFIED
-        assert_eq!(ci.av_color_range(), 0);     // AVCOL_RANGE_UNSPECIFIED
-        assert_eq!(ci.av_color_trc(), 2);       // AVCOL_TRC_UNSPECIFIED
+        assert_eq!(ci.av_color_space(), 2); // AVCOL_SPC_UNSPECIFIED
+        assert_eq!(ci.av_color_range(), 0); // AVCOL_RANGE_UNSPECIFIED
+        assert_eq!(ci.av_color_trc(), 2); // AVCOL_TRC_UNSPECIFIED
         assert_eq!(ci.av_color_primaries(), 2); // AVCOL_PRI_UNSPECIFIED
     }
 
@@ -844,8 +886,8 @@ mod tests {
     #[test]
     fn test_bt2020_hdr_av_codes() {
         let ci = ColorInfo::bt2020(true, 10);
-        assert_eq!(ci.av_color_space(), 9);     // BT2020_NCL
-        assert_eq!(ci.av_color_trc(), 16);      // SMPTE ST 2084 (PQ)
+        assert_eq!(ci.av_color_space(), 9); // BT2020_NCL
+        assert_eq!(ci.av_color_trc(), 16); // SMPTE ST 2084 (PQ)
         assert_eq!(ci.av_color_primaries(), 9);
         assert!(ci.is_hdr());
 

@@ -395,7 +395,11 @@ fn main() {
             println!(
                 "    → interop is {:.2} ms/frame {} at {SOURCES} source(s)",
                 delta.abs(),
-                if delta >= 0.0 { "CHEAPER" } else { "MORE EXPENSIVE" }
+                if delta >= 0.0 {
+                    "CHEAPER"
+                } else {
+                    "MORE EXPENSIVE"
+                }
             );
             if delta < 0.0 {
                 println!(

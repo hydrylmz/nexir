@@ -1,35 +1,43 @@
 // src/io/prefetch.rs
 
-use std::collections::HashSet;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-use std::time::Duration;
-use crate::timeline::ids::SourceId;
-use crate::io::io_layer::IoLayer;
 use crate::io::frame_cache::FrameCache;
+use crate::io::io_layer::IoLayer;
+use crate::timeline::ids::SourceId;
+use std::collections::HashSet;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
 
 pub const PREFETCH_DEPTH: usize = 8;
 
 pub struct PrefetchRequest {
     pub source_id: SourceId,
-    pub pts:       i64,
-    pub priority:  u8,
+    pub pts: i64,
+    pub priority: u8,
 }
 
 pub struct PrefetchWorker {
-    rx:       std::sync::mpsc::Receiver<PrefetchRequest>,
+    rx: std::sync::mpsc::Receiver<PrefetchRequest>,
     io_layer: Arc<IoLayer>,
-    cache:    Arc<FrameCache>,
+    cache: Arc<FrameCache>,
     shutdown: Arc<AtomicBool>,
 }
 
 impl PrefetchWorker {
     pub fn new(
-        rx:       std::sync::mpsc::Receiver<PrefetchRequest>,
+        rx: std::sync::mpsc::Receiver<PrefetchRequest>,
         io_layer: Arc<IoLayer>,
-        cache:    Arc<FrameCache>,
+        cache: Arc<FrameCache>,
         shutdown: Arc<AtomicBool>,
     ) -> Self {
-        Self { rx, io_layer, cache, shutdown }
+        Self {
+            rx,
+            io_layer,
+            cache,
+            shutdown,
+        }
     }
 
     pub fn run(self) {
@@ -72,9 +80,7 @@ impl PrefetchWorker {
     }
 }
 
-pub fn spawn_prefetch_worker(
-    worker: PrefetchWorker,
-) -> std::thread::JoinHandle<()> {
+pub fn spawn_prefetch_worker(worker: PrefetchWorker) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("ve-prefetch".into())
         .spawn(move || worker.run())

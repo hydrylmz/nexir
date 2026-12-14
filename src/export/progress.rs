@@ -24,7 +24,11 @@ pub enum ExportPhase {
 }
 
 impl ProgressUpdate {
-    pub fn compute_eta(frames_done: usize, total_frames: usize, elapsed: Duration) -> Option<Duration> {
+    pub fn compute_eta(
+        frames_done: usize,
+        total_frames: usize,
+        elapsed: Duration,
+    ) -> Option<Duration> {
         if frames_done < 5 || frames_done >= total_frames {
             return None;
         }
@@ -180,4 +184,3 @@ mod tests {
         assert_eq!(eta_dur.as_secs(), 10);
     }
 }
-

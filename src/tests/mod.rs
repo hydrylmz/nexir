@@ -14,20 +14,20 @@
 pub mod render_integration;
 // pub mod delta_e_tests;
 // pub mod lut_tests;
-pub mod playback_smoke;
-pub mod yuv_upload;
+pub mod abgr10_repack;
 pub mod av_sync;
 pub mod colour_plumbing;
-pub mod media_compat;
-pub mod project_persistence;
-pub mod interop_correctness;
-pub mod abgr10_repack;
-pub mod nv12_encode;
-pub mod shared_buffer;
 pub mod export_validation;
 /// P2.3 — the fused colour-correction/LUT/chroma-key pass against the three nodes it
 /// replaces. Needs a GPU and nothing else: no CUDA, no NVENC, no files.
 pub mod fused_grade;
+pub mod interop_correctness;
+pub mod media_compat;
+pub mod nv12_encode;
+pub mod playback_smoke;
+pub mod project_persistence;
+pub mod shared_buffer;
+pub mod yuv_upload;
 
 /// Serialises every test that puts the CUDA primary context current.
 ///

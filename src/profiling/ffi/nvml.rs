@@ -100,15 +100,13 @@ const fn memory_v2_version() -> c_uint {
 
 type FnInit = unsafe extern "C" fn() -> NvmlReturn;
 type FnShutdown = unsafe extern "C" fn() -> NvmlReturn;
-type FnDeviceGetHandleByIndex =
-    unsafe extern "C" fn(c_uint, *mut NvmlDevice) -> NvmlReturn;
+type FnDeviceGetHandleByIndex = unsafe extern "C" fn(c_uint, *mut NvmlDevice) -> NvmlReturn;
 type FnDeviceGetUtilizationRates =
     unsafe extern "C" fn(NvmlDevice, *mut NvmlUtilization) -> NvmlReturn;
 type FnDeviceGetEncoderUtilization =
     unsafe extern "C" fn(NvmlDevice, *mut c_uint, *mut c_uint) -> NvmlReturn;
 type FnDeviceGetMemoryInfo = unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> NvmlReturn;
-type FnDeviceGetMemoryInfoV2 =
-    unsafe extern "C" fn(NvmlDevice, *mut NvmlMemoryV2) -> NvmlReturn;
+type FnDeviceGetMemoryInfoV2 = unsafe extern "C" fn(NvmlDevice, *mut NvmlMemoryV2) -> NvmlReturn;
 
 /// The entry points, resolved once.
 struct Nvml {
@@ -288,7 +286,10 @@ pub fn read_device_0() -> Result<GpuMetrics, String> {
 
     // v2 first, v1 as the fallback, and which one answered is recorded.
     if let Some(get_v2) = nvml.device_get_memory_v2 {
-        let mut m = NvmlMemoryV2 { version: memory_v2_version(), ..Default::default() };
+        let mut m = NvmlMemoryV2 {
+            version: memory_v2_version(),
+            ..Default::default()
+        };
         // SAFETY: live struct, with the version word the driver requires — the
         // probe's negative control shows it is rejected rather than ignored when
         // wrong, so a success here means the driver agreed about the layout.
@@ -344,10 +345,16 @@ mod tests {
         match read_device_0() {
             Ok(m) => {
                 if let Some(g) = m.gpu_utilization {
-                    assert!((0.0..=100.0).contains(&g), "GPU utilisation {g} is not a percentage");
+                    assert!(
+                        (0.0..=100.0).contains(&g),
+                        "GPU utilisation {g} is not a percentage"
+                    );
                 }
                 if let Some(e) = m.encoder_utilization {
-                    assert!((0.0..=100.0).contains(&e), "NVENC utilisation {e} is not a percentage");
+                    assert!(
+                        (0.0..=100.0).contains(&e),
+                        "NVENC utilisation {e} is not a percentage"
+                    );
                 }
                 match (m.vram_used_bytes, m.vram_total_bytes) {
                     (Some(used), Some(total)) => {

@@ -346,7 +346,8 @@ impl SystemMetrics {
     /// them apart once both are printed as a number.
     pub fn format_block(&self) -> String {
         fn pct(v: Option<f32>) -> String {
-            v.map(|x| format!("{x:>5.1}%")).unwrap_or_else(|| format!("{:>6}", "n/a"))
+            v.map(|x| format!("{x:>5.1}%"))
+                .unwrap_or_else(|| format!("{:>6}", "n/a"))
         }
         fn mb(v: Option<u64>) -> String {
             v.map(|b| format!("{:>7.1} MB", b as f64 / (1024.0 * 1024.0)))
@@ -512,11 +513,7 @@ impl ProfileReport {
     /// really the upload — see [`Self::transfer_bandwidth_gbps`].
     pub fn gpu_timeline_consistency_pct(&self) -> Option<f64> {
         let latency_avg = self.frame_latency_stats.filter(|l| l.avg_ms > 0.0)?.avg_ms;
-        let gpu_sum: f64 = self
-            .stage_stats
-            .values()
-            .filter_map(|s| s.gpu_avg_ms)
-            .sum();
+        let gpu_sum: f64 = self.stage_stats.values().filter_map(|s| s.gpu_avg_ms).sum();
         if gpu_sum <= 0.0 {
             return None;
         }
@@ -562,10 +559,7 @@ impl ProfileReport {
                 .unwrap_or_else(|| format!("{:>11}", "n/a"))
         }
 
-        let any_gpu = self
-            .stage_stats
-            .values()
-            .any(|s| s.gpu_avg_ms.is_some());
+        let any_gpu = self.stage_stats.values().any(|s| s.gpu_avg_ms.is_some());
 
         let mut out = String::new();
         out.push_str("========================================================================\n");
@@ -674,15 +668,11 @@ impl ProfileReport {
             // hiding the fill would be trimming the sample that made the P99 large,
             // and printing only the whole-run P99 attributes a startup cost to a
             // frame that arrived late.
-            if let (Some(steady), Some(fill)) = (&self.steady_latency_stats, self.pipeline_fill_ms) {
+            if let (Some(steady), Some(fill)) = (&self.steady_latency_stats, self.pipeline_fill_ms)
+            {
                 out.push_str(&format!(
                     "{:<16} {:>8.2} ms {:>8.2} ms {:>8.2} ms {:>8.2} ms {:>8}\n",
-                    "  ↳ steady",
-                    steady.avg_ms,
-                    steady.min_ms,
-                    steady.p95_ms,
-                    steady.p99_ms,
-                    "—"
+                    "  ↳ steady", steady.avg_ms, steady.min_ms, steady.p95_ms, steady.p99_ms, "—"
                 ));
                 out.push_str(&format!(
                     "  Pipeline fill (first interval, excluded from ↳ steady only): \
@@ -694,7 +684,11 @@ impl ProfileReport {
                 // it. Above ~15% it is the dominant fact about the row: the P95 is
                 // then not a tail at all but the slow half of a cycle.
                 if let Some((even, odd)) = self.latency_alternation {
-                    let (lo, hi) = if even <= odd { (even, odd) } else { (odd, even) };
+                    let (lo, hi) = if even <= odd {
+                        (even, odd)
+                    } else {
+                        (odd, even)
+                    };
                     if lo > 0.0 && (hi - lo) / lo > 0.15 {
                         out.push_str(&format!(
                             "  ALTERNATING: frames arrive {lo:.2} ms / {hi:.2} ms in a \
@@ -771,7 +765,8 @@ impl ProfileReport {
                      uploaded\n   (lower bound: the span may also hold queue idle time).\n",
                     self.system_metrics
                         .gpu_upload_bytes
-                        .map_or(0.0, |b| b as f64 / self.total_frames.max(1) as f64
+                        .map_or(0.0, |b| b as f64
+                            / self.total_frames.max(1) as f64
                             / (1024.0 * 1024.0)),
                 ));
             }
@@ -933,9 +928,7 @@ pub fn outlier_threshold(samples: &[f64]) -> Option<f64> {
 /// `write_buffer`.
 pub fn format_frame_dump(frames: &[FrameProfile], worst: usize) -> String {
     let mut out = String::new();
-    out.push_str(
-        "── Per-frame outliers (NEXIR_FRAME_DUMP) ────────────────────────────────\n",
-    );
+    out.push_str("── Per-frame outliers (NEXIR_FRAME_DUMP) ────────────────────────────────\n");
 
     // Only frames that carry a latency stamp: frame 0 has no interval before it,
     // and a frame without one cannot be ranked by lateness at all.
@@ -944,9 +937,7 @@ pub fn format_frame_dump(frames: &[FrameProfile], worst: usize) -> String {
         .filter_map(|f| f.latency_ms().map(|l| (f.frame_index, l, f)))
         .collect();
     if rows.len() < 3 {
-        out.push_str(
-            "  Fewer than 3 frames carry a latency stamp; nothing to attribute.\n",
-        );
+        out.push_str("  Fewer than 3 frames carry a latency stamp; nothing to attribute.\n");
         return out;
     }
 
@@ -984,7 +975,8 @@ pub fn format_frame_dump(frames: &[FrameProfile], worst: usize) -> String {
         "frame", "latency", "CPU sum", "Upload", "↳ submit", "GPU graph", "GPU xfer"
     ));
     fn opt(v: Option<f64>) -> String {
-        v.map(|x| format!("{x:>8.2} ms")).unwrap_or_else(|| format!("{:>11}", "n/a"))
+        v.map(|x| format!("{x:>8.2} ms"))
+            .unwrap_or_else(|| format!("{:>11}", "n/a"))
     }
     for (idx, lat, f) in rows.iter().take(take) {
         out.push_str(&format!(
@@ -1034,7 +1026,8 @@ pub fn format_frame_dump(frames: &[FrameProfile], worst: usize) -> String {
     ));
 
     fn r(v: Option<f64>) -> String {
-        v.map(|x| format!("{x:+.3}")).unwrap_or_else(|| "n/a (no variance)".into())
+        v.map(|x| format!("{x:+.3}"))
+            .unwrap_or_else(|| "n/a (no variance)".into())
     }
     out.push_str(&format!(
         "  Pearson r vs latency over {} frames:  ↳submit {}   Upload {}   CPU sum {}\n",
@@ -1243,8 +1236,12 @@ fn compute_distribution_stats(samples: &mut [f64]) -> StageStats {
     let sum: f64 = samples.iter().sum();
     let avg_ms = sum / count as f64;
 
-    let p95_idx = ((count as f64 * 0.95).ceil() as usize).saturating_sub(1).min(count - 1);
-    let p99_idx = ((count as f64 * 0.99).ceil() as usize).saturating_sub(1).min(count - 1);
+    let p95_idx = ((count as f64 * 0.95).ceil() as usize)
+        .saturating_sub(1)
+        .min(count - 1);
+    let p99_idx = ((count as f64 * 0.99).ceil() as usize)
+        .saturating_sub(1)
+        .min(count - 1);
 
     StageStats {
         count,
@@ -1339,11 +1336,23 @@ mod tests {
             ..Default::default()
         };
         let block = metrics.format_block();
-        assert!(block.contains("42.5%"), "measured GPU util missing:\n{block}");
-        assert!(block.contains("8.0 MB"), "measured upload bytes missing:\n{block}");
-        assert!(block.contains("Frame=3"), "measured queue depth missing:\n{block}");
+        assert!(
+            block.contains("42.5%"),
+            "measured GPU util missing:\n{block}"
+        );
+        assert!(
+            block.contains("8.0 MB"),
+            "measured upload bytes missing:\n{block}"
+        );
+        assert!(
+            block.contains("Frame=3"),
+            "measured queue depth missing:\n{block}"
+        );
         // The ones still unmeasured stay honest in the same block.
-        assert!(block.contains("n/a"), "unset fields must still say n/a:\n{block}");
+        assert!(
+            block.contains("n/a"),
+            "unset fields must still say n/a:\n{block}"
+        );
     }
 
     /// GPU time is stored separately and must NEVER be summed into the frame's
@@ -1357,7 +1366,11 @@ mod tests {
         fp.record_stage(PipelineStage::Upload, Duration::from_millis(4));
         fp.record_gpu(PipelineStage::Composite, Duration::from_millis(9));
 
-        assert_eq!(fp.total_time_ms(), 4.0, "GPU time must not enter the CPU total");
+        assert_eq!(
+            fp.total_time_ms(),
+            4.0,
+            "GPU time must not enter the CPU total"
+        );
         assert_eq!(fp.gpu_time_ms(PipelineStage::Composite), Some(9.0));
         assert_eq!(
             fp.gpu_time_ms(PipelineStage::Upload),
@@ -1380,7 +1393,9 @@ mod tests {
         }
         let report = session.generate_report();
         assert!(
-            report.stage_stats[&PipelineStage::Composite].gpu_avg_ms.is_none(),
+            report.stage_stats[&PipelineStage::Composite]
+                .gpu_avg_ms
+                .is_none(),
             "no GPU samples were recorded, so there must be no GPU average"
         );
         let table = report.format_table();
@@ -1417,7 +1432,10 @@ mod tests {
              — unmeasured frames are being counted as zero"
         );
         let table = report.format_table();
-        assert!(table.contains("GPU Avg"), "measured GPU time must be shown:\n{table}");
+        assert!(
+            table.contains("GPU Avg"),
+            "measured GPU time must be shown:\n{table}"
+        );
         assert!(
             table.contains("not additive"),
             "the table must say GPU and CPU columns do not sum:\n{table}"
@@ -1697,7 +1715,10 @@ mod tests {
             session.push_frame(fp);
         }
         let report = session.generate_report();
-        assert_eq!(report.stage_stats[&PipelineStage::GpuTransfer].total_ms, 0.0);
+        assert_eq!(
+            report.stage_stats[&PipelineStage::GpuTransfer].total_ms,
+            0.0
+        );
         assert_eq!(
             report.stage_stats[&PipelineStage::GpuTransfer].gpu_avg_ms,
             Some(10.0)
@@ -1719,7 +1740,10 @@ mod tests {
             !cpu_part.contains("0.00 ms"),
             "a zero CPU reading would claim this thread was measured there: {row}"
         );
-        assert!(row.contains("10.00 ms"), "the GPU reading must be shown: {row}");
+        assert!(
+            row.contains("10.00 ms"),
+            "the GPU reading must be shown: {row}"
+        );
     }
 
     /// An incomplete tick series must be flagged rather than presented as a
@@ -1769,8 +1793,13 @@ mod tests {
             session.push_frame(fp);
         }
         let report = session.generate_report();
-        let pct = report.gpu_timeline_consistency_pct().expect("both measured");
-        assert!((pct - 100.0).abs() < 0.1, "19 of 19 ms is 100%, got {pct:.1}%");
+        let pct = report
+            .gpu_timeline_consistency_pct()
+            .expect("both measured");
+        assert!(
+            (pct - 100.0).abs() < 0.1,
+            "19 of 19 ms is 100%, got {pct:.1}%"
+        );
         assert!(
             !report.format_table().contains("tick series is incomplete"),
             "a complete timeline must not be flagged"
@@ -1865,7 +1894,11 @@ mod tests {
 
         let whole = report.frame_latency_stats.expect("latency recorded");
         let steady = report.steady_latency_stats.expect("89 steady intervals");
-        assert_eq!(report.pipeline_fill_ms, Some(80.0), "the fill must be reported");
+        assert_eq!(
+            report.pipeline_fill_ms,
+            Some(80.0),
+            "the fill must be reported"
+        );
 
         // The whole-run tail is the fill.
         assert!(
@@ -1890,7 +1923,10 @@ mod tests {
         );
 
         let table = report.format_table();
-        assert!(table.contains("↳ steady"), "the steady row must be printed:\n{table}");
+        assert!(
+            table.contains("↳ steady"),
+            "the steady row must be printed:\n{table}"
+        );
         assert!(
             table.contains("Pipeline fill"),
             "the fill must be printed, not silently dropped:\n{table}"
@@ -1945,9 +1981,19 @@ mod tests {
         let (even, odd) = report.latency_alternation.expect("89 steady intervals");
         // Steady series starts at frame 1 (odd), so its index-0 bucket is the
         // odd-numbered frames.
-        let (lo, hi) = if even <= odd { (even, odd) } else { (odd, even) };
-        assert!((lo - 17.6).abs() < 0.2, "fast half should be ~17.6 ms, got {lo:.2}");
-        assert!((hi - 25.4).abs() < 0.2, "slow half should be ~25.4 ms, got {hi:.2}");
+        let (lo, hi) = if even <= odd {
+            (even, odd)
+        } else {
+            (odd, even)
+        };
+        assert!(
+            (lo - 17.6).abs() < 0.2,
+            "fast half should be ~17.6 ms, got {lo:.2}"
+        );
+        assert!(
+            (hi - 25.4).abs() < 0.2,
+            "slow half should be ~25.4 ms, got {hi:.2}"
+        );
 
         let table = report.format_table();
         assert!(
@@ -1967,11 +2013,18 @@ mod tests {
         for i in 0..40 {
             let mut fp = FrameProfile::new(i, 0);
             // A few percent of jitter, alternating — below the threshold.
-            fp.record_latency(Duration::from_micros(if i % 2 == 0 { 16_500 } else { 17_000 }));
+            fp.record_latency(Duration::from_micros(if i % 2 == 0 {
+                16_500
+            } else {
+                17_000
+            }));
             session.push_frame(fp);
         }
         let report = session.generate_report();
-        assert!(report.latency_alternation.is_some(), "the split is still computed");
+        assert!(
+            report.latency_alternation.is_some(),
+            "the split is still computed"
+        );
         assert!(
             !report.format_table().contains("ALTERNATING"),
             "3% apart is jitter, not a cycle"
@@ -1992,7 +2045,11 @@ mod tests {
             let mut fp = FrameProfile::new(i, 0);
             fp.record_stage(
                 PipelineStage::UploadSubmit,
-                if i == 10 { Duration::from_millis(45) } else { Duration::from_millis(5) },
+                if i == 10 {
+                    Duration::from_millis(45)
+                } else {
+                    Duration::from_millis(5)
+                },
             );
             fp.record_stage(PipelineStage::Upload, Duration::from_millis(5));
             fp.record_latency(if i == 30 {
@@ -2028,7 +2085,11 @@ mod tests {
             let slow = i == 30;
             fp.record_stage(
                 PipelineStage::UploadSubmit,
-                if slow { Duration::from_millis(45) } else { Duration::from_millis(5) },
+                if slow {
+                    Duration::from_millis(45)
+                } else {
+                    Duration::from_millis(5)
+                },
             );
             fp.record_latency(if slow {
                 Duration::from_millis(54)
@@ -2044,7 +2105,10 @@ mod tests {
             "the coinciding spike must be named as the shared outlier:\n{dump}"
         );
         let r = pearson(
-            &frames.iter().filter_map(|f| f.latency_ms()).collect::<Vec<_>>(),
+            &frames
+                .iter()
+                .filter_map(|f| f.latency_ms())
+                .collect::<Vec<_>>(),
             &frames
                 .iter()
                 .filter(|f| f.latency.is_some())
@@ -2052,7 +2116,10 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .expect("both series vary");
-        assert!(r > 0.9, "one shared spike must correlate strongly, got {r:.3}");
+        assert!(
+            r > 0.9,
+            "one shared spike must correlate strongly, got {r:.3}"
+        );
     }
 
     /// A stage that is flat across every frame has NO outliers, so it can never be
@@ -2118,8 +2185,14 @@ mod tests {
     #[test]
     fn pearson_refuses_a_series_without_variance() {
         assert!(pearson(&[1.0, 1.0, 1.0], &[1.0, 2.0, 3.0]).is_none());
-        assert!(pearson(&[1.0, 2.0], &[1.0, 2.0]).is_none(), "2 pairs is not a correlation");
-        assert!(pearson(&[1.0, 2.0, 3.0], &[1.0, 2.0]).is_none(), "lengths must match");
+        assert!(
+            pearson(&[1.0, 2.0], &[1.0, 2.0]).is_none(),
+            "2 pairs is not a correlation"
+        );
+        assert!(
+            pearson(&[1.0, 2.0, 3.0], &[1.0, 2.0]).is_none(),
+            "lengths must match"
+        );
         let r = pearson(&[1.0, 2.0, 3.0], &[2.0, 4.0, 6.0]).expect("both vary");
         assert!((r - 1.0).abs() < 1e-9, "got {r}");
     }

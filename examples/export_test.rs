@@ -1,8 +1,8 @@
 use nexir::export::engine::ExportEngine;
 use nexir::export::job::{AudioCodec, Container, CpuPreset, ExportJob, VideoCodec, VideoQuality};
 use nexir::io::frame_cache::FrameCache;
-use nexir::io::slot_pool::FrameSlotPool;
 use nexir::io::io_layer::IoLayer;
+use nexir::io::slot_pool::FrameSlotPool;
 use nexir::render::device::GpuDevice;
 use nexir::timeline::rational::Rational;
 use nexir::timeline::store::TimelineStore;
@@ -40,7 +40,7 @@ fn main() {
     ));
 
     // Build the IoLayer with the current 6-argument API.
-    let pool  = Arc::new(FrameSlotPool::new(&device));
+    let pool = Arc::new(FrameSlotPool::new(&device));
     let cache = Arc::new(FrameCache::new(Arc::clone(&pool), 128));
     let (prefetch_tx, prefetch_rx) = std::sync::mpsc::sync_channel(64);
     let io_layer = Arc::new(IoLayer::new(
@@ -71,7 +71,7 @@ fn main() {
         io_layer, 1920, 1080,
     ));
 
-    let store_arc  = Arc::new(std::sync::RwLock::new(TimelineStore::new()));
+    let store_arc = Arc::new(std::sync::RwLock::new(TimelineStore::new()));
     let tracks_arc = Arc::new(std::sync::RwLock::new(TrackList::new()));
 
     let engine = ExportEngine::new(
@@ -90,7 +90,7 @@ fn main() {
         Arc::new(nexir::render::shader::registry::ShaderRegistry::compile_all(&device).unwrap());
     let compute = Arc::new(nexir::render::compute::ComputePipelineCache::new());
     match engine.start(shaders, compute) {
-        Ok(_)  => println!("Export started"),
+        Ok(_) => println!("Export started"),
         Err(e) => println!("Export failed: {:?}", e),
     }
 }

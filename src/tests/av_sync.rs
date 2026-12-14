@@ -1,17 +1,20 @@
 // src/tests/av_sync.rs
 #[cfg(test)]
 mod av_sync {
-    use std::sync::Arc;
-    use crate::sync::master_clock::MasterClock;
-    use crate::sync::drift_corrector::DriftCorrector;
-    use crate::sync::presentation::{PresentationDecider, PresentAction};
     use crate::audio::ring_buffer::AudioRingBuffer;
+    use crate::sync::drift_corrector::DriftCorrector;
+    use crate::sync::master_clock::MasterClock;
+    use crate::sync::presentation::{PresentAction, PresentationDecider};
     use crate::timeline::rational::Rational;
+    use std::sync::Arc;
 
-    const TB: Rational = Rational { num: 1, den: 90_000 };
+    const TB: Rational = Rational {
+        num: 1,
+        den: 90_000,
+    };
     const SAMPLE_RATE: u32 = 48_000;
-    const FRAME_RATE:  Rational = Rational { num: 30, den: 1 };
-    const VSYNC_NS:    i64 = 16_666_667; // 60 Hz display
+    const FRAME_RATE: Rational = Rational { num: 30, den: 1 };
+    const VSYNC_NS: i64 = 16_666_667; // 60 Hz display
 
     // ── AudioRingBuffer ───────────────────────────────────────────────────────
 
@@ -34,7 +37,10 @@ mod av_sync {
         let ring = AudioRingBuffer::new(131_072);
         let mut out = vec![1.0f32; 64];
         ring.read(&mut out);
-        assert!(out.iter().all(|&s| s == 0.0), "underrun must produce silence");
+        assert!(
+            out.iter().all(|&s| s == 0.0),
+            "underrun must produce silence"
+        );
         assert_eq!(ring.underrun_count(), 1);
     }
 
@@ -262,8 +268,8 @@ mod av_sync {
 
         // Wall nanoseconds per audio callback, with the device's rate error folded
         // in: a fast device delivers the same samples in less wall time.
-        let callback_wall_ns = (case.callback as f64 * 1e9
-            / (rate as f64 * (1.0 + case.device_ppm / 1e6))) as i64;
+        let callback_wall_ns =
+            (case.callback as f64 * 1e9 / (rate as f64 * (1.0 + case.device_ppm / 1e6))) as i64;
 
         let mut sim_wall_ns: i64 = 0;
         let mut audio_deadline_ns: i64 = callback_wall_ns;
@@ -352,8 +358,7 @@ mod av_sync {
             }
         }
 
-        let expected_pts =
-            (total_samples as u128 * TB.den as u128 / rate as u128) as i64;
+        let expected_pts = (total_samples as u128 * TB.den as u128 / rate as u128) as i64;
 
         SyncOutcome {
             presented,
@@ -412,22 +417,111 @@ mod av_sync {
     ///   so the drop-to-recover path is driven hard (500 ppm is 1.8 s per hour).
     #[test]
     fn av_sync_matrix_across_durations_rates_and_stream_layouts() {
-        const NTSC_30: Rational = Rational { num: 30_000, den: 1_001 };
-        const NTSC_24: Rational = Rational { num: 24_000, den: 1_001 };
-        const NTSC_60: Rational = Rational { num: 60_000, den: 1_001 };
-        const PAL_25:  Rational = Rational { num: 25, den: 1 };
+        const NTSC_30: Rational = Rational {
+            num: 30_000,
+            den: 1_001,
+        };
+        const NTSC_24: Rational = Rational {
+            num: 24_000,
+            den: 1_001,
+        };
+        const NTSC_60: Rational = Rational {
+            num: 60_000,
+            den: 1_001,
+        };
+        const PAL_25: Rational = Rational { num: 25, den: 1 };
 
         let cases = [
-            SyncCase { label: "10min_30fps_48k",      seconds: 600,   fps: Some(FRAME_RATE), sample_rate: Some(48_000), callback: 441,  device_ppm: 200.0, buses: 1 },
-            SyncCase { label: "1h_29.97fps_48k",      seconds: 3600,  fps: Some(NTSC_30),    sample_rate: Some(48_000), callback: 1024, device_ppm: 200.0, buses: 1 },
-            SyncCase { label: "1h_23.976fps_48k",     seconds: 3600,  fps: Some(NTSC_24),    sample_rate: Some(48_000), callback: 1024, device_ppm: 150.0, buses: 1 },
-            SyncCase { label: "3h_59.94fps_48k",      seconds: 10800, fps: Some(NTSC_60),    sample_rate: Some(48_000), callback: 441,  device_ppm: 200.0, buses: 1 },
-            SyncCase { label: "1h_25fps_44.1k",       seconds: 3600,  fps: Some(PAL_25),     sample_rate: Some(44_100), callback: 441,  device_ppm: 250.0, buses: 1 },
-            SyncCase { label: "1h_30fps_96k",         seconds: 3600,  fps: Some(FRAME_RATE), sample_rate: Some(96_000), callback: 1000, device_ppm: 200.0, buses: 1 },
-            SyncCase { label: "1h_video_only",        seconds: 3600,  fps: Some(FRAME_RATE), sample_rate: None,         callback: 1024, device_ppm: 0.0,   buses: 0 },
-            SyncCase { label: "1h_audio_only",        seconds: 3600,  fps: None,             sample_rate: Some(48_000), callback: 1024, device_ppm: 200.0, buses: 1 },
-            SyncCase { label: "1h_4_audio_buses",     seconds: 3600,  fps: Some(FRAME_RATE), sample_rate: Some(48_000), callback: 1024, device_ppm: 200.0, buses: 4 },
-            SyncCase { label: "1h_30fps_500ppm",      seconds: 3600,  fps: Some(FRAME_RATE), sample_rate: Some(48_000), callback: 441,  device_ppm: 500.0, buses: 1 },
+            SyncCase {
+                label: "10min_30fps_48k",
+                seconds: 600,
+                fps: Some(FRAME_RATE),
+                sample_rate: Some(48_000),
+                callback: 441,
+                device_ppm: 200.0,
+                buses: 1,
+            },
+            SyncCase {
+                label: "1h_29.97fps_48k",
+                seconds: 3600,
+                fps: Some(NTSC_30),
+                sample_rate: Some(48_000),
+                callback: 1024,
+                device_ppm: 200.0,
+                buses: 1,
+            },
+            SyncCase {
+                label: "1h_23.976fps_48k",
+                seconds: 3600,
+                fps: Some(NTSC_24),
+                sample_rate: Some(48_000),
+                callback: 1024,
+                device_ppm: 150.0,
+                buses: 1,
+            },
+            SyncCase {
+                label: "3h_59.94fps_48k",
+                seconds: 10800,
+                fps: Some(NTSC_60),
+                sample_rate: Some(48_000),
+                callback: 441,
+                device_ppm: 200.0,
+                buses: 1,
+            },
+            SyncCase {
+                label: "1h_25fps_44.1k",
+                seconds: 3600,
+                fps: Some(PAL_25),
+                sample_rate: Some(44_100),
+                callback: 441,
+                device_ppm: 250.0,
+                buses: 1,
+            },
+            SyncCase {
+                label: "1h_30fps_96k",
+                seconds: 3600,
+                fps: Some(FRAME_RATE),
+                sample_rate: Some(96_000),
+                callback: 1000,
+                device_ppm: 200.0,
+                buses: 1,
+            },
+            SyncCase {
+                label: "1h_video_only",
+                seconds: 3600,
+                fps: Some(FRAME_RATE),
+                sample_rate: None,
+                callback: 1024,
+                device_ppm: 0.0,
+                buses: 0,
+            },
+            SyncCase {
+                label: "1h_audio_only",
+                seconds: 3600,
+                fps: None,
+                sample_rate: Some(48_000),
+                callback: 1024,
+                device_ppm: 200.0,
+                buses: 1,
+            },
+            SyncCase {
+                label: "1h_4_audio_buses",
+                seconds: 3600,
+                fps: Some(FRAME_RATE),
+                sample_rate: Some(48_000),
+                callback: 1024,
+                device_ppm: 200.0,
+                buses: 4,
+            },
+            SyncCase {
+                label: "1h_30fps_500ppm",
+                seconds: 3600,
+                fps: Some(FRAME_RATE),
+                sample_rate: Some(48_000),
+                callback: 441,
+                device_ppm: 500.0,
+                buses: 1,
+            },
         ];
 
         // One frame duration is the width of the present window on the late side;
@@ -449,11 +543,20 @@ mod av_sync {
                  start {:+.3} ms, end {:+.3} ms",
                 case.label,
                 case.seconds,
-                case.fps.map(|f| format!("{}/{}", f.num, f.den)).unwrap_or_else(|| "-".into()),
-                case.sample_rate.map(|s| s.to_string()).unwrap_or_else(|| "-".into()),
+                case.fps
+                    .map(|f| format!("{}/{}", f.num, f.den))
+                    .unwrap_or_else(|| "-".into()),
+                case.sample_rate
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "-".into()),
                 case.buses,
-                out.presented, out.dropped, out.held,
-                out.rms_ms, out.max_ms, out.start_offset_ms, out.end_offset_ms,
+                out.presented,
+                out.dropped,
+                out.held,
+                out.rms_ms,
+                out.max_ms,
+                out.start_offset_ms,
+                out.end_offset_ms,
             );
 
             // ── The clock's own arithmetic, for every case including audio-only ──
@@ -496,14 +599,16 @@ mod av_sync {
             // presentation end: with `next_frame_pts` returning a 3-tick step at
             // 29.97, every frame is early, the presenter holds forever, and
             // `presented` collapses.
-            let expected_frames =
-                (case.seconds as f64 * case.fps.unwrap().as_f64()) as usize;
+            let expected_frames = (case.seconds as f64 * case.fps.unwrap().as_f64()) as usize;
             assert!(
                 out.presented > expected_frames * 8 / 10,
                 "{}: only {} frames were presented in {}s at {:?}, expected \
                  roughly {} — the presenter is holding or dropping most of the \
                  stream rather than playing it",
-                case.label, out.presented, case.seconds, case.fps.unwrap(),
+                case.label,
+                out.presented,
+                case.seconds,
+                case.fps.unwrap(),
                 expected_frames
             );
 
@@ -512,14 +617,18 @@ mod av_sync {
                 out.rms_ms < frame_ms,
                 "{}: RMS A/V error is {:.3} ms, which exceeds one frame \
                  ({:.3} ms) — the presenter is not recovering the drift",
-                case.label, out.rms_ms, frame_ms
+                case.label,
+                out.rms_ms,
+                frame_ms
             );
             assert!(
                 out.max_ms < frame_ms + hold_ms + 1.0,
                 "{}: worst-case A/V error is {:.3} ms; anything past one frame \
                  plus the hold window ({:.3} ms) means a frame was presented that \
                  should have been dropped",
-                case.label, out.max_ms, frame_ms + hold_ms
+                case.label,
+                out.max_ms,
+                frame_ms + hold_ms
             );
 
             // ── Start and end offsets, which the audit asks for by name ─────────
@@ -527,15 +636,15 @@ mod av_sync {
             // Both must be inside the same window: an end offset that has grown
             // past it is drift the presenter never corrected, which is precisely
             // what "final A/V drift ≈ 0 within a documented tolerance" rules out.
-            for (which, offset) in
-                [("start", out.start_offset_ms), ("end", out.end_offset_ms)]
-            {
+            for (which, offset) in [("start", out.start_offset_ms), ("end", out.end_offset_ms)] {
                 assert!(
                     offset <= hold_ms + 1.0 && offset >= -(frame_ms + 1.0),
                     "{}: the {which} A/V offset is {offset:+.3} ms, outside the \
                      [{:.3}, {:.3}] ms present window — audio and video do not \
                      line up at that end of the run",
-                    case.label, -(frame_ms), hold_ms
+                    case.label,
+                    -(frame_ms),
+                    hold_ms
                 );
             }
 
@@ -549,7 +658,9 @@ mod av_sync {
                 "{}: RMS error grew from {:.3} ms in the first half to {:.3} ms \
                  in the second — the error is accumulating rather than staying \
                  bounded",
-                case.label, out.first_half_ms, out.second_half_ms
+                case.label,
+                out.first_half_ms,
+                out.second_half_ms
             );
         }
     }
@@ -578,14 +689,32 @@ mod av_sync {
         // Every rate the top bar offers, plus the three NTSC rates any real
         // NTSC-region footage carries.
         let rates = [
-            ("24",     Rational { num: 24, den: 1 }),
-            ("25",     Rational { num: 25, den: 1 }),
-            ("30",     Rational { num: 30, den: 1 }),
-            ("60",     Rational { num: 60, den: 1 }),
-            ("120",    Rational { num: 120, den: 1 }),
-            ("23.976", Rational { num: 24_000, den: 1_001 }),
-            ("29.97",  Rational { num: 30_000, den: 1_001 }),
-            ("59.94",  Rational { num: 60_000, den: 1_001 }),
+            ("24", Rational { num: 24, den: 1 }),
+            ("25", Rational { num: 25, den: 1 }),
+            ("30", Rational { num: 30, den: 1 }),
+            ("60", Rational { num: 60, den: 1 }),
+            ("120", Rational { num: 120, den: 1 }),
+            (
+                "23.976",
+                Rational {
+                    num: 24_000,
+                    den: 1_001,
+                },
+            ),
+            (
+                "29.97",
+                Rational {
+                    num: 30_000,
+                    den: 1_001,
+                },
+            ),
+            (
+                "59.94",
+                Rational {
+                    num: 60_000,
+                    den: 1_001,
+                },
+            ),
         ];
 
         // Ten seconds of timeline in the 90 kHz project timebase.
@@ -609,8 +738,7 @@ mod av_sync {
 
             // Frame duration in ticks, derived from the rate here rather than
             // taken from the code under test.
-            let want_step =
-                (fps.den as f64 * TB.den as f64 / fps.num as f64).round() as i64;
+            let want_step = (fps.den as f64 * TB.den as f64 / fps.num as f64).round() as i64;
 
             let pts: Vec<i64> = (0..total).map(|n| job.frame_pts(n)).collect();
             assert_eq!(pts[0], job.pts_in, "{label}: frame 0 is not at pts_in");
@@ -625,7 +753,9 @@ mod av_sync {
                     "{label}: the step between frames {i} and {} is {step} ticks \
                      but one frame at {}/{} is {want_step} ticks. A step this \
                      wrong means `frame_pts` is not using frame_rate.den.",
-                    i + 1, fps.num, fps.den
+                    i + 1,
+                    fps.num,
+                    fps.den
                 );
             }
 
@@ -648,17 +778,21 @@ mod av_sync {
             let segments = crate::export::partitioner::SegmentPartitioner::partition(&job);
             assert!(!segments.is_empty(), "{label}: no segments");
             assert_eq!(
-                segments.iter().map(|s| s.frame_count()).sum::<usize>(), total,
+                segments.iter().map(|s| s.frame_count()).sum::<usize>(),
+                total,
                 "{label}: the segments do not cover every frame"
             );
             for i in 0..segments.len() - 1 {
                 assert!(
                     crate::export::partitioner::SegmentPartitioner::are_contiguous(
-                        &segments[i], &segments[i + 1]
+                        &segments[i],
+                        &segments[i + 1]
                     ),
                     "{label}: segment {i} does not join segment {}: \
                      {:?} then {:?}",
-                    i + 1, segments[i], segments[i + 1]
+                    i + 1,
+                    segments[i],
+                    segments[i + 1]
                 );
             }
 
@@ -709,7 +843,8 @@ mod av_sync {
             let expected = (samples as u128 * TB.den as u128 / rate as u128) as i64;
             let got = clock.pts();
             assert_eq!(
-                got, expected,
+                got,
+                expected,
                 "{rate} Hz / {callback}-sample callbacks: after {samples} samples \
                  ({:.2} h) the clock reads {got} ticks but exact arithmetic says \
                  {expected} — a drift of {:.3} s. This is what per-callback \
@@ -721,7 +856,8 @@ mod av_sync {
             // A seek must re-reference cleanly rather than carrying the hour.
             clock.seek(0);
             assert_eq!(
-                clock.pts(), 0,
+                clock.pts(),
+                0,
                 "{rate} Hz: seek(0) left the clock at {} — the sample count \
                  survived the seek",
                 clock.pts()
@@ -750,32 +886,51 @@ mod av_sync {
         use crate::timeline::rational::frame_to_pts;
 
         let rates = [
-            ("24",     Rational { num: 24, den: 1 }),
-            ("25",     Rational { num: 25, den: 1 }),
-            ("30",     Rational { num: 30, den: 1 }),
-            ("60",     Rational { num: 60, den: 1 }),
-            ("120",    Rational { num: 120, den: 1 }),
-            ("23.976", Rational { num: 24_000, den: 1_001 }),
-            ("29.97",  Rational { num: 30_000, den: 1_001 }),
-            ("59.94",  Rational { num: 60_000, den: 1_001 }),
+            ("24", Rational { num: 24, den: 1 }),
+            ("25", Rational { num: 25, den: 1 }),
+            ("30", Rational { num: 30, den: 1 }),
+            ("60", Rational { num: 60, den: 1 }),
+            ("120", Rational { num: 120, den: 1 }),
+            (
+                "23.976",
+                Rational {
+                    num: 24_000,
+                    den: 1_001,
+                },
+            ),
+            (
+                "29.97",
+                Rational {
+                    num: 30_000,
+                    den: 1_001,
+                },
+            ),
+            (
+                "59.94",
+                Rational {
+                    num: 60_000,
+                    den: 1_001,
+                },
+            ),
         ];
 
         for (label, fps) in rates {
             let clock = MasterClock::new(TB, SAMPLE_RATE);
-            let decider =
-                PresentationDecider::new(Arc::clone(&clock), TB, fps, VSYNC_NS);
+            let decider = PresentationDecider::new(Arc::clone(&clock), TB, fps, VSYNC_NS);
 
             // Frame duration derived here from the rate, not from the code under
             // test.
             let want = frame_to_pts(1, fps, TB);
             let got = decider.next_frame_pts();
             assert_eq!(
-                got, want,
+                got,
+                want,
                 "{label}: next_frame_pts from a clock at 0 returned {got} ticks, \
                  but one frame at {}/{} is {want} ticks ({:.3} ms). A step of \
                  {got} means the frame duration was computed without \
                  frame_rate.den.",
-                fps.num, fps.den,
+                fps.num,
+                fps.den,
                 want as f64 * 1000.0 / TB.den as f64
             );
 
@@ -784,7 +939,8 @@ mod av_sync {
             clock.advance_samples(SAMPLE_RATE as usize); // one second
             let base = clock.pts();
             assert_eq!(
-                decider.next_frame_pts() - base, want,
+                decider.next_frame_pts() - base,
+                want,
                 "{label}: after advancing the clock the step changed — \
                  next_frame_pts is not `clock + one frame`"
             );
@@ -805,19 +961,23 @@ mod av_sync {
             let frame_ns = fps.den * 1_000_000_000 / fps.num;
             if frame_ns > VSYNC_NS / 2 {
                 assert_eq!(
-                    decider.decide(decider.next_frame_pts()), PresentAction::Hold,
+                    decider.decide(decider.next_frame_pts()),
+                    PresentAction::Hold,
                     "{label}: one frame is {:.3} ms, past the {:.3} ms hold \
                      window, but the next frame is not classed Hold — the step \
                      ({want} ticks) is being read as on-time, so the playback \
                      loop would present the same frame repeatedly",
-                    frame_ns as f64 / 1e6, VSYNC_NS as f64 / 2e6
+                    frame_ns as f64 / 1e6,
+                    VSYNC_NS as f64 / 2e6
                 );
             } else {
                 assert_eq!(
-                    decider.decide(decider.next_frame_pts()), PresentAction::Present,
+                    decider.decide(decider.next_frame_pts()),
+                    PresentAction::Present,
                     "{label}: one frame is {:.3} ms, inside the {:.3} ms hold \
                      window, so the next frame is due now and must be Present",
-                    frame_ns as f64 / 1e6, VSYNC_NS as f64 / 2e6
+                    frame_ns as f64 / 1e6,
+                    VSYNC_NS as f64 / 2e6
                 );
             }
         }
@@ -898,8 +1058,7 @@ mod av_sync {
         const HOLD_QUANTUM_NS: i64 = 1_000_000;
 
         let clock = MasterClock::new(TB, SAMPLE_RATE);
-        let decider =
-            PresentationDecider::new(Arc::clone(&clock), TB, FRAME_RATE, VSYNC_NS);
+        let decider = PresentationDecider::new(Arc::clone(&clock), TB, FRAME_RATE, VSYNC_NS);
 
         let mut probe = SyncProbe::new(TB);
         let mut first_half = SyncProbe::new(TB);
@@ -907,9 +1066,9 @@ mod av_sync {
 
         // Wall nanoseconds per audio callback, with the device's rate error folded
         // in: a fast device delivers the same samples in less wall time.
-        let callback_wall_ns =
-            (CALLBACK as f64 * 1_000_000_000.0 / (SAMPLE_RATE as f64 * (1.0 + DEVICE_PPM / 1e6)))
-                as i64;
+        let callback_wall_ns = (CALLBACK as f64 * 1_000_000_000.0
+            / (SAMPLE_RATE as f64 * (1.0 + DEVICE_PPM / 1e6)))
+            as i64;
 
         let mut sim_wall_ns: i64 = 0;
         let mut audio_deadline_ns: i64 = callback_wall_ns;
@@ -983,7 +1142,8 @@ mod av_sync {
              {expected_frames} — the simulation stalled instead of playing"
         );
         assert_eq!(
-            probe.frame_count(), presented,
+            probe.frame_count(),
+            presented,
             "the probe did not record every presented frame"
         );
 
@@ -1015,7 +1175,7 @@ mod av_sync {
 
         // The accumulation check.  A per-frame truncation passes both assertions
         // above for the first minutes and fails here.
-        let first_ms  = first_half.rms_error_ns() / 1e6;
+        let first_ms = first_half.rms_error_ns() / 1e6;
         let second_ms = second_half.rms_error_ns() / 1e6;
         eprintln!("[av_sync] RMS first half {first_ms:.3} ms, second half {second_ms:.3} ms");
         assert!(
@@ -1032,10 +1192,10 @@ mod av_sync {
         // `MasterClock::pts` must still be exact after three hours of callbacks:
         // it derives PTS from the cumulative sample count in 128-bit arithmetic,
         // so the only error is the sub-tick truncation of a single read.
-        let expected_pts =
-            (total_samples as u128 * TB.den as u128 / SAMPLE_RATE as u128) as i64;
+        let expected_pts = (total_samples as u128 * TB.den as u128 / SAMPLE_RATE as u128) as i64;
         assert_eq!(
-            clock.pts(), expected_pts,
+            clock.pts(),
+            expected_pts,
             "after {total_samples} samples the clock reads {} but should read \
              {expected_pts} — PTS is accumulating conversion error",
             clock.pts()

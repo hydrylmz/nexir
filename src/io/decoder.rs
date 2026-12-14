@@ -1,27 +1,22 @@
 // src/io/decoder.rs
 // Safe wrapper around AVCodecContext. Provides decode_into() for the hot path.
 
-use std::ptr;
+use crate::io::demuxer::{Demuxer, Packet, StreamInfo};
 use crate::io::ffi::avcodec::*;
 use crate::io::ffi::avutil::{
-    AVFrame, av_frame_alloc, av_frame_free, av_frame_unref,
-    av_frame_get_pts, av_frame_get_data, av_frame_get_linesize,
-    av_frame_get_format, av_frame_get_width, av_frame_get_height,
-    av_frame_get_color_space, av_frame_get_color_range,
-    av_frame_get_color_trc, av_frame_get_color_primaries,
-    av_frame_set_color_space, av_frame_set_color_range,
-    av_frame_set_color_trc, av_frame_set_color_primaries,
-    av_pix_fmt_bit_depth,
-    av_pix_fmt_is_known,
-    av_image_copy_to_buffer, av_image_fill_arrays, AVERROR_EOF, AVERROR_EAGAIN, AV_NOPTS_VALUE,
-    AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV420P10LE,
-    frame_layout_for_pix_fmt,
-    av_err_to_string,
+    av_err_to_string, av_frame_alloc, av_frame_free, av_frame_get_color_primaries,
+    av_frame_get_color_range, av_frame_get_color_space, av_frame_get_color_trc, av_frame_get_data,
+    av_frame_get_format, av_frame_get_height, av_frame_get_linesize, av_frame_get_pts,
+    av_frame_get_width, av_frame_set_color_primaries, av_frame_set_color_range,
+    av_frame_set_color_space, av_frame_set_color_trc, av_frame_unref, av_image_copy_to_buffer,
+    av_image_fill_arrays, av_pix_fmt_bit_depth, av_pix_fmt_is_known, frame_layout_for_pix_fmt,
+    AVFrame, AVERROR_EAGAIN, AVERROR_EOF, AV_NOPTS_VALUE, AV_PIX_FMT_YUV420P,
+    AV_PIX_FMT_YUV420P10LE,
 };
-use crate::timeline::source::{ColorInfo, DecodedFrameMeta, FrameLayout};
-use crate::io::ffi::hw_accel::{HwDeviceType, probe_hardware_device, av_hwframe_transfer_data};
+use crate::io::ffi::hw_accel::{av_hwframe_transfer_data, probe_hardware_device, HwDeviceType};
 use crate::io::ffi::swscale::{sws_freeContext, sws_getContext, sws_scale, SWS_BILINEAR};
-use crate::io::demuxer::{Demuxer, Packet, StreamInfo};
+use crate::timeline::source::{ColorInfo, DecodedFrameMeta, FrameLayout};
+use std::ptr;
 
 /// What one successful decode produced: presentation timestamp, the pixel layout
 /// and colour metadata of the bytes now in the destination buffer, and the frame's
@@ -33,9 +28,9 @@ use crate::io::demuxer::{Demuxer, Packet, StreamInfo};
 /// `VideoStreamInfo` — which describes the SOURCE, not necessarily what the
 /// decoder emitted after a swscale conversion.
 pub struct DecodedFrame {
-    pub pts:    i64,
-    pub meta:   DecodedFrameMeta,
-    pub width:  u32,
+    pub pts: i64,
+    pub meta: DecodedFrameMeta,
+    pub width: u32,
     pub height: u32,
 }
 
@@ -47,16 +42,15 @@ impl DecodedFrame {
     }
 }
 
-
 pub struct Decoder {
-    ctx:       *mut AVCodecContext,
-    frame:     *mut AVFrame,
+    ctx: *mut AVCodecContext,
+    frame: *mut AVFrame,
     /// Transfer-target software frame (only used when hardware decode is active).
-    sw_frame:  *mut AVFrame,
-    hw_type:   HwDeviceType,
+    sw_frame: *mut AVFrame,
+    hw_type: HwDeviceType,
     /// True once the NULL end-of-stream packet has been sent, i.e. the decoder is
     /// in draining mode and will accept no further input until it is flushed.
-    draining:  bool,
+    draining: bool,
     /// Packets `avcodec_send_packet` refused with EAGAIN, oldest first.
     ///
     /// P2.3 — a refused packet must not be dropped: every caller treats
@@ -72,7 +66,7 @@ pub struct Decoder {
     ///
     /// `Packet` owns its `AVPacket` (`av_packet_ref`), so holding these across
     /// calls is sound; the buffer is shared, not copied.
-    pending:   std::collections::VecDeque<Packet>,
+    pending: std::collections::VecDeque<Packet>,
 }
 
 // SAFETY: Decoder owns all pointers exclusively; not shared across threads.
@@ -101,7 +95,9 @@ impl Decoder {
     /// Also clears the draining flag: after `avcodec_flush_buffers` the decoder
     /// accepts input again, so a later `drain_into` must re-send the EOS packet.
     pub fn flush(&mut self) {
-        unsafe { avcodec_flush_buffers(self.ctx); }
+        unsafe {
+            avcodec_flush_buffers(self.ctx);
+        }
         self.draining = false;
         // Any held packets belong to the position being seeked away from, so they
         // must go — re-sending them after a flush would decode frames from before
@@ -113,9 +109,9 @@ impl Decoder {
     /// Set `enable_hw` to false for audio decoders (skips slow GPU device probing).
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn open(
-        stream_info:     &StreamInfo,
+        stream_info: &StreamInfo,
         stream_codecpar: *mut AVCodecParameters,
-        enable_hw:       bool,
+        enable_hw: bool,
     ) -> Result<Self, DecodeError> {
         // SAFETY: `stream_codecpar` is sourced from the owning Demuxer stream
         // metadata and is copied into this decoder context during open.
@@ -135,7 +131,9 @@ impl Decoder {
         let ret = unsafe { avcodec_parameters_to_context(ctx, stream_codecpar) };
         if ret < 0 {
             let mut ctx_ptr = ctx;
-            unsafe { avcodec_free_context(&mut ctx_ptr); }
+            unsafe {
+                avcodec_free_context(&mut ctx_ptr);
+            }
             return Err(DecodeError::Open(av_err_to_string(ret)));
         }
 
@@ -163,23 +161,29 @@ impl Decoder {
 
         // Step 5 — Set thread count for software decode
         if hw_type == HwDeviceType::None {
-            unsafe { avcodec_set_thread_count(ctx, 0); }
+            unsafe {
+                avcodec_set_thread_count(ctx, 0);
+            }
         }
 
         // Step 6 — Open the codec
         let ret = unsafe { avcodec_open2(ctx, codec, ptr::null_mut()) };
         if ret < 0 {
             let mut ctx_ptr = ctx;
-            unsafe { avcodec_free_context(&mut ctx_ptr); }
+            unsafe {
+                avcodec_free_context(&mut ctx_ptr);
+            }
             return Err(DecodeError::Open(av_err_to_string(ret)));
         }
 
         // Step 7 — Allocate frame buffers
-        let frame    = unsafe { av_frame_alloc() };
+        let frame = unsafe { av_frame_alloc() };
         let sw_frame = unsafe { av_frame_alloc() };
         if frame.is_null() || sw_frame.is_null() {
             let mut ctx_ptr = ctx;
-            unsafe { avcodec_free_context(&mut ctx_ptr); }
+            unsafe {
+                avcodec_free_context(&mut ctx_ptr);
+            }
             return Err(DecodeError::Alloc);
         }
 
@@ -197,7 +201,7 @@ impl Decoder {
     /// Use this for image codecs (MJPEG, PNG, etc.) that CUDA cannot handle.
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn open_sw(
-        stream_info:     &StreamInfo,
+        stream_info: &StreamInfo,
         stream_codecpar: *mut AVCodecParameters,
     ) -> Result<Self, DecodeError> {
         // SAFETY: `stream_codecpar` is sourced from the owning Demuxer stream
@@ -218,27 +222,35 @@ impl Decoder {
         let ret = unsafe { avcodec_parameters_to_context(ctx, stream_codecpar) };
         if ret < 0 {
             let mut ctx_ptr = ctx;
-            unsafe { avcodec_free_context(&mut ctx_ptr); }
+            unsafe {
+                avcodec_free_context(&mut ctx_ptr);
+            }
             return Err(DecodeError::Open(av_err_to_string(ret)));
         }
 
         // Step 4 — Software decode: set thread count and skip hardware
-        unsafe { avcodec_set_thread_count(ctx, 0); }
+        unsafe {
+            avcodec_set_thread_count(ctx, 0);
+        }
 
         // Step 5 — Open the codec
         let ret = unsafe { avcodec_open2(ctx, codec, ptr::null_mut()) };
         if ret < 0 {
             let mut ctx_ptr = ctx;
-            unsafe { avcodec_free_context(&mut ctx_ptr); }
+            unsafe {
+                avcodec_free_context(&mut ctx_ptr);
+            }
             return Err(DecodeError::Open(av_err_to_string(ret)));
         }
 
         // Step 6 — Allocate frame buffers
-        let frame    = unsafe { av_frame_alloc() };
+        let frame = unsafe { av_frame_alloc() };
         let sw_frame = unsafe { av_frame_alloc() };
         if frame.is_null() || sw_frame.is_null() {
             let mut ctx_ptr = ctx;
-            unsafe { avcodec_free_context(&mut ctx_ptr); }
+            unsafe {
+                avcodec_free_context(&mut ctx_ptr);
+            }
             return Err(DecodeError::Alloc);
         }
 
@@ -269,7 +281,7 @@ impl Decoder {
     pub fn decode_into(
         &mut self,
         packet: &Packet,
-        dst:    &mut [u8],
+        dst: &mut [u8],
         // None → CPU path (Phase 4 behaviour unchanged).
         // Some((cuda_ctx, target, capability)) → GPU-to-GPU interop path (Phase 7).
         interop: Option<(
@@ -412,7 +424,11 @@ impl Decoder {
         let recv_ret = unsafe { avcodec_receive_frame(self.ctx, self.frame) };
         if recv_ret == 0 {
             let pts_raw = unsafe { av_frame_get_pts(self.frame) };
-            let pts = if pts_raw == AV_NOPTS_VALUE { 0i64 } else { pts_raw };
+            let pts = if pts_raw == AV_NOPTS_VALUE {
+                0i64
+            } else {
+                pts_raw
+            };
             unsafe { av_frame_unref(self.frame) };
             return Ok(Some(pts));
         }
@@ -460,10 +476,7 @@ impl Decoder {
     /// receive.
     ///
     /// `dst` has the same meaning as in [`Self::decode_into`].
-    pub fn drain_into(
-        &mut self,
-        dst: &mut [u8],
-    ) -> Result<Option<DecodedFrame>, DecodeError> {
+    pub fn drain_into(&mut self, dst: &mut [u8]) -> Result<Option<DecodedFrame>, DecodeError> {
         // Any packets still held from an EAGAIN must go in BEFORE the EOS packet,
         // or their frames are lost: `avcodec_send_packet(NULL)` closes the input,
         // so a backlog offered afterwards is refused outright.
@@ -542,30 +555,32 @@ impl Decoder {
                     let w = unsafe { av_frame_get_width(self.frame) } as u32;
                     let h = unsafe { av_frame_get_height(self.frame) } as u32;
                     let pts_raw = unsafe { av_frame_get_pts(self.frame) };
-                    let pts = if pts_raw == AV_NOPTS_VALUE { 0i64 } else { pts_raw };
+                    let pts = if pts_raw == AV_NOPTS_VALUE {
+                        0i64
+                    } else {
+                        pts_raw
+                    };
                     // The hardware surface's own pixel format is CUDA/opaque, so its
                     // real layout comes from what NVDEC produces: NV12 for 8-bit,
                     // P010 for 10-bit.  Colour is read from the frame, which carries
                     // it even for hardware surfaces; the depth it reports is what
                     // decides between the two layouts, so read colour once at the
                     // source's depth and then re-read pinned to the layout's.
-                    let probe_depth = Self::pix_fmt_bit_depth(unsafe {
-                        av_frame_get_format(self.frame)
-                    });
-                    let probe = unsafe {
-                        Self::read_frame_color(self.frame, probe_depth.max(8), w, h)
-                    };
+                    let probe_depth =
+                        Self::pix_fmt_bit_depth(unsafe { av_frame_get_format(self.frame) });
+                    let probe =
+                        unsafe { Self::read_frame_color(self.frame, probe_depth.max(8), w, h) };
                     let layout = if probe.bit_depth >= 10 || probe.is_hdr() {
                         FrameLayout::P010
                     } else {
                         FrameLayout::NV12
                     };
-                    let mut color = unsafe {
-                        Self::read_frame_color(self.frame, layout.bit_depth, w, h)
-                    };
+                    let mut color =
+                        unsafe { Self::read_frame_color(self.frame, layout.bit_depth, w, h) };
                     color.bit_depth = layout.bit_depth;
 
-                    target.copy_from_nvdec_frame(cuda_ctx, self.frame, w, h)
+                    target
+                        .copy_from_nvdec_frame(cuda_ctx, self.frame, w, h)
                         .map_err(|e| DecodeError::HwTransfer(format!("{:?}", e)))?;
 
                     unsafe {
@@ -584,9 +599,7 @@ impl Decoder {
 
         // Step 3 (CPU path) — Hardware frame transfer via av_hwframe_transfer_data
         let src_frame = if self.hw_type != HwDeviceType::None {
-            let ret = unsafe {
-                av_hwframe_transfer_data(self.sw_frame, self.frame, 0)
-            };
+            let ret = unsafe { av_hwframe_transfer_data(self.sw_frame, self.frame, 0) };
             if ret < 0 {
                 unsafe {
                     av_frame_unref(self.frame);
@@ -758,7 +771,11 @@ impl Decoder {
             // decoder's own timestamp on both paths — and on the software path the
             // two pointers are the same frame, so this is a no-op there.
             let raw_pts = av_frame_get_pts(self.frame);
-            let pts = if raw_pts == AV_NOPTS_VALUE { 0i64 } else { raw_pts };
+            let pts = if raw_pts == AV_NOPTS_VALUE {
+                0i64
+            } else {
+                raw_pts
+            };
             let aw = av_frame_get_width(src_frame) as u32;
             let ah = av_frame_get_height(src_frame) as u32;
             // Colour comes from the frame, with the depth of the buffer we just
@@ -779,7 +796,10 @@ impl Decoder {
 
         Ok(Some(DecodedFrame {
             pts,
-            meta: DecodedFrameMeta { layout: out_layout, color },
+            meta: DecodedFrameMeta {
+                layout: out_layout,
+                color,
+            },
             width: actual_w,
             height: actual_h,
         }))
@@ -800,10 +820,12 @@ impl Decoder {
         height: u32,
     ) -> ColorInfo {
         let matrix_raw = av_frame_get_color_space(frame);
-        let range_raw  = av_frame_get_color_range(frame);
-        let trc_raw    = av_frame_get_color_trc(frame);
-        let pri_raw    = av_frame_get_color_primaries(frame);
-        ColorInfo::from_ffmpeg(matrix_raw, range_raw, trc_raw, pri_raw, bit_depth, width, height)
+        let range_raw = av_frame_get_color_range(frame);
+        let trc_raw = av_frame_get_color_trc(frame);
+        let pri_raw = av_frame_get_color_primaries(frame);
+        ColorInfo::from_ffmpeg(
+            matrix_raw, range_raw, trc_raw, pri_raw, bit_depth, width, height,
+        )
     }
 
     /// Copy colour properties from `src` to `dst`.
@@ -827,7 +849,11 @@ impl Decoder {
     /// this code has never heard of still gets the right depth.
     fn pix_fmt_bit_depth(fmt: i32) -> u8 {
         let depth = unsafe { av_pix_fmt_bit_depth(fmt) };
-        if depth <= 0 { 8 } else { depth as u8 }
+        if depth <= 0 {
+            8
+        } else {
+            depth as u8
+        }
     }
 
     /// Seek decoder to a target PTS by flushing then running the discard loop.
@@ -835,7 +861,7 @@ impl Decoder {
     /// Returns the PTS of the first frame that is >= `target_stream_pts`.
     pub fn seek_to(
         &mut self,
-        demuxer:           &mut Demuxer,
+        demuxer: &mut Demuxer,
         target_stream_pts: i64,
     ) -> Result<i64, DecodeError> {
         // Step 1 — Flush the decoder's internal buffer.
@@ -847,11 +873,12 @@ impl Decoder {
 
         // Step 2 — Discard loop: decode and throw away until target PTS
         loop {
-            let pkt = demuxer.next_video_packet()
+            let pkt = demuxer
+                .next_video_packet()
                 .map_err(|_| DecodeError::NoFrame)?;
             let pkt = match pkt {
                 Some(p) => p,
-                None    => return Err(DecodeError::NoFrame), // EOF before target
+                None => return Err(DecodeError::NoFrame), // EOF before target
             };
 
             let ret = unsafe { avcodec_send_packet(self.ctx, pkt.as_ptr()) };
@@ -869,9 +896,15 @@ impl Decoder {
                 }
 
                 let frame_pts = unsafe { av_frame_get_pts(self.frame) };
-                unsafe { av_frame_unref(self.frame); }
+                unsafe {
+                    av_frame_unref(self.frame);
+                }
 
-                let frame_pts = if frame_pts == AV_NOPTS_VALUE { 0i64 } else { frame_pts };
+                let frame_pts = if frame_pts == AV_NOPTS_VALUE {
+                    0i64
+                } else {
+                    frame_pts
+                };
                 if frame_pts >= target_stream_pts {
                     return Ok(frame_pts);
                 }
@@ -884,9 +917,15 @@ impl Drop for Decoder {
     fn drop(&mut self) {
         unsafe {
             // Free frames before the context they reference
-            if !self.frame.is_null()    { av_frame_free(&mut self.frame); }
-            if !self.sw_frame.is_null() { av_frame_free(&mut self.sw_frame); }
-            if !self.ctx.is_null()      { avcodec_free_context(&mut self.ctx); }
+            if !self.frame.is_null() {
+                av_frame_free(&mut self.frame);
+            }
+            if !self.sw_frame.is_null() {
+                av_frame_free(&mut self.sw_frame);
+            }
+            if !self.ctx.is_null() {
+                avcodec_free_context(&mut self.ctx);
+            }
         }
     }
 }

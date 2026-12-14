@@ -1,26 +1,24 @@
-use crate::export::job::ExportJob;
-use crate::export::video_encoder::EncodeError;
-use crate::io::ffi::avutil::{
-    AVFrame, AVPacket, AVRational, av_frame_alloc, av_frame_free,
-    av_packet_alloc, av_packet_free, av_packet_unref,
-    av_frame_set_nb_samples, av_frame_set_sample_rate, av_frame_set_format,
-    av_frame_set_ch_layout, av_frame_get_data,
+use crate::audio::ffi::avresample::{
+    swr_alloc_set_opts, swr_free, SwrContext, AV_CH_LAYOUT_STEREO, AV_SAMPLE_FMT_FLTP,
 };
 use crate::export::ffi::encoder_ffi::av_frame_set_pts;
-use crate::io::ffi::avcodec::{avcodec_alloc_context3,
-                                avcodec_free_context, avcodec_open2};
-use crate::audio::ffi::avresample::{swr_alloc_set_opts, swr_free,
-                                      AV_SAMPLE_FMT_FLTP, AV_CH_LAYOUT_STEREO,
-                                      SwrContext};
 use crate::export::ffi::encoder_ffi::*;
+use crate::export::job::ExportJob;
+use crate::export::video_encoder::EncodeError;
+use crate::io::ffi::avcodec::{avcodec_alloc_context3, avcodec_free_context, avcodec_open2};
+use crate::io::ffi::avutil::{
+    av_frame_alloc, av_frame_free, av_frame_get_data, av_frame_set_ch_layout, av_frame_set_format,
+    av_frame_set_nb_samples, av_frame_set_sample_rate, av_packet_alloc, av_packet_free,
+    av_packet_unref, AVFrame, AVPacket, AVRational,
+};
 
 pub struct AudioMuxEncoder {
-    ctx:         *mut crate::io::ffi::avcodec::AVCodecContext,
-    swr:         *mut SwrContext,
-    in_frame:    *mut AVFrame,
-    enc_frame:   *mut AVFrame,
-    packet:      *mut AVPacket,
-    frame_size:  usize,
+    ctx: *mut crate::io::ffi::avcodec::AVCodecContext,
+    swr: *mut SwrContext,
+    in_frame: *mut AVFrame,
+    enc_frame: *mut AVFrame,
+    packet: *mut AVPacket,
+    frame_size: usize,
 }
 
 unsafe impl Send for AudioMuxEncoder {}
@@ -46,7 +44,10 @@ impl AudioMuxEncoder {
             let enc_tb = AVRational { num: 1, den: 48000 };
             avcodec_ctx_set_time_base(ctx, enc_tb);
 
-            if matches!(job.container, crate::export::job::Container::Mp4 | crate::export::job::Container::Mov) {
+            if matches!(
+                job.container,
+                crate::export::job::Container::Mp4 | crate::export::job::Container::Mov
+            ) {
                 avcodec_ctx_set_flags(ctx, AV_CODEC_FLAG_GLOBAL_HEADER);
             }
 
@@ -57,16 +58,21 @@ impl AudioMuxEncoder {
             let mut frame_size: i64 = 0;
             let fs_key = std::ffi::CString::new("frame_size").unwrap();
             av_opt_get_int(ctx as *mut _, fs_key.as_ptr(), 0, &mut frame_size);
-            
+
             if frame_size == 0 {
                 frame_size = 1024;
             }
 
             let swr = swr_alloc_set_opts(
                 std::ptr::null_mut(),
-                AV_CH_LAYOUT_STEREO as i64, AV_SAMPLE_FMT_FLTP, 48000,
-                AV_CH_LAYOUT_STEREO as i64, AV_SAMPLE_FMT_FLTP, 48000,
-                0, std::ptr::null_mut()
+                AV_CH_LAYOUT_STEREO as i64,
+                AV_SAMPLE_FMT_FLTP,
+                48000,
+                AV_CH_LAYOUT_STEREO as i64,
+                AV_SAMPLE_FMT_FLTP,
+                48000,
+                0,
+                std::ptr::null_mut(),
             );
 
             let in_frame = av_frame_alloc();
@@ -92,8 +98,8 @@ impl AudioMuxEncoder {
 
     pub fn encode_all(
         &mut self,
-        _job:          &ExportJob,
-        packet_sink:  &mut dyn FnMut(*mut AVPacket),
+        _job: &ExportJob,
+        packet_sink: &mut dyn FnMut(*mut AVPacket),
     ) -> Result<(), EncodeError> {
         unsafe {
             avcodec_send_frame(self.ctx, std::ptr::null());
@@ -125,9 +131,9 @@ impl AudioMuxEncoder {
     /// `left` and `right` must each have exactly `self.frame_size` elements.
     pub fn encode_pcm_chunk(
         &mut self,
-        left:        &[f32],
-        right:       &[f32],
-        pts:         i64,
+        left: &[f32],
+        right: &[f32],
+        pts: i64,
         packet_sink: &mut dyn FnMut(*mut AVPacket),
     ) -> Result<(), EncodeError> {
         debug_assert_eq!(left.len(), self.frame_size);
@@ -137,14 +143,17 @@ impl AudioMuxEncoder {
             let data = av_frame_get_data(self.enc_frame) as *mut *mut u8;
             let plane0 = (*data) as *mut f32;
             let plane1 = (*data.add(1)) as *mut f32;
-            std::ptr::copy_nonoverlapping(left.as_ptr(),  plane0, self.frame_size);
+            std::ptr::copy_nonoverlapping(left.as_ptr(), plane0, self.frame_size);
             std::ptr::copy_nonoverlapping(right.as_ptr(), plane1, self.frame_size);
 
             av_frame_set_pts(self.enc_frame, pts);
 
             let ret = avcodec_send_frame(self.ctx, self.enc_frame);
             if ret < 0 {
-                return Err(EncodeError::Open(format!("avcodec_send_frame audio: {}", ret)));
+                return Err(EncodeError::Open(format!(
+                    "avcodec_send_frame audio: {}",
+                    ret
+                )));
             }
 
             loop {

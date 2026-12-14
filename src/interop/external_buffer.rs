@@ -57,7 +57,9 @@
 
 use crate::interop::capability::InteropTransport;
 use crate::interop::cuda_context::{CudaContext, CudaError};
-use crate::interop::ffi::cuda_driver::{cu_err_to_string, CUexternalMemory, CUdeviceptr, CUDA_SUCCESS};
+use crate::interop::ffi::cuda_driver::{
+    cu_err_to_string, CUdeviceptr, CUexternalMemory, CUDA_SUCCESS,
+};
 use crate::interop::ffi::cuda_gl_vk_interop::*;
 use crate::render::device::GpuDevice;
 use std::sync::Arc;
@@ -66,9 +68,9 @@ use std::sync::Arc;
 /// Owns the CUDA-side import; the buffer itself is owned elsewhere.
 pub struct ExternalBuffer {
     device_ptr: CUdeviceptr,
-    ext_mem:    CUexternalMemory,
+    ext_mem: CUexternalMemory,
     /// Bytes mapped — the logical size, not the padded allocation.
-    pub size:   u64,
+    pub size: u64,
     /// A share of the CUDA primary context the import was made against.
     ///
     /// Load-bearing, not bookkeeping, for exactly the reason spelled out on
@@ -77,7 +79,7 @@ pub struct ExternalBuffer {
     /// while that context exists, and if the last `Arc<CudaContext>` elsewhere
     /// drops first, teardown here becomes an access violation rather than an
     /// error return.
-    cuda_ctx:   Arc<CudaContext>,
+    cuda_ctx: Arc<CudaContext>,
 }
 
 unsafe impl Send for ExternalBuffer {}
@@ -91,7 +93,7 @@ unsafe impl Send for ExternalBuffer {}
 pub struct SharedBuffer {
     /// The wgpu view of the allocation — a normal storage buffer as far as a
     /// compute pass is concerned.
-    pub buffer:   wgpu::Buffer,
+    pub buffer: wgpu::Buffer,
     /// The CUDA view of the same allocation.  Carries its own
     /// `Arc<CudaContext>`, so this struct needs no ordering discipline of its own.
     pub external: ExternalBuffer,
@@ -118,12 +120,12 @@ impl SharedBuffer {
     /// Takes the context by `Arc` and keeps a share of it, for the reason on
     /// [`ExternalBuffer::cuda_ctx`].
     pub fn new(
-        cuda_ctx:  Arc<CudaContext>,
-        device:    &GpuDevice,
+        cuda_ctx: Arc<CudaContext>,
+        device: &GpuDevice,
         transport: InteropTransport,
-        label:     &'static str,
-        size:      u64,
-        usage:     wgpu::BufferUsages,
+        label: &'static str,
+        size: u64,
+        usage: wgpu::BufferUsages,
     ) -> Result<Self, CudaError> {
         if size == 0 {
             return Err(CudaError::Import(
@@ -138,7 +140,10 @@ impl SharedBuffer {
                     d3d12_shared_buffer::create_shared_buffer(device, label, size, usage)?;
 
                 let external = match ExternalBuffer::import_win32_d3d12(
-                    cuda_ctx, shared_handle, alloc_size, size,
+                    cuda_ctx,
+                    shared_handle,
+                    alloc_size,
+                    size,
                 ) {
                     Ok(e) => e,
                     Err(e) => {
@@ -154,7 +159,11 @@ impl SharedBuffer {
                     }
                 };
 
-                Ok(Self { buffer, external, shared_handle })
+                Ok(Self {
+                    buffer,
+                    external,
+                    shared_handle,
+                })
             }
             #[cfg(not(target_os = "windows"))]
             InteropTransport::D3D12Win32Handle => Err(CudaError::Import(
@@ -210,10 +219,10 @@ impl ExternalBuffer {
     /// and must stay valid for the duration of this call.
     #[cfg(target_os = "windows")]
     pub fn import_win32_d3d12(
-        cuda_ctx:   Arc<CudaContext>,
-        handle:     *mut std::ffi::c_void,
+        cuda_ctx: Arc<CudaContext>,
+        handle: *mut std::ffi::c_void,
         alloc_size: u64,
-        map_size:   u64,
+        map_size: u64,
     ) -> Result<Self, CudaError> {
         if handle.is_null() {
             return Err(CudaError::Import(
@@ -236,9 +245,12 @@ impl ExternalBuffer {
             CudaExternalMemoryHandleDesc {
                 r#type: CU_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE,
                 handle: HandleUnion {
-                    win32: HandleWin32 { handle, name: std::ptr::null() },
+                    win32: HandleWin32 {
+                        handle,
+                        name: std::ptr::null(),
+                    },
                 },
-                size:  alloc_size,
+                size: alloc_size,
                 flags: CUDA_EXTERNAL_MEMORY_DEDICATED,
                 reserved: [0; 16],
             },
@@ -250,15 +262,14 @@ impl ExternalBuffer {
     /// mapping `map_size` bytes of it as a device pointer.
     fn import_desc(
         cuda_ctx: Arc<CudaContext>,
-        desc:     CudaExternalMemoryHandleDesc,
+        desc: CudaExternalMemoryHandleDesc,
         map_size: u64,
     ) -> Result<Self, CudaError> {
         let alloc_size = desc.size;
 
         let mut ext_mem: CUexternalMemory = std::ptr::null_mut();
-        let ret = cuda_ctx.with_context(|_stream| unsafe {
-            cuImportExternalMemory(&mut ext_mem, &desc)
-        });
+        let ret =
+            cuda_ctx.with_context(|_stream| unsafe { cuImportExternalMemory(&mut ext_mem, &desc) });
         if ret != CUDA_SUCCESS {
             return Err(CudaError::Import(format!(
                 "cuImportExternalMemory failed for a {alloc_size}-byte buffer: {}",
@@ -268,8 +279,8 @@ impl ExternalBuffer {
 
         let buffer_desc = CudaExternalMemoryBufferDesc {
             offset: 0,
-            size:   map_size,
-            flags:  0,
+            size: map_size,
+            flags: 0,
             reserved: [0; 16],
         };
 
@@ -286,7 +297,12 @@ impl ExternalBuffer {
             )));
         }
 
-        Ok(Self { device_ptr, ext_mem, size: map_size, cuda_ctx })
+        Ok(Self {
+            device_ptr,
+            ext_mem,
+            size: map_size,
+            cuda_ctx,
+        })
     }
 
     /// The mapped device pointer, for passing to NVENC as
@@ -377,7 +393,7 @@ impl ExternalBuffer {
     /// No CUDA or NVENC work referencing `device_ptr()` may still be in flight.
     unsafe fn release(&mut self) {
         let device_ptr = std::mem::replace(&mut self.device_ptr, 0);
-        let ext_mem    = std::mem::replace(&mut self.ext_mem, std::ptr::null_mut());
+        let ext_mem = std::mem::replace(&mut self.ext_mem, std::ptr::null_mut());
         if device_ptr == 0 && ext_mem.is_null() {
             return;
         }
@@ -448,9 +464,9 @@ mod d3d12_shared_buffer {
     /// than `size` — 64 KiB-aligned on this hardware.
     pub fn create_shared_buffer(
         device: &GpuDevice,
-        label:  &'static str,
-        size:   u64,
-        usage:  wgpu::BufferUsages,
+        label: &'static str,
+        size: u64,
+        usage: wgpu::BufferUsages,
     ) -> Result<(wgpu::Buffer, *mut std::ffi::c_void, u64), CudaError> {
         // A buffer resource descriptor: Width is the byte length, Height 1,
         // format UNKNOWN, layout ROW_MAJOR.  This is what wgpu-hal's own
@@ -458,25 +474,28 @@ mod d3d12_shared_buffer {
         let raw_desc = d3d12_ty::D3D12_RESOURCE_DESC {
             Dimension: d3d12_ty::D3D12_RESOURCE_DIMENSION_BUFFER,
             Alignment: 0,
-            Width:     size,
-            Height:    1,
+            Width: size,
+            Height: 1,
             DepthOrArraySize: 1,
             MipLevels: 1,
-            Format:    dxgiformat::DXGI_FORMAT_UNKNOWN,
-            SampleDesc: dxgitype::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Layout:    d3d12_ty::D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            Flags:     resource_flags(usage),
+            Format: dxgiformat::DXGI_FORMAT_UNKNOWN,
+            SampleDesc: dxgitype::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Layout: d3d12_ty::D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: resource_flags(usage),
         };
 
         // HEAP_TYPE_DEFAULT: GPU-local, no CPU access.  A shared buffer cannot be
         // an upload/readback heap, and neither the compute shader nor NVENC needs
         // CPU visibility.
         let heap_props = d3d12_ty::D3D12_HEAP_PROPERTIES {
-            Type:                 d3d12_ty::D3D12_HEAP_TYPE_DEFAULT,
-            CPUPageProperty:      d3d12_ty::D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+            Type: d3d12_ty::D3D12_HEAP_TYPE_DEFAULT,
+            CPUPageProperty: d3d12_ty::D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
             MemoryPoolPreference: d3d12_ty::D3D12_MEMORY_POOL_UNKNOWN,
-            CreationNodeMask:     1,
-            VisibleNodeMask:      1,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
         };
 
         type Created = Result<(d3d12::Resource, *mut std::ffi::c_void, u64), CudaError>;

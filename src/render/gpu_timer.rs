@@ -301,7 +301,10 @@ mod tests {
             return;
         };
         let timer = GpuTimer::new(&device, 1);
-        assert!(timer.resolve_all().is_none(), "no brackets recorded => no reading");
+        assert!(
+            timer.resolve_all().is_none(),
+            "no brackets recorded => no reading"
+        );
     }
 
     /// A real bracketed submission must report a positive, plausible duration.
@@ -346,7 +349,10 @@ mod tests {
         let ns = timer
             .resolve_last()
             .expect("a device reporting TIMESTAMP_QUERY must produce a reading");
-        assert!(ns > 0.0, "a 64 MB GPU copy must take measurable time, got {ns} ns");
+        assert!(
+            ns > 0.0,
+            "a 64 MB GPU copy must take measurable time, got {ns} ns"
+        );
         assert!(
             ns < 1.0e9,
             "1 s for a 64 MB copy means the tick->ns conversion is wrong: {ns} ns"
@@ -406,7 +412,8 @@ mod tests {
             all[1] > all[0],
             "the 64 MB copy must outlast the 1 MB copy; got small={} ns large={} ns \
              (equal or inverted means the pairs are being mixed up)",
-            all[0], all[1]
+            all[0],
+            all[1]
         );
 
         // And `reset` must make the timer reusable from index 0.

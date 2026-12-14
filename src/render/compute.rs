@@ -1,14 +1,14 @@
 // src/render/compute.rs
 
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
 use crate::render::device::GpuDevice;
 use crate::render::shader::registry::BuiltinShader;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
 /// Key into the pipeline cache.
 #[derive(PartialEq, Eq, Hash, Clone, Debug)]
 pub struct PipelineKey {
-    pub shader:      BuiltinShader,
+    pub shader: BuiltinShader,
     pub entry_point: &'static str,
 }
 
@@ -26,7 +26,9 @@ impl Default for ComputePipelineCache {
 
 impl ComputePipelineCache {
     pub fn new() -> Self {
-        Self { pipelines: RwLock::new(HashMap::new()) }
+        Self {
+            pipelines: RwLock::new(HashMap::new()),
+        }
     }
 
     /// Get or compile a compute pipeline for the given shader + entry point.
@@ -34,9 +36,9 @@ impl ComputePipelineCache {
     /// Uses double-checked locking: read first, then write only on cache miss.
     pub fn get_or_compile(
         &self,
-        device:     &GpuDevice,
-        key:        PipelineKey,
-        layout:     &wgpu::PipelineLayout,
+        device: &GpuDevice,
+        key: PipelineKey,
+        layout: &wgpu::PipelineLayout,
         shader_mod: &wgpu::ShaderModule,
     ) -> Arc<wgpu::ComputePipeline> {
         // Step 1 — Check cache under read lock (hot path, no write-lock contention)
@@ -51,12 +53,14 @@ impl ComputePipelineCache {
         }
 
         // Step 3 — Create compute pipeline
-        let pipeline = device.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(key.entry_point),
-            layout: Some(layout),
-            module: shader_mod,
-            entry_point: key.entry_point,
-        });
+        let pipeline = device
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(key.entry_point),
+                layout: Some(layout),
+                module: shader_mod,
+                entry_point: key.entry_point,
+            });
 
         // Step 4 — Insert and return
         let arc = Arc::new(pipeline);
@@ -80,8 +84,8 @@ impl ComputePassHelper {
     /// # Panics
     /// Panics if workgroup_x or workgroup_y is zero.
     pub fn workgroup_count(
-        width:       u32,
-        height:      u32,
+        width: u32,
+        height: u32,
         workgroup_x: u32,
         workgroup_y: u32,
     ) -> (u32, u32) {
@@ -94,12 +98,12 @@ impl ComputePassHelper {
 
     /// Record a compute dispatch into `pass`.
     pub fn dispatch<'a>(
-        pass:       &mut wgpu::ComputePass<'a>,
-        pipeline:   &'a wgpu::ComputePipeline,
+        pass: &mut wgpu::ComputePass<'a>,
+        pipeline: &'a wgpu::ComputePipeline,
         bind_group: &'a wgpu::BindGroup,
         push_bytes: Option<&[u8]>,
-        width:      u32,
-        height:     u32,
+        width: u32,
+        height: u32,
     ) {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind_group, &[]);
@@ -124,7 +128,10 @@ mod tests {
     fn workgroup_count_needs_ceiling() {
         assert_eq!(ComputePassHelper::workgroup_count(1, 1, 16, 16), (1, 1));
         assert_eq!(ComputePassHelper::workgroup_count(17, 17, 16, 16), (2, 2));
-        assert_eq!(ComputePassHelper::workgroup_count(100, 200, 16, 16), (7, 13));
+        assert_eq!(
+            ComputePassHelper::workgroup_count(100, 200, 16, 16),
+            (7, 13)
+        );
     }
 
     #[test]

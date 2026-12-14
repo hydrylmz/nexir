@@ -8,41 +8,61 @@ fn default_track_gain() -> f32 {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Track {
-    pub id:        TrackId,
-    pub kind:      TrackKind,
-    pub name:      String,    
-    pub mute:      bool,
-    pub solo:      bool,
-    pub locked:    bool,      
-    pub height_px: u16,       
+    pub id: TrackId,
+    pub kind: TrackKind,
+    pub name: String,
+    pub mute: bool,
+    pub solo: bool,
+    pub locked: bool,
+    pub height_px: u16,
     /// Track-level audio gain multiplier (1.0 = unity).
     #[serde(default = "default_track_gain")]
-    pub gain:      f32,
+    pub gain: f32,
     /// Track-level stereo pan (-1.0 = full left, 0.0 = center, 1.0 = full right).
     #[serde(default)]
-    pub pan:       f32,
+    pub pan: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TrackKind {
     Video,
-    Audio {
-        sample_rate: u32,  
-        channels:    u8,   
-    },
+    Audio { sample_rate: u32, channels: u8 },
     Text,
-    Effect, 
+    Effect,
 }
 
 impl Track {
     /// Construct a named video track.
     pub fn new_video(id: TrackId, name: impl Into<String>) -> Self {
-        Track { id, kind: TrackKind::Video, name: name.into(), mute: false, solo: false, locked: false, height_px: 80, gain: 1.0, pan: 0.0 }
+        Track {
+            id,
+            kind: TrackKind::Video,
+            name: name.into(),
+            mute: false,
+            solo: false,
+            locked: false,
+            height_px: 80,
+            gain: 1.0,
+            pan: 0.0,
+        }
     }
 
     /// Construct a stereo audio track at 48 kHz.
     pub fn new_audio(id: TrackId, name: impl Into<String>) -> Self {
-        Track { id, kind: TrackKind::Audio { sample_rate: 48_000, channels: 2 }, name: name.into(), mute: false, solo: false, locked: false, height_px: 60, gain: 1.0, pan: 0.0 }
+        Track {
+            id,
+            kind: TrackKind::Audio {
+                sample_rate: 48_000,
+                channels: 2,
+            },
+            name: name.into(),
+            mute: false,
+            solo: false,
+            locked: false,
+            height_px: 60,
+            gain: 1.0,
+            pan: 0.0,
+        }
     }
 
     /// Returns true if this track should contribute to rendering.
@@ -62,7 +82,7 @@ impl Track {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TrackList {
     tracks: Vec<Track>,
-    next_id: u8,  
+    next_id: u8,
 }
 
 impl Default for TrackList {
@@ -73,7 +93,10 @@ impl Default for TrackList {
 
 impl TrackList {
     pub fn new() -> Self {
-        TrackList { tracks: (Vec::new()), next_id: (0) }
+        TrackList {
+            tracks: (Vec::new()),
+            next_id: (0),
+        }
     }
 
     /// Add a track to the top of the stack and return its assigned ID.
@@ -121,7 +144,6 @@ impl TrackList {
         } else {
             Err(TrackError::TrackNotFound(id))
         }
-
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Track> {
@@ -129,7 +151,6 @@ impl TrackList {
     }
 
     pub fn len(&self) -> usize {
-
         self.tracks.len()
     }
 
@@ -140,6 +161,6 @@ impl TrackList {
 
 #[derive(Debug)]
 pub enum TrackError {
-    TrackLimitReached,  
+    TrackLimitReached,
     TrackNotFound(TrackId),
 }

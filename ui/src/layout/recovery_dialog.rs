@@ -3,8 +3,8 @@
 // Modal dialog rendered at startup when a stale autosave file is detected.
 // Gives the user the choice to restore the unsaved changes or discard them.
 
-use egui::{Color32, Context, RichText, Window};
 use crate::autosave::RecoveryInfo;
+use egui::{Color32, Context, RichText, Window};
 use std::time::SystemTime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -5,19 +5,21 @@ use crate::render::device::GpuDevice;
 /// Opaque handle to one staging buffer slot in the pool.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct FrameSlotId {
-    pub tier:  u8,   // which tier (0..3)
-    pub index: u16,  // slot index within tier
+    pub tier: u8,   // which tier (0..3)
+    pub index: u16, // slot index within tier
 }
 
 impl FrameSlotId {
-    pub fn index(&self) -> u16 { self.index }
+    pub fn index(&self) -> u16 {
+        self.index
+    }
 }
 
 /// One tier of identically-sized staging buffers.
 struct SlotTier {
-    slot_size:  u64,              // bytes per slot
-    buffers:    Vec<std::sync::Mutex<Vec<u8>>>, // pre-allocated, one per slot
-    free_list:  std::sync::Mutex<Vec<u16>>,  // indices of available slots
+    slot_size: u64,                          // bytes per slot
+    buffers: Vec<std::sync::Mutex<Vec<u8>>>, // pre-allocated, one per slot
+    free_list: std::sync::Mutex<Vec<u16>>,   // indices of available slots
 }
 
 impl SlotTier {

@@ -63,14 +63,15 @@ mod colour_plumbing {
     use crate::render::resource::{ResourceBuilder, ResourceId, TextureAccess};
     use crate::render::shader::registry::ShaderRegistry;
     use crate::timeline::rational::Rational;
-    use crate::timeline::source::{
-        ColorInfo, ColorRange, DecodedFrameMeta, MatrixCoefficients,
-    };
+    use crate::timeline::source::{ColorInfo, ColorRange, DecodedFrameMeta, MatrixCoefficients};
     use half::f16;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    const TB: Rational = Rational { num: 1, den: 90_000 };
+    const TB: Rational = Rational {
+        num: 1,
+        den: 90_000,
+    };
     const FPS: Rational = Rational { num: 30, den: 1 };
 
     /// 320x240: small enough to encode in well under a second, both dimensions
@@ -89,11 +90,11 @@ mod colour_plumbing {
     /// error visible: black, white and grey decode identically under BT.601 and
     /// BT.709, so a pattern of greys could not detect this bug at all.
     const PATCHES: [(&str, [u8; 3]); 6] = [
-        ("black",    [0, 0, 0]),
-        ("white",    [255, 255, 255]),
-        ("red",      [255, 0, 0]),
-        ("green",    [0, 255, 0]),
-        ("blue",     [0, 0, 255]),
+        ("black", [0, 0, 0]),
+        ("white", [255, 255, 255]),
+        ("red", [255, 0, 0]),
+        ("green", [0, 255, 0]),
+        ("blue", [0, 0, 255]),
         ("50% gray", [128, 128, 128]),
     ];
 
@@ -148,22 +149,22 @@ mod colour_plumbing {
         color.range = ColorRange::Limited;
 
         ExportJob {
-            output_path:    path,
-            container:      Container::Mp4,
-            video_codec:    VideoCodec::H264,
-            audio_codec:    AudioCodec::Aac,
-            quality:        VideoQuality::Crf(1),
-            audio_bitrate:  128_000,
-            pts_in:         0,
-            pts_out:        frames * (TB.den / FPS.num),
-            width:          W,
-            height:         H,
-            frame_rate:     FPS,
-            project_tb:     TB,
+            output_path: path,
+            container: Container::Mp4,
+            video_codec: VideoCodec::H264,
+            audio_codec: AudioCodec::Aac,
+            quality: VideoQuality::Crf(1),
+            audio_bitrate: 128_000,
+            pts_in: 0,
+            pts_out: frames * (TB.den / FPS.num),
+            width: W,
+            height: H,
+            frame_rate: FPS,
+            project_tb: TB,
             render_threads: 1,
-            cpu_preset:     CpuPreset::Medium,
-            output_color:   color,
-            hdr10:          None,
+            cpu_preset: CpuPreset::Medium,
+            output_color: color,
+            hdr10: None,
         }
     }
 
@@ -190,8 +191,14 @@ mod colour_plumbing {
         );
         let audio = AudioMuxEncoder::open(&job).expect("failed to open the fixture audio encoder");
 
-        let video_tb = AVRational { num: FPS.den as i32, den: FPS.num as i32 };
-        let audio_tb = AVRational { num: 1, den: 48_000 };
+        let video_tb = AVRational {
+            num: FPS.den as i32,
+            den: FPS.num as i32,
+        };
+        let audio_tb = AVRational {
+            num: 1,
+            den: 48_000,
+        };
         let muxer = Muxer::open(&job, &backend, &audio, video_tb, audio_tb)
             .expect("failed to open the fixture muxer");
 
@@ -218,7 +225,9 @@ mod colour_plumbing {
                 .expect("fixture muxer rejected a flushed packet");
         };
         backend.flush(&mut sink).expect("fixture flush failed");
-        muxer.finalise_sync().expect("fixture muxer finalise failed");
+        muxer
+            .finalise_sync()
+            .expect("fixture muxer finalise failed");
 
         let size = std::fs::metadata(path)
             .expect("fixture file was not created")
@@ -236,9 +245,9 @@ mod colour_plumbing {
         /// Exactly what `Decoder::decode_into` wrote — handed to
         /// `YuvUploadNode::upload_frame` unmodified, as the production upload path
         /// does with the slot-pool buffer.
-        buf:    Vec<u8>,
-        meta:   DecodedFrameMeta,
-        width:  u32,
+        buf: Vec<u8>,
+        meta: DecodedFrameMeta,
+        width: u32,
         height: u32,
     }
 
@@ -287,9 +296,9 @@ mod colour_plumbing {
                 Ok(Some(pkt)) => {
                     if let Ok(Some(frame)) = decoder.decode_into(&pkt, &mut buf, None) {
                         decoded = Some(Decoded {
-                            buf:    buf.clone(),
-                            meta:   frame.meta,
-                            width:  frame.width,
+                            buf: buf.clone(),
+                            meta: frame.meta,
+                            width: frame.width,
                             height: frame.height,
                         });
                     }
@@ -306,9 +315,9 @@ mod colour_plumbing {
             match decoder.drain_into(&mut buf) {
                 Ok(Some(frame)) => {
                     decoded = Some(Decoded {
-                        buf:    buf.clone(),
-                        meta:   frame.meta,
-                        width:  frame.width,
+                        buf: buf.clone(),
+                        meta: frame.meta,
+                        width: frame.width,
                         height: frame.height,
                     });
                 }
@@ -319,7 +328,8 @@ mod colour_plumbing {
 
         let decoded = decoded.expect("the fixture produced no decoded frame");
         assert_eq!(
-            (decoded.width, decoded.height), (W, H),
+            (decoded.width, decoded.height),
+            (W, H),
             "decoded frame size does not match the fixture"
         );
         assert!(
@@ -362,20 +372,24 @@ mod colour_plumbing {
             let src = ctx.get(self.src);
             encoder.copy_texture_to_buffer(
                 wgpu::ImageCopyTexture {
-                    texture:   src.texture,
+                    texture: src.texture,
                     mip_level: 0,
-                    origin:    wgpu::Origin3d::ZERO,
-                    aspect:    wgpu::TextureAspect::All,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::ImageCopyBuffer {
                     buffer: &self.buf,
                     layout: wgpu::ImageDataLayout {
-                        offset:         0,
-                        bytes_per_row:  Some(W * 8),
+                        offset: 0,
+                        bytes_per_row: Some(W * 8),
                         rows_per_image: Some(H),
                     },
                 },
-                wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
             );
         }
     }
@@ -390,11 +404,11 @@ mod colour_plumbing {
     /// compile_export_graph`) always pass `clip.frame_meta.color`; the node
     /// construction here mirrors them argument for argument.
     fn render_yuv_to_rgb(
-        device:  &GpuDevice,
+        device: &GpuDevice,
         shaders: &ShaderRegistry,
         compute: &ComputePipelineCache,
         decoded: &Decoded,
-        color:   ColorInfo,
+        color: ColorInfo,
     ) -> Vec<[u8; 3]> {
         let layout = decoded.meta.layout;
 
@@ -405,9 +419,20 @@ mod colour_plumbing {
         let rgba_id = ResourceId::next(&mut id_counter);
 
         let upload = YuvUploadNode::new_with_layout(
-            device, 0, decoded.width, decoded.height, y_id, uv_id, layout,
+            device,
+            0,
+            decoded.width,
+            decoded.height,
+            y_id,
+            uv_id,
+            layout,
         );
-        upload.upload_frame(&decoded.buf, layout.semi_planar, decoded.width, decoded.height);
+        upload.upload_frame(
+            &decoded.buf,
+            layout.semi_planar,
+            decoded.width,
+            decoded.height,
+        );
         compiler.add_node(Box::new(upload));
 
         compiler.add_node(Box::new(YuvToRgbNode::new_with_layout(
@@ -425,13 +450,18 @@ mod colour_plumbing {
 
         let out = Arc::new(device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("colour_plumbing_readback"),
-            size:  (W * H * 8) as u64,
+            size: (W * H * 8) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         }));
-        compiler.add_node(Box::new(ReadbackNode { src: rgba_id, buf: Arc::clone(&out) }));
+        compiler.add_node(Box::new(ReadbackNode {
+            src: rgba_id,
+            buf: Arc::clone(&out),
+        }));
 
-        let graph = compiler.compile(W, H).expect("YUV→RGB graph failed to compile");
+        let graph = compiler
+            .compile(W, H)
+            .expect("YUV→RGB graph failed to compile");
         let frame = FrameState::test_empty(W, H);
         let mut encoder = device.begin_frame();
         graph.execute(&mut encoder, device, &frame);
@@ -552,8 +582,7 @@ mod colour_plumbing {
 
         let capability = InteropCapability::probe(device);
         let cuda = crate::tests::shared_cuda_ctx(&capability);
-        let targets =
-            InteropDecodeTargets::with_context(Arc::clone(device), capability, cuda);
+        let targets = InteropDecodeTargets::with_context(Arc::clone(device), capability, cuda);
         if !targets.is_available() {
             eprintln!("[colour_plumbing] SKIP: CUDA interop is unavailable on this host");
             return None;
@@ -609,7 +638,11 @@ mod colour_plumbing {
         compute: &ComputePipelineCache,
         frame_in: &crate::io::interop_decode::InteropFrame,
         color: ColorInfo,
-    ) -> (Vec<[u8; 3]>, Vec<String>, crate::render::resource::PoolStats) {
+    ) -> (
+        Vec<[u8; 3]>,
+        Vec<String>,
+        crate::render::resource::PoolStats,
+    ) {
         use crate::render::resource::ImportedResources;
         use crate::scheduler::frame_scheduler::FrameScheduler;
 
@@ -642,7 +675,10 @@ mod colour_plumbing {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         }));
-        compiler.add_node(Box::new(ReadbackNode { src: rgba_id, buf: Arc::clone(&out) }));
+        compiler.add_node(Box::new(ReadbackNode {
+            src: rgba_id,
+            buf: Arc::clone(&out),
+        }));
 
         let graph = compiler
             .compile(W, H)
@@ -805,20 +841,23 @@ mod colour_plumbing {
              8-bit source through"
         );
         assert_eq!(
-            (frame.width, frame.height), (W, H),
+            (frame.width, frame.height),
+            (W, H),
             "the decoded frame is not the fixture's size"
         );
 
         // THE CLAIM: the file's own matrix survived the bypass.
         assert_eq!(
-            frame.meta.color.matrix, MatrixCoefficients::Bt601,
+            frame.meta.color.matrix,
+            MatrixCoefficients::Bt601,
             "the interop path reported matrix {:?} for a file tagged BT.601 — the \
              colour metadata is dropped when `YuvUploadNode` is bypassed, which is \
              exactly the failure AGENTS.md gotcha 11 describes",
             frame.meta.color.matrix
         );
         assert_eq!(
-            frame.meta.color.effective_range(), ColorRange::Limited,
+            frame.meta.color.effective_range(),
+            ColorRange::Limited,
             "expected limited range, got {:?}",
             frame.meta.color.effective_range()
         );
@@ -952,7 +991,8 @@ mod colour_plumbing {
                 decoded.meta.color.matrix
             );
             assert_eq!(
-                decoded.meta.color.effective_range(), ColorRange::Limited,
+                decoded.meta.color.effective_range(),
+                ColorRange::Limited,
                 "{label}: expected limited range, got {:?}",
                 decoded.meta.color.effective_range()
             );
@@ -990,7 +1030,8 @@ mod colour_plumbing {
                 decoded.meta.layout.semi_planar,
             );
             assert_eq!(
-                bytemuck::bytes_of(got), bytemuck::bytes_of(&want),
+                bytemuck::bytes_of(got),
+                bytemuck::bytes_of(&want),
                 "{label}: the node's push-constant block differs from the one the \
                  decoded metadata implies"
             );
@@ -998,7 +1039,9 @@ mod colour_plumbing {
                 (got.luma_offset - 16.0 / 255.0).abs() < 1e-4
                     && (got.luma_scale - 255.0 / 219.0).abs() < 1e-3,
                 "{label}: limited-range luma constants are wrong: offset {}, \
-                 scale {}", got.luma_offset, got.luma_scale
+                 scale {}",
+                got.luma_offset,
+                got.luma_scale
             );
             assert!(
                 (got.sample_scale - 1.0).abs() < 1e-6,
@@ -1031,7 +1074,8 @@ mod colour_plumbing {
         write_source_video(&path, MatrixCoefficients::Bt601, 4);
         let decoded = decode_first_frame(&path);
         assert_eq!(
-            decoded.meta.color.matrix, MatrixCoefficients::Bt601,
+            decoded.meta.color.matrix,
+            MatrixCoefficients::Bt601,
             "fixture is not tagged BT.601"
         );
 
@@ -1073,7 +1117,9 @@ mod colour_plumbing {
         // separates "the metadata is wrong" from "the shader disagrees with the
         // maths we unit-tested".
         let conversion = YuvConversion::new(
-            decoded.meta.color, decoded.width, decoded.height,
+            decoded.meta.color,
+            decoded.width,
+            decoded.height,
             decoded.meta.layout.semi_planar,
         );
         for (i, (name, _)) in PATCHES.iter().enumerate() {
@@ -1166,8 +1212,7 @@ mod colour_plumbing {
         );
 
         let grey_y = 5 * ph + ph / 2;
-        let grey_delta =
-            (bt601.luma(x, grey_y) as i32 - bt709.luma(x, grey_y) as i32).abs();
+        let grey_delta = (bt601.luma(x, grey_y) as i32 - bt709.luma(x, grey_y) as i32).abs();
         assert!(
             grey_delta <= 2,
             "the fixtures differ by {grey_delta} luma levels on the grey band, \

@@ -227,8 +227,10 @@ fn draw_inner(
             state.volume = project.clips.volume_at(idx) * 100.0;
             state.pan = project.clips.pan_at(idx) * 100.0;
             state.audio_muted = project.clips.audio_muted_at(idx);
-            state.fade_in_ms = (project.clips.fade_in_pts_at(idx) as f64 * 1000.0 / 90_000.0) as f32;
-            state.fade_out_ms = (project.clips.fade_out_pts_at(idx) as f64 * 1000.0 / 90_000.0) as f32;
+            state.fade_in_ms =
+                (project.clips.fade_in_pts_at(idx) as f64 * 1000.0 / 90_000.0) as f32;
+            state.fade_out_ms =
+                (project.clips.fade_out_pts_at(idx) as f64 * 1000.0 / 90_000.0) as f32;
             state.speed = project.clips.speed_at(idx);
             state.blend_mode = project.clips.blend_mode_at(idx);
             let crop = project.clips.crop_at(idx);
@@ -264,7 +266,13 @@ fn draw_inner(
             // Load text clip properties
             match project.clips.kind_at(idx) {
                 nexir::timeline::store::ClipKind::Text {
-                    text, font_size, color, stroke_color, stroke_width, background_color, bg_padding
+                    text,
+                    font_size,
+                    color,
+                    stroke_color,
+                    stroke_width,
+                    background_color,
+                    bg_padding,
                 } => {
                     state.text_content = text.clone();
                     state.font_size = *font_size;
@@ -307,31 +315,81 @@ fn draw_inner(
 
         let clip_id = project.clips.clip_id_at(idx);
         let kf = project.clips.keyframes();
-        if let Some(v) = kf.eval(clip_id, AnimParam::Scale, playhead_pts) { state.scale = v; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::PositionX, playhead_pts) { state.pos_x = v; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::PositionY, playhead_pts) { state.pos_y = v; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::Rotation, playhead_pts) { state.rotation = v.to_degrees(); }
-        if let Some(v) = kf.eval(clip_id, AnimParam::Opacity, playhead_pts) { state.opacity = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::CropLeft, playhead_pts) { state.crop_left = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::CropTop, playhead_pts) { state.crop_top = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::CropRight, playhead_pts) { state.crop_right = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::CropBottom, playhead_pts) { state.crop_bottom = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::CropFeather, playhead_pts) { state.crop_feather = v; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::Brightness, playhead_pts) { state.brightness = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::Contrast, playhead_pts) { state.contrast = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::Saturation, playhead_pts) { state.saturation = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::HueShift, playhead_pts) { state.hue = v; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::BlurRadius, playhead_pts) { state.blur_radius = v; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::BlurSigma, playhead_pts) { state.blur_sigma = v; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::SharpenAmount, playhead_pts) { state.sharpen_amount = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::VignetteIntensity, playhead_pts) { state.vignette_intensity = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::VignetteRadius, playhead_pts) { state.vignette_radius = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::VignetteSoftness, playhead_pts) { state.vignette_softness = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::VignetteRoundness, playhead_pts) { state.vignette_roundness = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::ChromaKeyTolerance, playhead_pts) { state.chroma_key_tolerance = v; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::ChromaKeySoftness, playhead_pts) { state.chroma_key_softness = v; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::Volume, playhead_pts) { state.volume = v * 100.0; }
-        if let Some(v) = kf.eval(clip_id, AnimParam::Pan, playhead_pts) { state.pan = v * 100.0; }
+        if let Some(v) = kf.eval(clip_id, AnimParam::Scale, playhead_pts) {
+            state.scale = v;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::PositionX, playhead_pts) {
+            state.pos_x = v;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::PositionY, playhead_pts) {
+            state.pos_y = v;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::Rotation, playhead_pts) {
+            state.rotation = v.to_degrees();
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::Opacity, playhead_pts) {
+            state.opacity = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::CropLeft, playhead_pts) {
+            state.crop_left = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::CropTop, playhead_pts) {
+            state.crop_top = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::CropRight, playhead_pts) {
+            state.crop_right = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::CropBottom, playhead_pts) {
+            state.crop_bottom = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::CropFeather, playhead_pts) {
+            state.crop_feather = v;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::Brightness, playhead_pts) {
+            state.brightness = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::Contrast, playhead_pts) {
+            state.contrast = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::Saturation, playhead_pts) {
+            state.saturation = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::HueShift, playhead_pts) {
+            state.hue = v;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::BlurRadius, playhead_pts) {
+            state.blur_radius = v;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::BlurSigma, playhead_pts) {
+            state.blur_sigma = v;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::SharpenAmount, playhead_pts) {
+            state.sharpen_amount = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::VignetteIntensity, playhead_pts) {
+            state.vignette_intensity = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::VignetteRadius, playhead_pts) {
+            state.vignette_radius = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::VignetteSoftness, playhead_pts) {
+            state.vignette_softness = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::VignetteRoundness, playhead_pts) {
+            state.vignette_roundness = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::ChromaKeyTolerance, playhead_pts) {
+            state.chroma_key_tolerance = v;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::ChromaKeySoftness, playhead_pts) {
+            state.chroma_key_softness = v;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::Volume, playhead_pts) {
+            state.volume = v * 100.0;
+        }
+        if let Some(v) = kf.eval(clip_id, AnimParam::Pan, playhead_pts) {
+            state.pan = v * 100.0;
+        }
     }
 
     draw_master_audio_effects(ui, project, history);
@@ -422,17 +480,25 @@ fn draw_inner(
                         .spacing([8.0, 6.0])
                         .show(ui, |ui| {
                             ui.label("Content");
-                            text_changed |= ui.text_edit_singleline(&mut state.text_content).changed();
+                            text_changed |=
+                                ui.text_edit_singleline(&mut state.text_content).changed();
                             ui.end_row();
 
                             ui.label("Font Size");
                             text_changed |= ui
-                                .add(egui::Slider::new(&mut state.font_size, 10.0..=200.0).suffix("pt"))
+                                .add(
+                                    egui::Slider::new(&mut state.font_size, 10.0..=200.0)
+                                        .suffix("pt"),
+                                )
                                 .changed();
                             ui.end_row();
 
                             ui.label("Color");
-                            let mut rgb = [state.text_color[0], state.text_color[1], state.text_color[2]];
+                            let mut rgb = [
+                                state.text_color[0],
+                                state.text_color[1],
+                                state.text_color[2],
+                            ];
                             if ui.color_edit_button_rgb(&mut rgb).changed() {
                                 state.text_color = [rgb[0], rgb[1], rgb[2], state.text_color[3]];
                                 text_changed = true;
@@ -453,7 +519,10 @@ fn draw_inner(
 
                                 ui.label("  Width");
                                 text_changed |= ui
-                                    .add(egui::Slider::new(&mut state.stroke_width, 0.5..=20.0).suffix("px"))
+                                    .add(
+                                        egui::Slider::new(&mut state.stroke_width, 0.5..=20.0)
+                                            .suffix("px"),
+                                    )
                                     .changed();
                                 ui.end_row();
                             }
@@ -465,14 +534,20 @@ fn draw_inner(
 
                             if state.bg_enabled {
                                 ui.label("  Color");
-                                if ui.color_edit_button_rgba_unmultiplied(&mut state.bg_color).changed() {
+                                if ui
+                                    .color_edit_button_rgba_unmultiplied(&mut state.bg_color)
+                                    .changed()
+                                {
                                     text_changed = true;
                                 }
                                 ui.end_row();
 
                                 ui.label("  Padding");
                                 text_changed |= ui
-                                    .add(egui::Slider::new(&mut state.bg_padding, 0.0..=100.0).suffix("px"))
+                                    .add(
+                                        egui::Slider::new(&mut state.bg_padding, 0.0..=100.0)
+                                            .suffix("px"),
+                                    )
                                     .changed();
                                 ui.end_row();
                             }
@@ -480,23 +555,31 @@ fn draw_inner(
                 });
                 if text_changed {
                     history.record(project);
-                    project.clips.set_kind_at(idx, nexir::timeline::store::ClipKind::Text {
-                        text: state.text_content.clone(),
-                        font_size: state.font_size,
-                        color: state.text_color,
-                        stroke_color: if state.stroke_enabled {
-                            Some([state.stroke_color[0], state.stroke_color[1], state.stroke_color[2], 1.0])
-                        } else {
-                            None
+                    project.clips.set_kind_at(
+                        idx,
+                        nexir::timeline::store::ClipKind::Text {
+                            text: state.text_content.clone(),
+                            font_size: state.font_size,
+                            color: state.text_color,
+                            stroke_color: if state.stroke_enabled {
+                                Some([
+                                    state.stroke_color[0],
+                                    state.stroke_color[1],
+                                    state.stroke_color[2],
+                                    1.0,
+                                ])
+                            } else {
+                                None
+                            },
+                            stroke_width: state.stroke_width,
+                            background_color: if state.bg_enabled {
+                                Some(state.bg_color)
+                            } else {
+                                None
+                            },
+                            bg_padding: state.bg_padding,
                         },
-                        stroke_width: state.stroke_width,
-                        background_color: if state.bg_enabled {
-                            Some(state.bg_color)
-                        } else {
-                            None
-                        },
-                        bg_padding: state.bg_padding,
-                    });
+                    );
                 }
                 ui.add_space(6.0);
             }
@@ -513,71 +596,178 @@ fn draw_inner(
                     .spacing([8.0, 6.0])
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            transform_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::Scale, playhead_pts, state.scale, history);
+                            transform_changed |= keyframe_toggle_button(
+                                ui,
+                                project,
+                                clip_id,
+                                AnimParam::Scale,
+                                playhead_pts,
+                                state.scale,
+                                history,
+                            );
                             ui.label("Scale");
                         });
-                        let scale_resp = ui.add(egui::Slider::new(&mut state.scale, 0.1..=5.0).suffix("x"));
+                        let scale_resp =
+                            ui.add(egui::Slider::new(&mut state.scale, 0.1..=5.0).suffix("x"));
                         if scale_resp.changed() {
                             transform_changed = true;
-                            if project.clips.keyframes().has_keyframes(clip_id, AnimParam::Scale) {
+                            if project
+                                .clips
+                                .keyframes()
+                                .has_keyframes(clip_id, AnimParam::Scale)
+                            {
                                 history.record(project);
-                                project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::Scale, playhead_pts, state.scale, InterpMode::Linear);
+                                project.clips.keyframes_mut().set_keyframe(
+                                    clip_id,
+                                    AnimParam::Scale,
+                                    playhead_pts,
+                                    state.scale,
+                                    InterpMode::Linear,
+                                );
                             }
                         }
                         ui.end_row();
 
                         ui.horizontal(|ui| {
-                            transform_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::PositionX, playhead_pts, state.pos_x, history);
+                            transform_changed |= keyframe_toggle_button(
+                                ui,
+                                project,
+                                clip_id,
+                                AnimParam::PositionX,
+                                playhead_pts,
+                                state.pos_x,
+                                history,
+                            );
                             ui.label("Position X");
                         });
-                        let px_resp = ui.add(egui::Slider::new(&mut state.pos_x, -(project.settings.width as f32)..=(project.settings.width as f32)).suffix("px"));
+                        let px_resp = ui.add(
+                            egui::Slider::new(
+                                &mut state.pos_x,
+                                -(project.settings.width as f32)..=(project.settings.width as f32),
+                            )
+                            .suffix("px"),
+                        );
                         if px_resp.changed() {
                             transform_changed = true;
-                            if project.clips.keyframes().has_keyframes(clip_id, AnimParam::PositionX) {
+                            if project
+                                .clips
+                                .keyframes()
+                                .has_keyframes(clip_id, AnimParam::PositionX)
+                            {
                                 history.record(project);
-                                project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::PositionX, playhead_pts, state.pos_x, InterpMode::Linear);
+                                project.clips.keyframes_mut().set_keyframe(
+                                    clip_id,
+                                    AnimParam::PositionX,
+                                    playhead_pts,
+                                    state.pos_x,
+                                    InterpMode::Linear,
+                                );
                             }
                         }
                         ui.end_row();
 
                         ui.horizontal(|ui| {
-                            transform_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::PositionY, playhead_pts, state.pos_y, history);
+                            transform_changed |= keyframe_toggle_button(
+                                ui,
+                                project,
+                                clip_id,
+                                AnimParam::PositionY,
+                                playhead_pts,
+                                state.pos_y,
+                                history,
+                            );
                             ui.label("Position Y");
                         });
-                        let py_resp = ui.add(egui::Slider::new(&mut state.pos_y, -(project.settings.height as f32)..=(project.settings.height as f32)).suffix("px"));
+                        let py_resp = ui.add(
+                            egui::Slider::new(
+                                &mut state.pos_y,
+                                -(project.settings.height as f32)
+                                    ..=(project.settings.height as f32),
+                            )
+                            .suffix("px"),
+                        );
                         if py_resp.changed() {
                             transform_changed = true;
-                            if project.clips.keyframes().has_keyframes(clip_id, AnimParam::PositionY) {
+                            if project
+                                .clips
+                                .keyframes()
+                                .has_keyframes(clip_id, AnimParam::PositionY)
+                            {
                                 history.record(project);
-                                project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::PositionY, playhead_pts, state.pos_y, InterpMode::Linear);
+                                project.clips.keyframes_mut().set_keyframe(
+                                    clip_id,
+                                    AnimParam::PositionY,
+                                    playhead_pts,
+                                    state.pos_y,
+                                    InterpMode::Linear,
+                                );
                             }
                         }
                         ui.end_row();
 
                         ui.horizontal(|ui| {
-                            transform_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::Rotation, playhead_pts, state.rotation.to_radians(), history);
+                            transform_changed |= keyframe_toggle_button(
+                                ui,
+                                project,
+                                clip_id,
+                                AnimParam::Rotation,
+                                playhead_pts,
+                                state.rotation.to_radians(),
+                                history,
+                            );
                             ui.label("Rotation");
                         });
-                        let rot_resp = ui.add(egui::Slider::new(&mut state.rotation, -180.0..=180.0).suffix("°"));
+                        let rot_resp = ui.add(
+                            egui::Slider::new(&mut state.rotation, -180.0..=180.0).suffix("°"),
+                        );
                         if rot_resp.changed() {
                             transform_changed = true;
-                            if project.clips.keyframes().has_keyframes(clip_id, AnimParam::Rotation) {
+                            if project
+                                .clips
+                                .keyframes()
+                                .has_keyframes(clip_id, AnimParam::Rotation)
+                            {
                                 history.record(project);
-                                project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::Rotation, playhead_pts, state.rotation.to_radians(), InterpMode::Linear);
+                                project.clips.keyframes_mut().set_keyframe(
+                                    clip_id,
+                                    AnimParam::Rotation,
+                                    playhead_pts,
+                                    state.rotation.to_radians(),
+                                    InterpMode::Linear,
+                                );
                             }
                         }
                         ui.end_row();
 
                         ui.horizontal(|ui| {
-                            opacity_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::Opacity, playhead_pts, state.opacity / 100.0, history);
+                            opacity_changed |= keyframe_toggle_button(
+                                ui,
+                                project,
+                                clip_id,
+                                AnimParam::Opacity,
+                                playhead_pts,
+                                state.opacity / 100.0,
+                                history,
+                            );
                             ui.label("Opacity");
                         });
-                        let op_resp = ui.add(egui::Slider::new(&mut state.opacity, 0.0..=100.0).suffix("%"));
+                        let op_resp =
+                            ui.add(egui::Slider::new(&mut state.opacity, 0.0..=100.0).suffix("%"));
                         if op_resp.changed() {
                             opacity_changed = true;
-                            if project.clips.keyframes().has_keyframes(clip_id, AnimParam::Opacity) {
+                            if project
+                                .clips
+                                .keyframes()
+                                .has_keyframes(clip_id, AnimParam::Opacity)
+                            {
                                 history.record(project);
-                                project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::Opacity, playhead_pts, state.opacity / 100.0, InterpMode::Linear);
+                                project.clips.keyframes_mut().set_keyframe(
+                                    clip_id,
+                                    AnimParam::Opacity,
+                                    playhead_pts,
+                                    state.opacity / 100.0,
+                                    InterpMode::Linear,
+                                );
                             }
                         }
                         ui.end_row();
@@ -588,7 +778,10 @@ fn draw_inner(
                             .selected_text(state.blend_mode.label())
                             .show_ui(ui, |ui| {
                                 for &mode in BlendMode::all() {
-                                    if ui.selectable_value(&mut state.blend_mode, mode, mode.label()).clicked() {
+                                    if ui
+                                        .selectable_value(&mut state.blend_mode, mode, mode.label())
+                                        .clicked()
+                                    {
                                         blend_changed = true;
                                     }
                                 }
@@ -605,71 +798,170 @@ fn draw_inner(
                         .spacing([8.0, 6.0])
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                crop_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::CropLeft, playhead_pts, state.crop_left / 100.0, history);
+                                crop_changed |= keyframe_toggle_button(
+                                    ui,
+                                    project,
+                                    clip_id,
+                                    AnimParam::CropLeft,
+                                    playhead_pts,
+                                    state.crop_left / 100.0,
+                                    history,
+                                );
                                 ui.label("Left");
                             });
-                            let cl_resp = ui.add(egui::Slider::new(&mut state.crop_left, 0.0..=100.0).suffix("%"));
+                            let cl_resp = ui.add(
+                                egui::Slider::new(&mut state.crop_left, 0.0..=100.0).suffix("%"),
+                            );
                             if cl_resp.changed() {
                                 crop_changed = true;
-                                if project.clips.keyframes().has_keyframes(clip_id, AnimParam::CropLeft) {
+                                if project
+                                    .clips
+                                    .keyframes()
+                                    .has_keyframes(clip_id, AnimParam::CropLeft)
+                                {
                                     history.record(project);
-                                    project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::CropLeft, playhead_pts, state.crop_left / 100.0, InterpMode::Linear);
+                                    project.clips.keyframes_mut().set_keyframe(
+                                        clip_id,
+                                        AnimParam::CropLeft,
+                                        playhead_pts,
+                                        state.crop_left / 100.0,
+                                        InterpMode::Linear,
+                                    );
                                 }
                             }
                             ui.end_row();
 
                             ui.horizontal(|ui| {
-                                crop_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::CropTop, playhead_pts, state.crop_top / 100.0, history);
+                                crop_changed |= keyframe_toggle_button(
+                                    ui,
+                                    project,
+                                    clip_id,
+                                    AnimParam::CropTop,
+                                    playhead_pts,
+                                    state.crop_top / 100.0,
+                                    history,
+                                );
                                 ui.label("Top");
                             });
-                            let ct_resp = ui.add(egui::Slider::new(&mut state.crop_top, 0.0..=100.0).suffix("%"));
+                            let ct_resp = ui.add(
+                                egui::Slider::new(&mut state.crop_top, 0.0..=100.0).suffix("%"),
+                            );
                             if ct_resp.changed() {
                                 crop_changed = true;
-                                if project.clips.keyframes().has_keyframes(clip_id, AnimParam::CropTop) {
+                                if project
+                                    .clips
+                                    .keyframes()
+                                    .has_keyframes(clip_id, AnimParam::CropTop)
+                                {
                                     history.record(project);
-                                    project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::CropTop, playhead_pts, state.crop_top / 100.0, InterpMode::Linear);
+                                    project.clips.keyframes_mut().set_keyframe(
+                                        clip_id,
+                                        AnimParam::CropTop,
+                                        playhead_pts,
+                                        state.crop_top / 100.0,
+                                        InterpMode::Linear,
+                                    );
                                 }
                             }
                             ui.end_row();
 
                             ui.horizontal(|ui| {
-                                crop_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::CropRight, playhead_pts, state.crop_right / 100.0, history);
+                                crop_changed |= keyframe_toggle_button(
+                                    ui,
+                                    project,
+                                    clip_id,
+                                    AnimParam::CropRight,
+                                    playhead_pts,
+                                    state.crop_right / 100.0,
+                                    history,
+                                );
                                 ui.label("Right");
                             });
-                            let cr_resp = ui.add(egui::Slider::new(&mut state.crop_right, 0.0..=100.0).suffix("%"));
+                            let cr_resp = ui.add(
+                                egui::Slider::new(&mut state.crop_right, 0.0..=100.0).suffix("%"),
+                            );
                             if cr_resp.changed() {
                                 crop_changed = true;
-                                if project.clips.keyframes().has_keyframes(clip_id, AnimParam::CropRight) {
+                                if project
+                                    .clips
+                                    .keyframes()
+                                    .has_keyframes(clip_id, AnimParam::CropRight)
+                                {
                                     history.record(project);
-                                    project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::CropRight, playhead_pts, state.crop_right / 100.0, InterpMode::Linear);
+                                    project.clips.keyframes_mut().set_keyframe(
+                                        clip_id,
+                                        AnimParam::CropRight,
+                                        playhead_pts,
+                                        state.crop_right / 100.0,
+                                        InterpMode::Linear,
+                                    );
                                 }
                             }
                             ui.end_row();
 
                             ui.horizontal(|ui| {
-                                crop_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::CropBottom, playhead_pts, state.crop_bottom / 100.0, history);
+                                crop_changed |= keyframe_toggle_button(
+                                    ui,
+                                    project,
+                                    clip_id,
+                                    AnimParam::CropBottom,
+                                    playhead_pts,
+                                    state.crop_bottom / 100.0,
+                                    history,
+                                );
                                 ui.label("Bottom");
                             });
-                            let cb_resp = ui.add(egui::Slider::new(&mut state.crop_bottom, 0.0..=100.0).suffix("%"));
+                            let cb_resp = ui.add(
+                                egui::Slider::new(&mut state.crop_bottom, 0.0..=100.0).suffix("%"),
+                            );
                             if cb_resp.changed() {
                                 crop_changed = true;
-                                if project.clips.keyframes().has_keyframes(clip_id, AnimParam::CropBottom) {
+                                if project
+                                    .clips
+                                    .keyframes()
+                                    .has_keyframes(clip_id, AnimParam::CropBottom)
+                                {
                                     history.record(project);
-                                    project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::CropBottom, playhead_pts, state.crop_bottom / 100.0, InterpMode::Linear);
+                                    project.clips.keyframes_mut().set_keyframe(
+                                        clip_id,
+                                        AnimParam::CropBottom,
+                                        playhead_pts,
+                                        state.crop_bottom / 100.0,
+                                        InterpMode::Linear,
+                                    );
                                 }
                             }
                             ui.end_row();
 
                             ui.horizontal(|ui| {
-                                crop_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::CropFeather, playhead_pts, state.crop_feather, history);
+                                crop_changed |= keyframe_toggle_button(
+                                    ui,
+                                    project,
+                                    clip_id,
+                                    AnimParam::CropFeather,
+                                    playhead_pts,
+                                    state.crop_feather,
+                                    history,
+                                );
                                 ui.label("Feather");
                             });
-                            let cf_resp = ui.add(egui::Slider::new(&mut state.crop_feather, 0.0..=1.0));
+                            let cf_resp =
+                                ui.add(egui::Slider::new(&mut state.crop_feather, 0.0..=1.0));
                             if cf_resp.changed() {
                                 crop_changed = true;
-                                if project.clips.keyframes().has_keyframes(clip_id, AnimParam::CropFeather) {
+                                if project
+                                    .clips
+                                    .keyframes()
+                                    .has_keyframes(clip_id, AnimParam::CropFeather)
+                                {
                                     history.record(project);
-                                    project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::CropFeather, playhead_pts, state.crop_feather, InterpMode::Linear);
+                                    project.clips.keyframes_mut().set_keyframe(
+                                        clip_id,
+                                        AnimParam::CropFeather,
+                                        playhead_pts,
+                                        state.crop_feather,
+                                        InterpMode::Linear,
+                                    );
                                 }
                             }
                             ui.end_row();
@@ -743,7 +1035,15 @@ fn draw_inner(
                         ui.end_row();
 
                         ui.horizontal(|ui| {
-                            audio_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::Volume, playhead_pts, state.volume / 100.0, history);
+                            audio_changed |= keyframe_toggle_button(
+                                ui,
+                                project,
+                                clip_id,
+                                AnimParam::Volume,
+                                playhead_pts,
+                                state.volume / 100.0,
+                                history,
+                            );
                             ui.label("Volume");
                         });
                         let vol_resp = ui.add(
@@ -753,15 +1053,33 @@ fn draw_inner(
                         );
                         if vol_resp.changed() {
                             audio_changed = true;
-                            if project.clips.keyframes().has_keyframes(clip_id, AnimParam::Volume) {
+                            if project
+                                .clips
+                                .keyframes()
+                                .has_keyframes(clip_id, AnimParam::Volume)
+                            {
                                 history.record(project);
-                                project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::Volume, playhead_pts, state.volume / 100.0, InterpMode::Linear);
+                                project.clips.keyframes_mut().set_keyframe(
+                                    clip_id,
+                                    AnimParam::Volume,
+                                    playhead_pts,
+                                    state.volume / 100.0,
+                                    InterpMode::Linear,
+                                );
                             }
                         }
                         ui.end_row();
 
                         ui.horizontal(|ui| {
-                            audio_changed |= keyframe_toggle_button(ui, project, clip_id, AnimParam::Pan, playhead_pts, state.pan / 100.0, history);
+                            audio_changed |= keyframe_toggle_button(
+                                ui,
+                                project,
+                                clip_id,
+                                AnimParam::Pan,
+                                playhead_pts,
+                                state.pan / 100.0,
+                                history,
+                            );
                             ui.label("Pan");
                         });
                         let pan_resp = ui.add(
@@ -771,9 +1089,19 @@ fn draw_inner(
                         );
                         if pan_resp.changed() {
                             audio_changed = true;
-                            if project.clips.keyframes().has_keyframes(clip_id, AnimParam::Pan) {
+                            if project
+                                .clips
+                                .keyframes()
+                                .has_keyframes(clip_id, AnimParam::Pan)
+                            {
                                 history.record(project);
-                                project.clips.keyframes_mut().set_keyframe(clip_id, AnimParam::Pan, playhead_pts, state.pan / 100.0, InterpMode::Linear);
+                                project.clips.keyframes_mut().set_keyframe(
+                                    clip_id,
+                                    AnimParam::Pan,
+                                    playhead_pts,
+                                    state.pan / 100.0,
+                                    InterpMode::Linear,
+                                );
                             }
                         }
                         ui.end_row();
@@ -864,9 +1192,10 @@ fn draw_inner(
                                 let clip_id = project.clips.clip_id_at(idx);
                                 if let Some(linked_id) =
                                     crate::layout::timeline::find_linked_clip(project, clip_id)
-                                    && let Some(linked_idx) = project.clips.index_of(linked_id) {
-                                        project.clips.set_speed_at(linked_idx, state.speed);
-                                    }
+                                    && let Some(linked_idx) = project.clips.index_of(linked_id)
+                                {
+                                    project.clips.set_speed_at(linked_idx, state.speed);
+                                }
                             }
                             ui.end_row();
                         });
@@ -888,9 +1217,10 @@ fn draw_inner(
                                 let clip_id = project.clips.clip_id_at(idx);
                                 if let Some(linked_id) =
                                     crate::layout::timeline::find_linked_clip(project, clip_id)
-                                    && let Some(linked_idx) = project.clips.index_of(linked_id) {
-                                        project.clips.set_speed_at(linked_idx, preset);
-                                    }
+                                    && let Some(linked_idx) = project.clips.index_of(linked_id)
+                                {
+                                    project.clips.set_speed_at(linked_idx, preset);
+                                }
                             }
                             let _ = i; // suppress warning
                         }
@@ -915,7 +1245,7 @@ fn draw_inner(
                     ui.add_space(4.0);
                     egui::Frame::none()
                         .fill(Color32::from_rgb(24, 24, 24))
-                        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(45, 45, 45)))
+                        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(45, 45, 45)))
                         .rounding(6.0)
                         .inner_margin(egui::Margin::symmetric(12.0, 12.0))
                         .show(ui, |ui| {
@@ -1303,7 +1633,11 @@ fn draw_inner(
             }
 
             // ── Keyframe Tracks Section ───────────────────────────────────
-            if project.clips.keyframes().has_any_keyframes_for_clip(clip_id) {
+            if project
+                .clips
+                .keyframes()
+                .has_any_keyframes_for_clip(clip_id)
+            {
                 ui.add_space(6.0);
                 ui.collapsing("◆  Keyframe Tracks", |ui| {
                     for param in [
@@ -1334,8 +1668,15 @@ fn draw_inner(
                         AnimParam::Pan,
                     ] {
                         if project.clips.keyframes().has_keyframes(clip_id, param) {
-                            ui.label(RichText::new(param.label()).strong().small().color(Color32::from_rgb(0, 200, 255)));
-                            crate::layout::keyframe_editor::draw_keyframe_track_editor(ui, project, clip_id, param, history);
+                            ui.label(
+                                RichText::new(param.label())
+                                    .strong()
+                                    .small()
+                                    .color(Color32::from_rgb(0, 200, 255)),
+                            );
+                            crate::layout::keyframe_editor::draw_keyframe_track_editor(
+                                ui, project, clip_id, param, history,
+                            );
                             ui.add_space(4.0);
                         }
                     }
@@ -1370,7 +1711,9 @@ fn draw_master_audio_effects(ui: &mut Ui, project: &mut Project, history: &mut H
 
         let ids: Vec<AudioEffectId> = candidate.slots.iter().map(|slot| slot.id).collect();
         for (index, id) in ids.into_iter().enumerate() {
-            let Some(slot) = candidate.slots.get(index) else { continue; };
+            let Some(slot) = candidate.slots.get(index) else {
+                continue;
+            };
             let title = effect_label(effect_kind(&slot.effect));
             let mut remove = false;
             let mut move_up = false;
@@ -1383,38 +1726,113 @@ fn draw_master_audio_effects(ui: &mut Ui, project: &mut Project, history: &mut H
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut enabled, "");
                     ui.label(RichText::new(title).strong());
-                    if ui.small_button("↑").clicked() && index > 0 { move_up = true; }
-                    if ui.small_button("↓").clicked() && index + 1 < candidate.slots.len() { move_down = true; }
-                    if ui.small_button("Remove").clicked() { remove = true; }
+                    if ui.small_button("↑").clicked() && index > 0 {
+                        move_up = true;
+                    }
+                    if ui.small_button("↓").clicked() && index + 1 < candidate.slots.len() {
+                        move_down = true;
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        remove = true;
+                    }
                 });
 
-                if enabled != slot.enabled { slot_changed = true; }
+                if enabled != slot.enabled {
+                    slot_changed = true;
+                }
                 match &mut effect {
                     AudioEffectConfig::Compressor(config) => {
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.threshold_db, -60.0..=0.0).text("Threshold dB")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.ratio, 1.0..=20.0).text("Ratio")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.attack_ms, 0.1..=200.0).text("Attack ms")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.release_ms, 10.0..=2000.0).text("Release ms")).changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.threshold_db, -60.0..=0.0)
+                                    .text("Threshold dB"),
+                            )
+                            .changed();
+                        slot_changed |= ui
+                            .add(egui::Slider::new(&mut config.ratio, 1.0..=20.0).text("Ratio"))
+                            .changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.attack_ms, 0.1..=200.0)
+                                    .text("Attack ms"),
+                            )
+                            .changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.release_ms, 10.0..=2000.0)
+                                    .text("Release ms"),
+                            )
+                            .changed();
                     }
                     AudioEffectConfig::TruePeakLimiter(config) => {
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.ceiling_dbtp, -12.0..=0.0).text("Ceiling dBTP")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.release_ms, 20.0..=1000.0).text("Release ms")).changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.ceiling_dbtp, -12.0..=0.0)
+                                    .text("Ceiling dBTP"),
+                            )
+                            .changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.release_ms, 20.0..=1000.0)
+                                    .text("Release ms"),
+                            )
+                            .changed();
                     }
                     AudioEffectConfig::NoiseReduction(config) => {
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.threshold_above_estimate_db, -10.0..=30.0).text("Threshold dB")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.maximum_reduction_db, 0.0..=40.0).text("Max reduction dB")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.mix_ratio, 0.0..=1.0).text("Mix")).changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(
+                                    &mut config.threshold_above_estimate_db,
+                                    -10.0..=30.0,
+                                )
+                                .text("Threshold dB"),
+                            )
+                            .changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.maximum_reduction_db, 0.0..=40.0)
+                                    .text("Max reduction dB"),
+                            )
+                            .changed();
+                        slot_changed |= ui
+                            .add(egui::Slider::new(&mut config.mix_ratio, 0.0..=1.0).text("Mix"))
+                            .changed();
                     }
                     AudioEffectConfig::Reverb(config) => {
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.room_size, 0.0..=1.0).text("Room size")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.damping, 0.0..=1.0).text("Damping")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.mix_ratio, 0.0..=1.0).text("Mix")).changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.room_size, 0.0..=1.0)
+                                    .text("Room size"),
+                            )
+                            .changed();
+                        slot_changed |= ui
+                            .add(egui::Slider::new(&mut config.damping, 0.0..=1.0).text("Damping"))
+                            .changed();
+                        slot_changed |= ui
+                            .add(egui::Slider::new(&mut config.mix_ratio, 0.0..=1.0).text("Mix"))
+                            .changed();
                     }
                     AudioEffectConfig::Delay(config) => {
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.left_delay_ms, 1.0..=2000.0).text("Left ms")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.right_delay_ms, 1.0..=2000.0).text("Right ms")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.feedback, 0.0..=0.9).text("Feedback")).changed();
-                        slot_changed |= ui.add(egui::Slider::new(&mut config.mix_ratio, 0.0..=1.0).text("Mix")).changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.left_delay_ms, 1.0..=2000.0)
+                                    .text("Left ms"),
+                            )
+                            .changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.right_delay_ms, 1.0..=2000.0)
+                                    .text("Right ms"),
+                            )
+                            .changed();
+                        slot_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut config.feedback, 0.0..=0.9).text("Feedback"),
+                            )
+                            .changed();
+                        slot_changed |= ui
+                            .add(egui::Slider::new(&mut config.mix_ratio, 0.0..=1.0).text("Mix"))
+                            .changed();
                         slot_changed |= ui.checkbox(&mut config.ping_pong, "Ping-pong").changed();
                     }
                     AudioEffectConfig::LegacySoftLimiter => {
@@ -1424,11 +1842,17 @@ fn draw_master_audio_effects(ui: &mut Ui, project: &mut Project, history: &mut H
             });
 
             if remove {
-                if candidate.remove(id).is_ok() { changed = true; }
+                if candidate.remove(id).is_ok() {
+                    changed = true;
+                }
             } else if move_up {
-                if candidate.move_slot(id, index - 1).is_ok() { changed = true; }
+                if candidate.move_slot(id, index - 1).is_ok() {
+                    changed = true;
+                }
             } else if move_down {
-                if candidate.move_slot(id, index + 1).is_ok() { changed = true; }
+                if candidate.move_slot(id, index + 1).is_ok() {
+                    changed = true;
+                }
             } else if slot_changed {
                 if let Some(slot) = candidate.slot_mut(id) {
                     slot.enabled = enabled;

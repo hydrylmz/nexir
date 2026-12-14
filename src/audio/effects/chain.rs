@@ -2,12 +2,12 @@ use super::bypass::BypassedProcessor;
 use super::compressor::CompressorProcessor;
 use super::config::{AudioEffectChainConfig, AudioEffectConfig, AudioEffectId};
 use super::delay::DelayProcessor;
-use super::true_peak_limiter::TruePeakLimiterProcessor;
 use super::noise_reduction::NoiseReductionProcessor;
-use super::reverb::ReverbProcessor;
 use super::processor::{
     sanitize_sample, AudioProcessError, AudioProcessor, ProcessSpec, MAX_TAIL_FRAMES,
 };
+use super::reverb::ReverbProcessor;
+use super::true_peak_limiter::TruePeakLimiterProcessor;
 use crate::audio::audio_mixer::soft_limiter;
 
 struct ChainSlot {
@@ -784,12 +784,14 @@ mod tests {
         let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
         // Two maximum-length, high-feedback delays each estimate a multi-second
         // tail; summed they dwarf the 30 s (1,440,000-frame) aggregate ceiling.
-        let long = || AudioEffectConfig::Delay(DelayConfig {
-            left_delay_ms: 2_000.0,
-            right_delay_ms: 2_000.0,
-            feedback: 0.9,
-            ..Default::default()
-        });
+        let long = || {
+            AudioEffectConfig::Delay(DelayConfig {
+                left_delay_ms: 2_000.0,
+                right_delay_ms: 2_000.0,
+                feedback: 0.9,
+                ..Default::default()
+            })
+        };
         chain.update_slot(first, &long()).unwrap();
         chain.update_slot(second, &long()).unwrap();
         assert_eq!(chain.tail_frames(), 1_440_000);

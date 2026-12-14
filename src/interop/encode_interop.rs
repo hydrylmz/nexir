@@ -34,15 +34,13 @@
 //     `nvEncEncodePicture` with no error return.  Both `pitch` here and
 //     `NV_ENC_PIC_PARAMS::inputPitch` carry the real stride.
 
+use crate::export::job::{ExportJob, VideoCodec};
 use crate::interop::cuda_context::{CudaContext, CudaError};
 use crate::interop::external_buffer::SharedBuffer;
-use crate::interop::nv12_encode::Nv12EncodeNode;
+use crate::interop::ffi::cuda_driver::{cuCtxGetCurrent, cuCtxSetCurrent, CUcontext, CUDA_SUCCESS};
 use crate::interop::ffi::nvenc::*;
-use crate::interop::ffi::cuda_driver::{
-    cuCtxGetCurrent, cuCtxSetCurrent, CUcontext, CUDA_SUCCESS,
-};
+use crate::interop::nv12_encode::Nv12EncodeNode;
 use crate::render::device::GpuDevice;
-use crate::export::job::{ExportJob, VideoCodec};
 use std::sync::Arc;
 
 /// A wgpu compute node that repacks RGBA16Float (already tone-mapped)
@@ -66,9 +64,9 @@ use std::sync::Arc;
 /// up genuinely unused, delete it and its test together rather than leaving a
 /// second encode path that nothing exercises.
 pub struct Abgr10RepackNode {
-    pub in_rgba:       crate::render::resource::ResourceId,
-    pub out_abgr10:    crate::render::resource::ResourceId,
-    pipeline:          std::sync::Arc<wgpu::ComputePipeline>,
+    pub in_rgba: crate::render::resource::ResourceId,
+    pub out_abgr10: crate::render::resource::ResourceId,
+    pipeline: std::sync::Arc<wgpu::ComputePipeline>,
     bind_group_layout: wgpu::BindGroupLayout,
 }
 
@@ -95,70 +93,89 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 impl Abgr10RepackNode {
     pub fn new(
-        device:    &GpuDevice,
-        in_rgba:   crate::render::resource::ResourceId,
+        device: &GpuDevice,
+        in_rgba: crate::render::resource::ResourceId,
         out_abgr10: crate::render::resource::ResourceId,
     ) -> Self {
-        let bgl = device.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Abgr10Repack BGL"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::ReadOnly,
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+        let bgl = device
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Abgr10Repack BGL"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::ReadOnly,
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::R32Uint,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: wgpu::TextureFormat::R32Uint,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-            ],
-        });
+                ],
+            });
 
-        let shader = device.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Abgr10Repack"),
-            source: wgpu::ShaderSource::Wgsl(ABGR10_REPACK_WGSL.into()),
-        });
-        let pl = device.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Abgr10Repack PL"),
-            bind_group_layouts: &[&bgl],
-            push_constant_ranges: &[],
-        });
-        let pipeline = std::sync::Arc::new(device.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Abgr10Repack Pipeline"),
-            layout: Some(&pl),
-            module: &shader,
-            entry_point: "main",
-        }));
+        let shader = device
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Abgr10Repack"),
+                source: wgpu::ShaderSource::Wgsl(ABGR10_REPACK_WGSL.into()),
+            });
+        let pl = device
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Abgr10Repack PL"),
+                bind_group_layouts: &[&bgl],
+                push_constant_ranges: &[],
+            });
+        let pipeline = std::sync::Arc::new(device.device.create_compute_pipeline(
+            &wgpu::ComputePipelineDescriptor {
+                label: Some("Abgr10Repack Pipeline"),
+                layout: Some(&pl),
+                module: &shader,
+                entry_point: "main",
+            },
+        ));
 
-        Self { in_rgba, out_abgr10, pipeline, bind_group_layout: bgl }
+        Self {
+            in_rgba,
+            out_abgr10,
+            pipeline,
+            bind_group_layout: bgl,
+        }
     }
 
     pub fn record(
         &self,
-        encoder:  &mut wgpu::CommandEncoder,
-        device:   &GpuDevice,
-        in_view:  &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &GpuDevice,
+        in_view: &wgpu::TextureView,
         out_view: &wgpu::TextureView,
-        width:    u32,
-        height:   u32,
+        width: u32,
+        height: u32,
     ) {
         let bg = device.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Abgr10Repack BG"),
             layout: &self.bind_group_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(in_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(out_view) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(in_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(out_view),
+                },
             ],
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -191,14 +208,14 @@ impl std::fmt::Display for EncodeInteropError {
             write!(f, "{call} failed: {} ({s})", nvenc_status_str(s))
         };
         match self {
-            Self::ApiLoad         => write!(f, "NvEncodeAPICreateInstance failed"),
-            Self::SessionOpen(s)  => named(f, "nvEncOpenEncodeSessionEx", *s),
-            Self::Initialize(s)   => named(f, "nvEncInitializeEncoder", *s),
-            Self::Register(s)     => named(f, "nvEncRegisterResource", *s),
-            Self::Map(s)          => named(f, "nvEncMapInputResource", *s),
-            Self::Encode(s)       => named(f, "nvEncEncodePicture", *s),
-            Self::Lock(s)         => named(f, "nvEncLockBitstream", *s),
-            Self::Cuda(e)         => write!(f, "CUDA interop failed: {e:?}"),
+            Self::ApiLoad => write!(f, "NvEncodeAPICreateInstance failed"),
+            Self::SessionOpen(s) => named(f, "nvEncOpenEncodeSessionEx", *s),
+            Self::Initialize(s) => named(f, "nvEncInitializeEncoder", *s),
+            Self::Register(s) => named(f, "nvEncRegisterResource", *s),
+            Self::Map(s) => named(f, "nvEncMapInputResource", *s),
+            Self::Encode(s) => named(f, "nvEncEncodePicture", *s),
+            Self::Lock(s) => named(f, "nvEncLockBitstream", *s),
+            Self::Cuda(e) => write!(f, "CUDA interop failed: {e:?}"),
         }
     }
 }
@@ -212,9 +229,9 @@ impl std::error::Error for EncodeInteropError {}
 /// NV_ENC_PIC_PARAMS::inputTimestamp), while `dts` is a decode-order timestamp
 /// generated by [`DtsQueue`] — the two differ as soon as the encoder reorders.
 pub struct EncodedPacket {
-    pub bytes:       Vec<u8>,
-    pub pts:         i64,
-    pub dts:         i64,
+    pub bytes: Vec<u8>,
+    pub pts: i64,
+    pub dts: i64,
     /// True when NVENC reported NV_ENC_PIC_TYPE_I / _IDR for this picture, so
     /// the muxer must mark the packet as a sync sample (AV_PKT_FLAG_KEY).
     pub is_keyframe: bool,
@@ -234,7 +251,7 @@ pub struct EncodedPacket {
 #[derive(Default)]
 pub struct DtsQueue {
     submitted: std::collections::VecDeque<i64>,
-    last_dts:  Option<i64>,
+    last_dts: Option<i64>,
 }
 
 impl DtsQueue {
@@ -266,23 +283,23 @@ impl DtsQueue {
 
 /// NVENC function table loaded from the driver.
 struct NvencFunctions {
-    open_session:          functions::OpenEncodeSessionEx,
-    initialize:            functions::InitializeEncoder,
-    create_bitstream:      functions::CreateBitstreamBuffer,
-    destroy_bitstream:     functions::DestroyBitstreamBuffer,
-    register_resource:     functions::RegisterResource,
-    map_input:             functions::MapInputResource,
-    unmap_input:           functions::UnmapInputResource,
-    encode_picture:        functions::EncodePicture,
-    lock_bitstream:        functions::LockBitstream,
-    unlock_bitstream:      functions::UnlockBitstream,
-    destroy_encoder:       functions::DestroyEncoder,
-    register_async_event:  functions::RegisterAsyncEvent,
+    open_session: functions::OpenEncodeSessionEx,
+    initialize: functions::InitializeEncoder,
+    create_bitstream: functions::CreateBitstreamBuffer,
+    destroy_bitstream: functions::DestroyBitstreamBuffer,
+    register_resource: functions::RegisterResource,
+    map_input: functions::MapInputResource,
+    unmap_input: functions::UnmapInputResource,
+    encode_picture: functions::EncodePicture,
+    lock_bitstream: functions::LockBitstream,
+    unlock_bitstream: functions::UnlockBitstream,
+    destroy_encoder: functions::DestroyEncoder,
+    register_async_event: functions::RegisterAsyncEvent,
     unregister_async_event: functions::UnregisterAsyncEvent,
     /// nvEncGetEncodePresetConfigEx (vtable slot 40).  `None` when the driver's
     /// function table has a null there, in which case the encoder falls back to
     /// initialising with `encodeConfig = NULL` (preset defaults).
-    get_preset_config_ex:  Option<functions::GetPresetConfigEx>,
+    get_preset_config_ex: Option<functions::GetPresetConfigEx>,
 }
 
 /// How many frames may be in flight inside NVENC at once (P1.1).
@@ -306,56 +323,56 @@ struct EncodeSlot {
     /// compute passes) together with its CUDA import.  A single
     /// `D3D12_HEAP_FLAG_SHARED` resource seen from both sides — see
     /// [`SharedBuffer`].
-    shared:     SharedBuffer,
+    shared: SharedBuffer,
     /// NVENC registered resource handle for `shared`'s CUDA device pointer.
     registered: *mut std::ffi::c_void,
     /// Pre-allocated bitstream output buffer for this slot.
-    bitstream:  *mut std::ffi::c_void,
+    bitstream: *mut std::ffi::c_void,
     /// Win32 completion event for this slot (null when async mode is off).
-    event:      *mut std::ffi::c_void,
+    event: *mut std::ffi::c_void,
 }
 
 /// Holds the NVENC session and its [`NVENC_INFLIGHT_SLOTS`] interop-imported
 /// NV12 buffers.
 pub struct EncodeInterop {
-    session:               NvEncodeSession,
+    session: NvEncodeSession,
     /// The pipeline slots, indexed by the `slot` argument of
     /// [`EncodeInterop::encode_frame`].
-    slots:                 Vec<EncodeSlot>,
-    funcs:                 NvencFunctions,
-    width:                 u32,
-    height:                u32,
+    slots: Vec<EncodeSlot>,
+    funcs: NvencFunctions,
+    width: u32,
+    height: u32,
     /// Row stride of both NV12 planes, in bytes: what the shader was told to
     /// write, what the registration declared, and what every
     /// `NV_ENC_PIC_PARAMS::inputPitch` carries.  One field so the three can never
     /// disagree — a chroma plane written at one stride and read at another is the
     /// failure mode this whole step exists to avoid.
-    pitch:                 u32,
+    pitch: u32,
     /// The NVENC API major version we probed successfully; used to construct
     /// per-struct version fields for encode-time calls.
-    api_version:           u32,
+    api_version: u32,
     /// Dedicated completion event for the EOS picture, so `flush` never has to
     /// borrow a slot event that a still-in-flight frame owns.
-    eos_event:             *mut std::ffi::c_void,
+    eos_event: *mut std::ffi::c_void,
     /// Whether asynchronous NVENC encoding is active.  False means sync mode
     /// (every event handle is null and no WaitForSingleObject calls are made;
     /// `nvEncLockBitstream` blocks instead).
-    is_async:              bool,
+    is_async: bool,
     /// DTS generator: NVENC returns packets in decode order, so a decode
     /// timestamp cannot be derived from the picture's own PTS.  See [`DtsQueue`].
-    dts_queue:             DtsQueue,
+    dts_queue: DtsQueue,
     /// True when the session was initialised with an explicit NV_ENC_CONFIG
     /// pinning `frameIntervalP = 1` (no B-frames), so output order is guaranteed
     /// to match input order.  False means the driver's preset defaults are in
     /// effect and reordering is possible — the DTS queue handles both.
-    reorder_disabled:      bool,
+    reorder_disabled: bool,
     /// Backing store for the NV_ENC_CONFIG handed to `nvEncInitializeEncoder`.
     ///
     /// The driver copies the config during initialisation, so this is not read
     /// after `open` returns; it is retained only so the pointer stayed valid for
     /// the whole init call and so `reorder_disabled` can be explained in logs.
     #[allow(dead_code)]
-    preset_config:         Option<PresetConfig>,
+    preset_config: Option<PresetConfig>,
     /// Bitstream buffers holding output NVENC has accepted but this code has not
     /// locked yet, oldest first, together with the input mapping that produced
     /// each one and the completion event that signals it.
@@ -365,10 +382,10 @@ pub struct EncodeInterop {
     /// [`NVENC_INFLIGHT_SLOTS`] slots this holds up to that many entries; a slot
     /// is only reusable once its entry has been drained, which is what
     /// [`EncodeInterop::wait_for_slot`] enforces.
-    pending:               std::collections::VecDeque<PendingOutput>,
+    pending: std::collections::VecDeque<PendingOutput>,
     /// True once the EOS picture has been submitted.  No further pictures may be
     /// submitted afterwards, and a second flush is a no-op.
-    eos_sent:              bool,
+    eos_sent: bool,
     /// True once an NVENC call failed in a way that makes the session unusable.
     ///
     /// A poisoned session accepts no further pictures, flushes nothing, and —
@@ -377,7 +394,7 @@ pub struct EncodeInterop {
     /// turned a plain NVENC error into STATUS_ACCESS_VIOLATION, because they run
     /// against a session the driver has already torn down internally.  The
     /// export then fails cleanly instead of killing the process.
-    poisoned:              bool,
+    poisoned: bool,
     // -----------------------------------------------------------------------
     // KEEP THIS FIELD LAST.  Rust drops struct fields in declaration order, and
     // everything above it — the NVENC session and every `SharedBuffer` with its
@@ -405,21 +422,21 @@ pub struct EncodeInterop {
     ///    position — but keeping it last is still the honest expression of the
     ///    invariant, and costs nothing.
     #[allow(dead_code)]
-    cuda_ctx:              Arc<CudaContext>,
+    cuda_ctx: Arc<CudaContext>,
 }
 
 /// One in-flight NVENC output: the bitstream buffer to lock, the mapped input
 /// resource to release once it has been read, and (async mode) the Win32 event
 /// NVENC signals when the picture is done.
 struct PendingOutput {
-    bitstream:    *mut std::ffi::c_void,
+    bitstream: *mut std::ffi::c_void,
     mapped_input: *mut std::ffi::c_void,
     /// Completion event for this picture, or null in sync mode.  Owned by the
     /// slot, not by this entry — never closed from here.
-    event:        *mut std::ffi::c_void,
+    event: *mut std::ffi::c_void,
     /// Which pipeline slot produced this output, so `wait_for_slot` can tell
     /// whether draining one entry frees the slot it wants.
-    slot:         usize,
+    slot: usize,
 }
 
 unsafe impl Send for EncodeInterop {}
@@ -444,15 +461,12 @@ const ENCODE_WAIT_TIMEOUT_MS: u32 = 10_000;
 extern "system" {
     fn CreateEventA(
         lp_event_attributes: *mut std::ffi::c_void,
-        b_manual_reset:      i32,
-        b_initial_state:     i32,
-        lp_name:             *const std::ffi::c_char,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: *const std::ffi::c_char,
     ) -> *mut std::ffi::c_void;
 
-    fn WaitForSingleObject(
-        h_handle:         *mut std::ffi::c_void,
-        dw_milliseconds:  u32,
-    ) -> u32;
+    fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
 
     /// Signal an event.  Used only to put back a signal that a zero-timeout
     /// readiness probe consumed — see `EncodeInterop::head_is_ready`.
@@ -471,8 +485,7 @@ const NV_ENC_PIC_STRUCT_FRAME: u32 = 1;
 // must carry the minor version in bits 24..31.
 // H264 GUID: {6BC82762-4E63-4ca4-AA85-1E50F321F6BF}
 const NV_ENC_CODEC_H264_GUID: [u8; 16] = [
-    0x62, 0x27, 0xC8, 0x6B, 0x63, 0x4E, 0xa4, 0x4c,
-    0xAA, 0x85, 0x1E, 0x50, 0xF3, 0x21, 0xF6, 0xBF,
+    0x62, 0x27, 0xC8, 0x6B, 0x63, 0x4E, 0xa4, 0x4c, 0xAA, 0x85, 0x1E, 0x50, 0xF3, 0x21, 0xF6, 0xBF,
 ];
 // HEVC GUID: {790CDC88-4522-4d7b-9425-BDA9975F7603}
 //
@@ -490,8 +503,7 @@ const NV_ENC_CODEC_H264_GUID: [u8; 16] = [
 // Verified 2026-08-30: match, NV_ENC_SUCCESS, and the decoded bars exact; with
 // one nibble flipped back, UNSUPPORTED_PARAM (12).  See `nvchk/README.md`.
 const NV_ENC_CODEC_HEVC_GUID: [u8; 16] = [
-    0x88, 0xDC, 0x0C, 0x79, 0x22, 0x45, 0x7B, 0x4d,
-    0x94, 0x25, 0xBD, 0xA9, 0x97, 0x5F, 0x76, 0x03,
+    0x88, 0xDC, 0x0C, 0x79, 0x22, 0x45, 0x7B, 0x4d, 0x94, 0x25, 0xBD, 0xA9, 0x97, 0x5F, 0x76, 0x03,
 ];
 // Preset GUIDs live in `crate::interop::ffi::nvenc` (NV_ENC_PRESET_P1/P4/P7_GUID),
 // verified against the vendor header and against the list the installed driver
@@ -512,10 +524,10 @@ impl EncodeInterop {
     /// prevents from recurring.
     pub fn open(
         cuda_ctx_arc: Arc<CudaContext>,
-        device:       &GpuDevice,
-        job:          &ExportJob,
-        transport:    crate::interop::capability::InteropTransport,
-        codec:        VideoCodec,
+        device: &GpuDevice,
+        job: &ExportJob,
+        transport: crate::interop::capability::InteropTransport,
+        codec: VideoCodec,
     ) -> Result<Self, EncodeInteropError> {
         let cuda_ctx: &CudaContext = &cuda_ctx_arc;
         let fn_table_size = std::mem::size_of::<usize>() * 512;
@@ -543,7 +555,9 @@ impl EncodeInterop {
         let probed_api_version = nvenc_api_version(driver_major, driver_minor);
         log::info!(
             "[export] NVENC driver supports API {}.{} (NVENCAPI_VERSION=0x{:08x})",
-            driver_major, driver_minor, probed_api_version
+            driver_major,
+            driver_minor,
+            probed_api_version
         );
 
         unsafe {
@@ -553,7 +567,10 @@ impl EncodeInterop {
         let function_list = fn_table_raw.as_ptr() as NV_ENCODE_API_FUNCTION_LIST;
         let ret = unsafe { NvEncodeAPICreateInstance(function_list) };
         if ret != NV_ENC_SUCCESS {
-            log::error!("[export] NvEncodeAPICreateInstance failed with error code {}", ret);
+            log::error!(
+                "[export] NvEncodeAPICreateInstance failed with error code {}",
+                ret
+            );
             return Err(EncodeInteropError::ApiLoad);
         }
 
@@ -582,20 +599,20 @@ impl EncodeInterop {
         let function_list = fn_table_raw.as_ptr() as NV_ENCODE_API_FUNCTION_LIST;
         let base = function_list as *const usize;
         let funcs = unsafe {
-            let open_off              = 30usize; // nvEncOpenEncodeSessionEx
-            let init_off              = 12usize; // nvEncInitializeEncoder
-            let create_bs_off         = 15usize; // nvEncCreateBitstreamBuffer
-            let destroy_bs_off        = 16usize; // nvEncDestroyBitstreamBuffer
-            let enc_off               = 17usize; // nvEncEncodePicture
-            let lock_off              = 18usize; // nvEncLockBitstream
-            let unlock_off            = 19usize; // nvEncUnlockBitstream
-            let reg_async_off         = 24usize; // nvEncRegisterAsyncEvent
-            let unreg_async_off       = 25usize; // nvEncUnregisterAsyncEvent
-            let map_off               = 26usize; // nvEncMapInputResource
-            let unmap_off             = 27usize; // nvEncUnmapInputResource
-            let destroy_off           = 28usize; // nvEncDestroyEncoder
-            let reg_off               = 31usize; // nvEncRegisterResource
-            let preset_cfg_ex_off     = 40usize; // nvEncGetEncodePresetConfigEx
+            let open_off = 30usize; // nvEncOpenEncodeSessionEx
+            let init_off = 12usize; // nvEncInitializeEncoder
+            let create_bs_off = 15usize; // nvEncCreateBitstreamBuffer
+            let destroy_bs_off = 16usize; // nvEncDestroyBitstreamBuffer
+            let enc_off = 17usize; // nvEncEncodePicture
+            let lock_off = 18usize; // nvEncLockBitstream
+            let unlock_off = 19usize; // nvEncUnlockBitstream
+            let reg_async_off = 24usize; // nvEncRegisterAsyncEvent
+            let unreg_async_off = 25usize; // nvEncUnregisterAsyncEvent
+            let map_off = 26usize; // nvEncMapInputResource
+            let unmap_off = 27usize; // nvEncUnmapInputResource
+            let destroy_off = 28usize; // nvEncDestroyEncoder
+            let reg_off = 31usize; // nvEncRegisterResource
+            let preset_cfg_ex_off = 40usize; // nvEncGetEncodePresetConfigEx
 
             let preset_cfg_ex_raw = *base.add(preset_cfg_ex_off);
             let get_preset_config_ex = if preset_cfg_ex_raw == 0 {
@@ -605,35 +622,44 @@ impl EncodeInterop {
                 );
                 None
             } else {
-                Some(std::mem::transmute::<usize, functions::GetPresetConfigEx>(preset_cfg_ex_raw))
+                Some(std::mem::transmute::<usize, functions::GetPresetConfigEx>(
+                    preset_cfg_ex_raw,
+                ))
             };
 
             NvencFunctions {
-                open_session:           std::mem::transmute(*base.add(open_off)),
-                initialize:             std::mem::transmute(*base.add(init_off)),
-                create_bitstream:       std::mem::transmute(*base.add(create_bs_off)),
-                destroy_bitstream:      std::mem::transmute(*base.add(destroy_bs_off)),
-                register_resource:      std::mem::transmute(*base.add(reg_off)),
-                map_input:              std::mem::transmute(*base.add(map_off)),
-                unmap_input:            std::mem::transmute(*base.add(unmap_off)),
-                encode_picture:         std::mem::transmute(*base.add(enc_off)),
-                lock_bitstream:         std::mem::transmute(*base.add(lock_off)),
-                unlock_bitstream:       std::mem::transmute(*base.add(unlock_off)),
-                destroy_encoder:        std::mem::transmute(*base.add(destroy_off)),
-                register_async_event:   std::mem::transmute(*base.add(reg_async_off)),
+                open_session: std::mem::transmute(*base.add(open_off)),
+                initialize: std::mem::transmute(*base.add(init_off)),
+                create_bitstream: std::mem::transmute(*base.add(create_bs_off)),
+                destroy_bitstream: std::mem::transmute(*base.add(destroy_bs_off)),
+                register_resource: std::mem::transmute(*base.add(reg_off)),
+                map_input: std::mem::transmute(*base.add(map_off)),
+                unmap_input: std::mem::transmute(*base.add(unmap_off)),
+                encode_picture: std::mem::transmute(*base.add(enc_off)),
+                lock_bitstream: std::mem::transmute(*base.add(lock_off)),
+                unlock_bitstream: std::mem::transmute(*base.add(unlock_off)),
+                destroy_encoder: std::mem::transmute(*base.add(destroy_off)),
+                register_async_event: std::mem::transmute(*base.add(reg_async_off)),
                 unregister_async_event: std::mem::transmute(*base.add(unreg_async_off)),
                 get_preset_config_ex,
             }
         };
 
-        let fn_ptr_open    = unsafe { *base.add(30) };
-        let fn_ptr_init    = unsafe { *base.add(12) };
-        let fn_ptr_reg     = unsafe { *base.add(31) };
+        let fn_ptr_open = unsafe { *base.add(30) };
+        let fn_ptr_init = unsafe { *base.add(12) };
+        let fn_ptr_reg = unsafe { *base.add(31) };
         let fn_ptr_destroy = unsafe { *base.add(28) };
-        log::info!("[export] vtable[30]=0x{:x}  vtable[12]=0x{:x}  vtable[31]=0x{:x}  vtable[28]=0x{:x}",
-            fn_ptr_open, fn_ptr_init, fn_ptr_reg, fn_ptr_destroy);
+        log::info!(
+            "[export] vtable[30]=0x{:x}  vtable[12]=0x{:x}  vtable[31]=0x{:x}  vtable[28]=0x{:x}",
+            fn_ptr_open,
+            fn_ptr_init,
+            fn_ptr_reg,
+            fn_ptr_destroy
+        );
         if fn_ptr_open == 0 {
-            log::error!("[export] nvEncOpenEncodeSessionEx is NULL in function table — driver too old?");
+            log::error!(
+                "[export] nvEncOpenEncodeSessionEx is NULL in function table — driver too old?"
+            );
             return Err(EncodeInteropError::ApiLoad);
         }
 
@@ -641,16 +667,19 @@ impl EncodeInterop {
         let open_params_ver = nv_enc_open_encode_session_ex_params_ver(probed_api_version);
         let mut session: NvEncodeSession = std::ptr::null_mut();
         let params = NvEncOpenEncodeSessionExParams {
-            version:     open_params_ver,
+            version: open_params_ver,
             device_type: NV_ENC_DEVICE_TYPE_CUDA,
-            device:      cuda_ctx.raw_context() as *mut _,
-            reserved:    std::ptr::null_mut(),
+            device: cuda_ctx.raw_context() as *mut _,
+            reserved: std::ptr::null_mut(),
             api_version: probed_api_version,
-            reserved1:   [0u32; 253],
-            reserved2:   [std::ptr::null_mut(); 64],
+            reserved1: [0u32; 253],
+            reserved2: [std::ptr::null_mut(); 64],
         };
-        log::info!("[export] Opening NVENC session (params.version=0x{:08x}, api_version={})",
-            open_params_ver, probed_api_version);
+        log::info!(
+            "[export] Opening NVENC session (params.version=0x{:08x}, api_version={})",
+            open_params_ver,
+            probed_api_version
+        );
         // Bind the CUDA context to this thread before calling into the NVENC driver,
         // and restore whatever was current afterwards.
         //
@@ -673,7 +702,11 @@ impl EncodeInterop {
                 );
             }
             let r = (funcs.open_session)(&params, &mut session);
-            cuCtxSetCurrent(if had_previous { previous } else { std::ptr::null_mut() });
+            cuCtxSetCurrent(if had_previous {
+                previous
+            } else {
+                std::ptr::null_mut()
+            });
             r
         };
         if ret != NV_ENC_SUCCESS {
@@ -689,34 +722,34 @@ impl EncodeInterop {
         };
         let init_params_ver = nv_enc_initialize_params_ver(probed_api_version);
         let mut init_params = NvEncInitializeParams {
-            version:                      init_params_ver,
+            version: init_params_ver,
             encode_guid,
-            preset_guid:                  NV_ENC_PRESET_P4_GUID,
-            encode_width:                 job.width,
-            encode_height:                job.height,
-            dar_width:                    job.width,
-            dar_height:                   job.height,
-            frame_rate_num:               job.frame_rate.num as u32,
-            frame_rate_den:               job.frame_rate.den as u32,
-            enable_encode_async:          0, // set to 1 below on Windows if driver allows it
-            enable_ptd:                   1, // let NVENC pick frame types
-            flags:                        0,
-            priv_data_size:               0,
-            reserved_u32:                 0,
-            priv_data:                    std::ptr::null_mut(),
-            encode_config:                std::ptr::null_mut(),
-            max_encode_width:             job.width,
-            max_encode_height:            job.height,
+            preset_guid: NV_ENC_PRESET_P4_GUID,
+            encode_width: job.width,
+            encode_height: job.height,
+            dar_width: job.width,
+            dar_height: job.height,
+            frame_rate_num: job.frame_rate.num as u32,
+            frame_rate_den: job.frame_rate.den as u32,
+            enable_encode_async: 0, // set to 1 below on Windows if driver allows it
+            enable_ptd: 1,          // let NVENC pick frame types
+            flags: 0,
+            priv_data_size: 0,
+            reserved_u32: 0,
+            priv_data: std::ptr::null_mut(),
+            encode_config: std::ptr::null_mut(),
+            max_encode_width: job.width,
+            max_encode_height: job.height,
             max_me_hint_counts_per_block: [0u32; 8],
             // tuningInfo is mandatory for the P1..P7 presets: leaving it
             // UNDEFINED makes nvEncInitializeEncoder fail with
             // NV_ENC_ERR_UNSUPPORTED_PARAM (verified against the driver in P3.2).
-            tuning_info:                  NV_ENC_TUNING_INFO_HIGH_QUALITY,
-            buffer_format:                0,
-            num_state_buffers:            0,
-            output_stats_level:           0,
-            reserved1:                    [0u32; 284],
-            reserved2:                    [std::ptr::null_mut(); 64],
+            tuning_info: NV_ENC_TUNING_INFO_HIGH_QUALITY,
+            buffer_format: 0,
+            num_state_buffers: 0,
+            output_stats_level: 0,
+            reserved1: [0u32; 284],
+            reserved2: [std::ptr::null_mut(); 64],
         };
 
         // --- Initialization ---
@@ -740,7 +773,8 @@ impl EncodeInterop {
         // explicit config, it falls back to NULL and `DtsQueue` still keeps DTS
         // monotonic.
         let query_preset_config = |session: NvEncodeSession,
-                                   preset_guid: [u8; 16]| -> Option<PresetConfig> {
+                                   preset_guid: [u8; 16]|
+         -> Option<PresetConfig> {
             let get_ex = funcs.get_preset_config_ex?;
             let mut cfg = PresetConfig::new(probed_api_version);
             let ret = unsafe {
@@ -786,14 +820,12 @@ impl EncodeInterop {
         let try_init = |session: NvEncodeSession,
                         init_params: &mut NvEncInitializeParams,
                         async_mode: u32,
-                        cfg_holder: &mut Option<PresetConfig>| -> i32 {
+                        cfg_holder: &mut Option<PresetConfig>|
+         -> i32 {
             init_params.enable_encode_async = async_mode;
             let mut last_ret = NV_ENC_SUCCESS;
 
-            for (label, preset) in [
-                ("P4", NV_ENC_PRESET_P4_GUID),
-                ("P1", NV_ENC_PRESET_P1_GUID),
-            ] {
+            for (label, preset) in [("P4", NV_ENC_PRESET_P4_GUID), ("P1", NV_ENC_PRESET_P1_GUID)] {
                 init_params.preset_guid = preset;
 
                 // Attempt 1: explicit config with reordering disabled.
@@ -858,7 +890,9 @@ impl EncodeInterop {
             }
             let close_all = |evs: &[*mut std::ffi::c_void]| {
                 for &e in evs {
-                    if !e.is_null() { CloseHandle(e); }
+                    if !e.is_null() {
+                        CloseHandle(e);
+                    }
                 }
             };
 
@@ -868,7 +902,10 @@ impl EncodeInterop {
                 log::warn!("[export] CreateEventA failed — using synchronous NVENC mode");
                 let ret = try_init(session, &mut init_params, 0, &mut preset_config);
                 if ret != NV_ENC_SUCCESS {
-                    log::error!("[export] nvEncInitializeEncoder (sync) failed with error {}", ret);
+                    log::error!(
+                        "[export] nvEncInitializeEncoder (sync) failed with error {}",
+                        ret
+                    );
                     (funcs.destroy_encoder)(session);
                     return Err(EncodeInteropError::Initialize(ret));
                 }
@@ -885,7 +922,10 @@ impl EncodeInterop {
                     close_all(&evs);
                     let sync_ret = try_init(session, &mut init_params, 0, &mut preset_config);
                     if sync_ret != NV_ENC_SUCCESS {
-                        log::error!("[export] nvEncInitializeEncoder (sync) failed with error {}", sync_ret);
+                        log::error!(
+                            "[export] nvEncInitializeEncoder (sync) failed with error {}",
+                            sync_ret
+                        );
                         (funcs.destroy_encoder)(session);
                         return Err(EncodeInteropError::Initialize(sync_ret));
                     }
@@ -939,14 +979,24 @@ impl EncodeInterop {
                         let had_previous = cuCtxGetCurrent(&mut previous) == CUDA_SUCCESS;
                         cuCtxSetCurrent(cuda_ctx.raw_context());
                         let reopen = (funcs.open_session)(&params, &mut session);
-                        cuCtxSetCurrent(if had_previous { previous } else { std::ptr::null_mut() });
+                        cuCtxSetCurrent(if had_previous {
+                            previous
+                        } else {
+                            std::ptr::null_mut()
+                        });
                         if reopen != NV_ENC_SUCCESS {
-                            log::error!("[export] reopening NVENC session failed with error {}", reopen);
+                            log::error!(
+                                "[export] reopening NVENC session failed with error {}",
+                                reopen
+                            );
                             return Err(EncodeInteropError::SessionOpen(reopen));
                         }
                         let sync_ret = try_init(session, &mut init_params, 0, &mut preset_config);
                         if sync_ret != NV_ENC_SUCCESS {
-                            log::error!("[export] nvEncInitializeEncoder (sync) failed with error {}", sync_ret);
+                            log::error!(
+                                "[export] nvEncInitializeEncoder (sync) failed with error {}",
+                                sync_ret
+                            );
                             (funcs.destroy_encoder)(session);
                             return Err(EncodeInteropError::Initialize(sync_ret));
                         }
@@ -955,7 +1005,8 @@ impl EncodeInterop {
                         log::info!(
                             "[export] NVENC asynchronous encoding active \
                              ({} Win32 event(s) registered, {} in-flight slot(s))",
-                            EVENT_COUNT, NVENC_INFLIGHT_SLOTS
+                            EVENT_COUNT,
+                            NVENC_INFLIGHT_SLOTS
                         );
                         (true, evs)
                     }
@@ -1028,7 +1079,11 @@ impl EncodeInterop {
         log::info!(
             "[export] NVENC NV12 zero-copy input: {}x{}, pitch {} bytes, \
              {} bytes/slot, chroma plane at {} (pitch * height)",
-            job.width, job.height, pitch, nv12_size, pitch * job.height
+            job.width,
+            job.height,
+            pitch,
+            nv12_size,
+            pitch * job.height
         );
 
         // Any failure part-way through must not leak the bitstream buffers and
@@ -1037,7 +1092,9 @@ impl EncodeInterop {
         // session".  `slots` drops its SharedBuffers on the way out.
         for slot_idx in 0..NVENC_INFLIGHT_SLOTS {
             let shared = match SharedBuffer::new(
-                Arc::clone(&cuda_ctx_arc), device, transport,
+                Arc::clone(&cuda_ctx_arc),
+                device,
+                transport,
                 SLOT_LABELS[slot_idx],
                 nv12_size,
                 NV12_USAGE,
@@ -1051,19 +1108,19 @@ impl EncodeInterop {
             };
 
             let mut register = NvEncRegisterResource {
-                version:              register_resource_ver,
-                resource_type:        NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
-                width:                job.width,
-                height:               job.height,
+                version: register_resource_ver,
+                resource_type: NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
+                width: job.width,
+                height: job.height,
                 pitch,
                 // A CUdeviceptr is a 64-bit handle, not a pointer to a pointer:
                 // NVENC wants the VALUE in `resourceToRegister`, which is what
                 // the C probe passed as `(void *)(uintptr_t)dptr`.
                 resource_to_register: shared.external.device_ptr() as *mut _,
-                registered_resource:  std::ptr::null_mut(),
-                buffer_format:        NV_ENC_BUFFER_FORMAT_NV12,
-                buffer_usage:         NV_ENC_BUFFER_USAGE_INPUT_IMAGE,
-                p_input_fence_point:  std::ptr::null_mut(),
+                registered_resource: std::ptr::null_mut(),
+                buffer_format: NV_ENC_BUFFER_FORMAT_NV12,
+                buffer_usage: NV_ENC_BUFFER_USAGE_INPUT_IMAGE,
+                p_input_fence_point: std::ptr::null_mut(),
                 ..Default::default()
             };
             let ret = unsafe { (funcs.register_resource)(session, &mut register) };
@@ -1098,8 +1155,8 @@ impl EncodeInterop {
             slots.push(EncodeSlot {
                 shared,
                 registered: register.registered_resource,
-                bitstream:  bs_params.bitstream_buffer,
-                event:      events[slot_idx],
+                bitstream: bs_params.bitstream_buffer,
+                event: events[slot_idx],
             });
         }
 
@@ -1220,7 +1277,8 @@ impl EncodeInterop {
                 log::error!(
                     "[export] WaitForSingleObject timed out or failed (result=0x{:x}) \
                      for slot {} — the encoder is wedged, poisoning the session",
-                    wait_result, entry.slot
+                    wait_result,
+                    entry.slot
                 );
                 // A timeout means NVENC never finished this picture, so its
                 // bitstream cannot be trusted and the session state is unknown.
@@ -1233,7 +1291,7 @@ impl EncodeInterop {
 
         let lock_ver = nv_enc_lock_bitstream_ver(self.api_version);
         let mut lock_params = NvEncLockBitstream {
-            version:          lock_ver,
+            version: lock_ver,
             output_bitstream: entry.bitstream,
             ..Default::default()
         };
@@ -1248,7 +1306,9 @@ impl EncodeInterop {
             // nvEncMapInputResource for the same registered resource, but calling
             // into a session that has already failed twice is worse.
             if !entry.mapped_input.is_null() {
-                unsafe { (self.funcs.unmap_input)(self.session, entry.mapped_input); }
+                unsafe {
+                    (self.funcs.unmap_input)(self.session, entry.mapped_input);
+                }
             }
             self.poison();
             return Err(EncodeInteropError::Lock(ret));
@@ -1274,7 +1334,12 @@ impl EncodeInterop {
         }
 
         let dts = self.dts_queue.pop_output(pts);
-        Ok(Some(EncodedPacket { bytes, pts, dts, is_keyframe }))
+        Ok(Some(EncodedPacket {
+            bytes,
+            pts,
+            dts,
+            is_keyframe,
+        }))
     }
 
     /// Drain outputs until no in-flight picture is still using `slot`, returning
@@ -1379,7 +1444,7 @@ impl EncodeInterop {
     /// later call, out of [`Self::reclaim_slot`], or out of [`Self::flush`].
     pub fn encode_frame(
         &mut self,
-        pts:  i64,
+        pts: i64,
         slot: usize,
     ) -> Result<Vec<EncodedPacket>, EncodeInteropError> {
         if self.poisoned {
@@ -1408,18 +1473,16 @@ impl EncodeInterop {
         // Step 1 — Map the registered input resource for this encode call.
         let map_ver = nv_enc_map_input_resource_ver(self.api_version);
         let mut map_params = NvEncMapInputResource {
-            version:             map_ver,
-            sub_resource_index:  0,
-            input_resource:      std::ptr::null_mut(),
+            version: map_ver,
+            sub_resource_index: 0,
+            input_resource: std::ptr::null_mut(),
             registered_resource: self.registered_resource_for_slot(slot),
-            mapped_resource:     std::ptr::null_mut(),
-            mapped_buffer_fmt:   NV_ENC_BUFFER_FORMAT_NV12,
-            reserved1:           [0u32; 251],
-            reserved2:           [std::ptr::null_mut(); 63],
+            mapped_resource: std::ptr::null_mut(),
+            mapped_buffer_fmt: NV_ENC_BUFFER_FORMAT_NV12,
+            reserved1: [0u32; 251],
+            reserved2: [std::ptr::null_mut(); 63],
         };
-        let ret = unsafe {
-            (self.funcs.map_input)(self.session, &mut map_params)
-        };
+        let ret = unsafe { (self.funcs.map_input)(self.session, &mut map_params) };
         if ret != NV_ENC_SUCCESS {
             log::error!(
                 "[export] nvEncMapInputResource failed for slot {slot}: {} ({ret})",
@@ -1456,20 +1519,20 @@ impl EncodeInterop {
         // input, which is why this is `self.pitch` and not a guess.
         let input_pitch = self.pitch;
         let mut pic_params = NvEncPicParams {
-            version:          pic_ver,
-            input_width:      self.width,
-            input_height:     self.height,
+            version: pic_ver,
+            input_width: self.width,
+            input_height: self.height,
             input_pitch,
             encode_pic_flags: 0,
-            frame_idx:        0,
-            input_timestamp:  pts as u64,
-            input_duration:   0,
-            input_buffer:     mapped_buffer,
+            frame_idx: 0,
+            input_timestamp: pts as u64,
+            input_duration: 0,
+            input_buffer: mapped_buffer,
             output_bitstream: bitstream_buffer,
             completion_event,
-            buffer_fmt:       NV_ENC_BUFFER_FORMAT_NV12,
-            picture_struct:   NV_ENC_PIC_STRUCT_FRAME,
-            picture_type:     0,
+            buffer_fmt: NV_ENC_BUFFER_FORMAT_NV12,
+            picture_struct: NV_ENC_PIC_STRUCT_FRAME,
+            picture_type: 0,
             ..Default::default()
         };
         let ret = unsafe { (self.funcs.encode_picture)(self.session, &mut pic_params) };
@@ -1483,7 +1546,9 @@ impl EncodeInterop {
             // invalidated (e.g. after its CUDA context died), turning any NVENC
             // error into STATUS_ACCESS_VIOLATION — a process kill instead of the
             // graceful fallback the audit asks for.
-            unsafe { (self.funcs.unmap_input)(self.session, mapped_buffer); }
+            unsafe {
+                (self.funcs.unmap_input)(self.session, mapped_buffer);
+            }
             log::error!(
                 "[export] nvEncEncodePicture rejected frame at pts {pts}: {} ({ret}) — \
                  the NVENC session is now poisoned and will not be used again",
@@ -1499,9 +1564,9 @@ impl EncodeInterop {
         // stays mapped, and the slot stays busy, until its bitstream is read.
         self.dts_queue.push_input(pts);
         self.pending.push_back(PendingOutput {
-            bitstream:    bitstream_buffer,
+            bitstream: bitstream_buffer,
             mapped_input: mapped_buffer,
-            event:        completion_event,
+            event: completion_event,
             slot,
         });
 
@@ -1551,20 +1616,20 @@ impl EncodeInterop {
         // geometry here alongside a NULL inputBuffer is a contradiction the
         // driver is entitled to reject.
         let mut eos = NvEncPicParams {
-            version:          pic_ver,
-            input_width:      0,
-            input_height:     0,
-            input_pitch:      0,
+            version: pic_ver,
+            input_width: 0,
+            input_height: 0,
+            input_pitch: 0,
             encode_pic_flags: NV_ENC_PIC_FLAG_EOS,
-            frame_idx:        0,
-            input_timestamp:  0,
-            input_duration:   0,
-            input_buffer:     std::ptr::null_mut(),
+            frame_idx: 0,
+            input_timestamp: 0,
+            input_duration: 0,
+            input_buffer: std::ptr::null_mut(),
             output_bitstream: std::ptr::null_mut(),
             completion_event,
-            buffer_fmt:       NV_ENC_BUFFER_FORMAT_UNDEFINED,
-            picture_struct:   NV_ENC_PIC_STRUCT_FRAME,
-            picture_type:     0,
+            buffer_fmt: NV_ENC_BUFFER_FORMAT_UNDEFINED,
+            picture_struct: NV_ENC_PIC_STRUCT_FRAME,
+            picture_type: 0,
             ..Default::default()
         };
         let ret = unsafe { (self.funcs.encode_picture)(self.session, &mut eos) };
@@ -1580,7 +1645,8 @@ impl EncodeInterop {
 
         #[cfg(target_os = "windows")]
         if self.is_async && !completion_event.is_null() {
-            let wait_result = unsafe { WaitForSingleObject(completion_event, ENCODE_WAIT_TIMEOUT_MS) };
+            let wait_result =
+                unsafe { WaitForSingleObject(completion_event, ENCODE_WAIT_TIMEOUT_MS) };
             if wait_result != WAIT_OBJECT_0 {
                 log::error!(
                     "[export] WaitForSingleObject on the EOS event timed out or failed \
@@ -1605,7 +1671,10 @@ impl EncodeInterop {
         }
 
         if !packets.is_empty() {
-            log::info!("[export] NVENC EOS flush recovered {} buffered packet(s)", packets.len());
+            log::info!(
+                "[export] NVENC EOS flush recovered {} buffered packet(s)",
+                packets.len()
+            );
         }
         Ok(packets)
     }
@@ -1673,7 +1742,7 @@ impl Drop for EncodeInterop {
                         return;
                     }
                     let mut ep = NvEncEventParams {
-                        version:          event_params_ver,
+                        version: event_params_ver,
                         completion_event: *ev,
                         ..Default::default()
                     };

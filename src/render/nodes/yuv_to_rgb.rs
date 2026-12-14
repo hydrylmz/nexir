@@ -1,16 +1,16 @@
 // src/render/nodes/yuv_to_rgb.rs
 
-use std::sync::Arc;
+use crate::colour::yuv::YuvConversion;
+use crate::render::compute::{ComputePassHelper, ComputePipelineCache, PipelineKey};
+use crate::render::context::RenderContext;
+use crate::render::device::GpuDevice;
+use crate::render::frame_state::FrameState;
 use crate::render::graph::RenderNode;
 use crate::render::resource::{ResourceBuilder, ResourceId, ViewId};
-use crate::render::context::RenderContext;
-use std::sync::Mutex;
-use crate::render::frame_state::FrameState;
-use crate::render::device::GpuDevice;
-use crate::render::compute::{ComputePipelineCache, ComputePassHelper, PipelineKey};
-use crate::render::shader::registry::{ShaderRegistry, BuiltinShader};
-use crate::colour::yuv::YuvConversion;
+use crate::render::shader::registry::{BuiltinShader, ShaderRegistry};
 use crate::timeline::source::ColorInfo;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 /// Push constants for the YUV→RGB compute shader.
 ///
@@ -26,13 +26,13 @@ const YUV_PUSH_CONSTANT_BYTES: u32 = std::mem::size_of::<YuvConversion>() as u32
 pub struct YuvToRgbNode {
     /// Y-plane texture (R8Unorm or R16Unorm), produced by YuvUploadNode — or, on
     /// the interop path, imported from the decoder. See [`Self::imported_planes`].
-    pub in_y:          ResourceId,
+    pub in_y: ResourceId,
     /// UV-plane texture (Rg8Unorm or Rg16Unorm), produced by YuvUploadNode.
-    pub in_uv:         ResourceId,
+    pub in_uv: ResourceId,
     /// RGBA16Float output texture written by this node.
-    pub out_rgba:      ResourceId,
-    pub width:         u32,
-    pub height:        u32,
+    pub out_rgba: ResourceId,
+    pub width: u32,
+    pub height: u32,
     /// Whether `in_y`/`in_uv` come from OUTSIDE the graph (G2c/G2d).
     ///
     /// **This changes `declare_resources`, and it has to**: with no
@@ -47,14 +47,14 @@ pub struct YuvToRgbNode {
     /// wrong in the other direction — importing a plane the upload node creates —
     /// is rejected at compile time by the `create` + `import` check, which is the
     /// only reason that mistake is not a torn frame.
-    imported_planes:   bool,
+    imported_planes: bool,
     /// The fully resolved conversion: matrix, range and bit-depth handling for
     /// this clip's actual metadata.  Computed once at graph-compile time.
-    conversion:        YuvConversion,
-    pipeline:          Arc<wgpu::ComputePipeline>,
+    conversion: YuvConversion,
+    pipeline: Arc<wgpu::ComputePipeline>,
     bind_group_layout: wgpu::BindGroupLayout,
-    device:            Arc<wgpu::Device>,
-    bg_cache:          Mutex<Option<([ViewId; 3], wgpu::BindGroup)>>,
+    device: Arc<wgpu::Device>,
+    bg_cache: Mutex<Option<([ViewId; 3], wgpu::BindGroup)>>,
 }
 
 impl YuvToRgbNode {
@@ -65,19 +65,26 @@ impl YuvToRgbNode {
     /// normalisation, so guessing is a visible bug rather than a nuance.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        device:         &GpuDevice,
-        shaders:        &ShaderRegistry,
+        device: &GpuDevice,
+        shaders: &ShaderRegistry,
         pipeline_cache: &ComputePipelineCache,
-        in_y:           ResourceId,
-        in_uv:          ResourceId,
-        out_rgba:       ResourceId,
-        width:          u32,
-        height:         u32,
-        color_info:     ColorInfo,
+        in_y: ResourceId,
+        in_uv: ResourceId,
+        out_rgba: ResourceId,
+        width: u32,
+        height: u32,
+        color_info: ColorInfo,
     ) -> Self {
         Self::new_with_layout(
-            device, shaders, pipeline_cache,
-            in_y, in_uv, out_rgba, width, height, color_info,
+            device,
+            shaders,
+            pipeline_cache,
+            in_y,
+            in_uv,
+            out_rgba,
+            width,
+            height,
+            color_info,
             false,
         )
     }
@@ -90,76 +97,81 @@ impl YuvToRgbNode {
     /// it matters.
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_layout(
-        device:         &GpuDevice,
-        shaders:        &ShaderRegistry,
+        device: &GpuDevice,
+        shaders: &ShaderRegistry,
         pipeline_cache: &ComputePipelineCache,
-        in_y:           ResourceId,
-        in_uv:          ResourceId,
-        out_rgba:       ResourceId,
-        width:          u32,
-        height:         u32,
-        color_info:     ColorInfo,
+        in_y: ResourceId,
+        in_uv: ResourceId,
+        out_rgba: ResourceId,
+        width: u32,
+        height: u32,
+        color_info: ColorInfo,
         is_semi_planar: bool,
     ) -> Self {
         // Step 1 — Build bind group layout: Y, UV, RGBA(rgba16f)
-        let bind_group_layout = device.device.create_bind_group_layout(
-            &wgpu::BindGroupLayoutDescriptor {
-                label: Some("yuv_to_rgb_bgl"),
-                entries: &[
-                    // binding 0: Y plane
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
+        let bind_group_layout =
+            device
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("yuv_to_rgb_bgl"),
+                    entries: &[
+                        // binding 0: Y plane
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                    // binding 1: UV plane
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
+                        // binding 1: UV plane
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                    // binding 2: RGBA16Float output (storage write)
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::StorageTexture {
-                            access: wgpu::StorageTextureAccess::WriteOnly,
-                            format: wgpu::TextureFormat::Rgba16Float,
-                            view_dimension: wgpu::TextureViewDimension::D2,
+                        // binding 2: RGBA16Float output (storage write)
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::StorageTexture {
+                                access: wgpu::StorageTextureAccess::WriteOnly,
+                                format: wgpu::TextureFormat::Rgba16Float,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                ],
-            },
-        );
+                    ],
+                });
 
         // Step 2 — Build pipeline layout with the YuvConversion push constants
-        let pipeline_layout = device.device.create_pipeline_layout(
-            &wgpu::PipelineLayoutDescriptor {
-                label: Some("yuv_to_rgb_layout"),
-                bind_group_layouts: &[&bind_group_layout],
-                push_constant_ranges: &[wgpu::PushConstantRange {
-                    stages: wgpu::ShaderStages::COMPUTE,
-                    range: 0..YUV_PUSH_CONSTANT_BYTES,
-                }],
-            },
-        );
+        let pipeline_layout =
+            device
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("yuv_to_rgb_layout"),
+                    bind_group_layouts: &[&bind_group_layout],
+                    push_constant_ranges: &[wgpu::PushConstantRange {
+                        stages: wgpu::ShaderStages::COMPUTE,
+                        range: 0..YUV_PUSH_CONSTANT_BYTES,
+                    }],
+                });
 
         // Step 3 — Get or compile compute pipeline
         let shader_mod = shaders.get(BuiltinShader::YuvToRgb);
         let pipeline = pipeline_cache.get_or_compile(
             device,
-            PipelineKey { shader: BuiltinShader::YuvToRgb, entry_point: "cs_main" },
+            PipelineKey {
+                shader: BuiltinShader::YuvToRgb,
+                entry_point: "cs_main",
+            },
             &pipeline_layout,
             &shader_mod,
         );
@@ -171,14 +183,17 @@ impl YuvToRgbNode {
         log::debug!(
             "[colour] YuvToRgb {}x{}: matrix={:?} range={:?} depth={} semi_planar={} \
              (sample_scale={:.3}, luma {:.4}/{:.4}, chroma {:.4}/{:.4})",
-            width, height,
+            width,
+            height,
             color_info.effective_matrix(width, height),
             color_info.effective_range(),
             color_info.bit_depth,
             is_semi_planar,
             conversion.sample_scale,
-            conversion.luma_offset, conversion.luma_scale,
-            conversion.chroma_offset, conversion.chroma_scale,
+            conversion.luma_offset,
+            conversion.luma_scale,
+            conversion.chroma_offset,
+            conversion.chroma_scale,
         );
 
         Self {
@@ -226,15 +241,20 @@ impl YuvToRgbNode {
 }
 
 impl RenderNode for YuvToRgbNode {
-    fn name(&self) -> &str { "YuvToRgb" }
+    fn name(&self) -> &str {
+        "YuvToRgb"
+    }
 
     fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        use crate::render::resource::{ResourceDescriptor, ResolutionSource, TextureAccess};
-        builder.creates.push((self.out_rgba, ResourceDescriptor {
-            label: Some(format!("YuvToRgb_{}", self.out_rgba.0)),
-            size: ResolutionSource::Fixed(self.width, self.height),
-            format: wgpu::TextureFormat::Rgba16Float,
-        }));
+        use crate::render::resource::{ResolutionSource, ResourceDescriptor, TextureAccess};
+        builder.creates.push((
+            self.out_rgba,
+            ResourceDescriptor {
+                label: Some(format!("YuvToRgb_{}", self.out_rgba.0)),
+                size: ResolutionSource::Fixed(self.width, self.height),
+                format: wgpu::TextureFormat::Rgba16Float,
+            },
+        ));
         // Imported planes are declared with `import`, not `read`: nothing inside the
         // graph produces them (the upload node is absent), so a bare read would be
         // `MissingProducer`, and `import` is also what stops the acquire loop
@@ -250,15 +270,10 @@ impl RenderNode for YuvToRgbNode {
         builder.write(self.out_rgba, TextureAccess::StorageWrite);
     }
 
-    fn record(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        ctx:     &RenderContext,
-        _frame:  &FrameState,
-    ) {
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, ctx: &RenderContext, _frame: &FrameState) {
         // Step 1 — Retrieve resolved texture views
-        let y_res    = ctx.get(self.in_y);
-        let uv_res   = ctx.get(self.in_uv);
+        let y_res = ctx.get(self.in_y);
+        let uv_res = ctx.get(self.in_uv);
         let rgba_res = ctx.get(self.out_rgba);
 
         // Step 2 — Create per-frame bind group if cache missed
@@ -270,9 +285,18 @@ impl RenderNode for YuvToRgbNode {
                 label: Some("yuv_to_rgb_bg"),
                 layout: &self.bind_group_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(y_res.view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(uv_res.view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(rgba_res.view) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(y_res.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(uv_res.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(rgba_res.view),
+                    },
                 ],
             });
             *cache = Some((cache_key, bind_group));
@@ -289,9 +313,12 @@ impl RenderNode for YuvToRgbNode {
             timestamp_writes: None,
         });
         ComputePassHelper::dispatch(
-            &mut pass, &self.pipeline, bind_group,
+            &mut pass,
+            &self.pipeline,
+            bind_group,
             Some(push_bytes),
-            self.width, self.height,
+            self.width,
+            self.height,
         );
         drop(pass);
     }

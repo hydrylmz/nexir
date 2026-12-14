@@ -44,16 +44,16 @@ pub const NV_ENC_ERR_GENERIC: i32 = 20;
 /// integer the reader has to look up (and can mis-look-up).
 pub fn nvenc_status_str(status: i32) -> &'static str {
     match status {
-        0  => "NV_ENC_SUCCESS",
-        1  => "NV_ENC_ERR_NO_ENCODE_DEVICE",
-        2  => "NV_ENC_ERR_UNSUPPORTED_DEVICE",
-        3  => "NV_ENC_ERR_INVALID_ENCODERDEVICE",
-        4  => "NV_ENC_ERR_INVALID_DEVICE",
-        5  => "NV_ENC_ERR_DEVICE_NOT_EXIST",
-        6  => "NV_ENC_ERR_INVALID_PTR",
-        7  => "NV_ENC_ERR_INVALID_EVENT",
-        8  => "NV_ENC_ERR_INVALID_PARAM",
-        9  => "NV_ENC_ERR_INVALID_CALL",
+        0 => "NV_ENC_SUCCESS",
+        1 => "NV_ENC_ERR_NO_ENCODE_DEVICE",
+        2 => "NV_ENC_ERR_UNSUPPORTED_DEVICE",
+        3 => "NV_ENC_ERR_INVALID_ENCODERDEVICE",
+        4 => "NV_ENC_ERR_INVALID_DEVICE",
+        5 => "NV_ENC_ERR_DEVICE_NOT_EXIST",
+        6 => "NV_ENC_ERR_INVALID_PTR",
+        7 => "NV_ENC_ERR_INVALID_EVENT",
+        8 => "NV_ENC_ERR_INVALID_PARAM",
+        9 => "NV_ENC_ERR_INVALID_CALL",
         10 => "NV_ENC_ERR_OUT_OF_MEMORY",
         11 => "NV_ENC_ERR_ENCODER_NOT_INITIALIZED",
         12 => "NV_ENC_ERR_UNSUPPORTED_PARAM",
@@ -67,7 +67,7 @@ pub fn nvenc_status_str(status: i32) -> &'static str {
         20 => "NV_ENC_ERR_GENERIC",
         21 => "NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY",
         22 => "NV_ENC_ERR_UNIMPLEMENTED",
-        _  => "NV_ENC_ERR_<unknown>",
+        _ => "NV_ENC_ERR_<unknown>",
     }
 }
 
@@ -111,53 +111,53 @@ pub const fn nv_enc_pic_type_is_keyframe(picture_type: u32) -> bool {
 
 #[repr(C)]
 pub struct NvEncOpenEncodeSessionExParams {
-    pub version:       u32,
-    pub device_type:   u32,       // NV_ENC_DEVICE_TYPE_CUDA = 1
-    pub device:        *mut std::ffi::c_void,   // the CUcontext, cast to void*
-    pub reserved:      *mut std::ffi::c_void,
-    pub api_version:   u32,
-    pub reserved1:     [u32; 253],
-    pub reserved2:     [*mut std::ffi::c_void; 64],
+    pub version: u32,
+    pub device_type: u32,              // NV_ENC_DEVICE_TYPE_CUDA = 1
+    pub device: *mut std::ffi::c_void, // the CUcontext, cast to void*
+    pub reserved: *mut std::ffi::c_void,
+    pub api_version: u32,
+    pub reserved1: [u32; 253],
+    pub reserved2: [*mut std::ffi::c_void; 64],
 }
 
 pub const NV_ENC_DEVICE_TYPE_CUDA: u32 = 1;
 
 #[repr(C)]
 pub struct NvEncInitializeParams {
-    pub version:                  u32,
-    pub encode_guid:               [u8; 16],
-    pub preset_guid:               [u8; 16],
-    pub encode_width:              u32,
-    pub encode_height:             u32,
-    pub dar_width:                 u32,
-    pub dar_height:                u32,
-    pub frame_rate_num:            u32,
-    pub frame_rate_den:            u32,
+    pub version: u32,
+    pub encode_guid: [u8; 16],
+    pub preset_guid: [u8; 16],
+    pub encode_width: u32,
+    pub encode_height: u32,
+    pub dar_width: u32,
+    pub dar_height: u32,
+    pub frame_rate_num: u32,
+    pub frame_rate_den: u32,
     /// enableEncodeAsync — set to 0 (sync mode)
-    pub enable_encode_async:       u32,
+    pub enable_encode_async: u32,
     /// enablePTD — set to 1 to let NVENC pick frame types
-    pub enable_ptd:                u32,
+    pub enable_ptd: u32,
     /// Packed bitfields: reportSliceOffsets:1, enableSubFrameWrite:1,
     /// enableExternalMEHints:1, enableMEOnlyMode:1, enableWeightedPrediction:1,
     /// splitEncodeMode:4, enableOutputInVidmem:1, enableReconFrameOutput:1,
     /// enableOutputStats:1, enableUniDirectionalB:1, reservedBitFields:19
-    pub flags:                     u32,
-    pub priv_data_size:            u32,
+    pub flags: u32,
+    pub priv_data_size: u32,
     /// Reserved u32 immediately after privDataSize (not a pointer, not an array)
-    pub reserved_u32:              u32,
-    pub priv_data:                 *mut std::ffi::c_void,
-    pub encode_config:             *mut std::ffi::c_void,
-    pub max_encode_width:          u32,
-    pub max_encode_height:         u32,
+    pub reserved_u32: u32,
+    pub priv_data: *mut std::ffi::c_void,
+    pub encode_config: *mut std::ffi::c_void,
+    pub max_encode_width: u32,
+    pub max_encode_height: u32,
     /// maxMEHintCountsPerBlock[2]: each element is NVENC_EXTERNAL_ME_HINT_COUNTS_PER_BLOCKTYPE
     /// which is { bitfield_u32 + reserved1[3]: u32 } = 16 bytes. Two of them = 32 bytes = 8 u32s.
     pub max_me_hint_counts_per_block: [u32; 8],
-    pub tuning_info:               u32,
-    pub buffer_format:             u32,
-    pub num_state_buffers:         u32,
-    pub output_stats_level:        u32,
-    pub reserved1:                 [u32; 284],
-    pub reserved2:                 [*mut std::ffi::c_void; 64],
+    pub tuning_info: u32,
+    pub buffer_format: u32,
+    pub num_state_buffers: u32,
+    pub output_stats_level: u32,
+    pub reserved1: [u32; 284],
+    pub reserved2: [*mut std::ffi::c_void; 64],
 }
 
 const _: () = {
@@ -169,19 +169,19 @@ const _: () = {
 
 #[repr(C)]
 pub struct NvEncRegisterResource {
-    pub version:              u32,
-    pub resource_type:        u32,     // NV_ENC_INPUT_RESOURCE_TYPE_CUDAARRAY = 2
-    pub width:                 u32,
-    pub height:                u32,
-    pub pitch:                 u32,
-    pub sub_resource_index:    u32,
-    pub resource_to_register:  *mut std::ffi::c_void,  // the CUarray from Task 3
-    pub registered_resource:   *mut std::ffi::c_void,  // output: opaque NVENC handle
-    pub buffer_format:         u32,    // NV_ENC_BUFFER_FORMAT_ABGR10
-    pub buffer_usage:          u32,
-    pub p_input_fence_point:   *mut std::ffi::c_void,
-    pub reserved1:             [u32; 248],
-    pub reserved2:             [*mut std::ffi::c_void; 61],
+    pub version: u32,
+    pub resource_type: u32, // NV_ENC_INPUT_RESOURCE_TYPE_CUDAARRAY = 2
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub sub_resource_index: u32,
+    pub resource_to_register: *mut std::ffi::c_void, // the CUarray from Task 3
+    pub registered_resource: *mut std::ffi::c_void,  // output: opaque NVENC handle
+    pub buffer_format: u32,                          // NV_ENC_BUFFER_FORMAT_ABGR10
+    pub buffer_usage: u32,
+    pub p_input_fence_point: *mut std::ffi::c_void,
+    pub reserved1: [u32; 248],
+    pub reserved2: [*mut std::ffi::c_void; 61],
 }
 
 const _: () = {
@@ -192,7 +192,9 @@ const _: () = {
 };
 
 impl Default for NvEncRegisterResource {
-    fn default() -> Self { unsafe { std::mem::zeroed() } }
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -310,51 +312,75 @@ pub const fn nvenc_struct_version(api_version: u32, struct_ver: u32) -> u32 {
 /// NVENCAPI_STRUCT_VERSION: NV_ENC_INITIALIZE_PARAMS, NV_ENC_PIC_PARAMS,
 /// NV_ENC_LOCK_BITSTREAM, NV_ENC_CONFIG and NV_ENC_PRESET_CONFIG.
 #[inline(always)]
-const fn with_high_bit(v: u32) -> u32 { v | (1 << 31) }
+const fn with_high_bit(v: u32) -> u32 {
+    v | (1 << 31)
+}
 
 /// NV_ENC_ENCODE_API_FUNCTION_LIST_VER — STRUCT_VERSION(2).
 #[inline(always)]
-pub const fn nv_encode_api_function_list_ver(api: u32) -> u32 { nvenc_struct_version(api, 2) }
+pub const fn nv_encode_api_function_list_ver(api: u32) -> u32 {
+    nvenc_struct_version(api, 2)
+}
 
 /// NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER — STRUCT_VERSION(1).
 #[inline(always)]
-pub const fn nv_enc_open_encode_session_ex_params_ver(api: u32) -> u32 { nvenc_struct_version(api, 1) }
+pub const fn nv_enc_open_encode_session_ex_params_ver(api: u32) -> u32 {
+    nvenc_struct_version(api, 1)
+}
 
 /// NV_ENC_INITIALIZE_PARAMS_VER — STRUCT_VERSION(7) | 1<<31.
 #[inline(always)]
-pub const fn nv_enc_initialize_params_ver(api: u32) -> u32 { with_high_bit(nvenc_struct_version(api, 7)) }
+pub const fn nv_enc_initialize_params_ver(api: u32) -> u32 {
+    with_high_bit(nvenc_struct_version(api, 7))
+}
 
 /// NV_ENC_REGISTER_RESOURCE_VER — STRUCT_VERSION(5).
 #[inline(always)]
-pub const fn nv_enc_register_resource_ver(api: u32) -> u32 { nvenc_struct_version(api, 5) }
+pub const fn nv_enc_register_resource_ver(api: u32) -> u32 {
+    nvenc_struct_version(api, 5)
+}
 
 /// NV_ENC_MAP_INPUT_RESOURCE_VER — STRUCT_VERSION(4).
 #[inline(always)]
-pub const fn nv_enc_map_input_resource_ver(api: u32) -> u32 { nvenc_struct_version(api, 4) }
+pub const fn nv_enc_map_input_resource_ver(api: u32) -> u32 {
+    nvenc_struct_version(api, 4)
+}
 
 /// NV_ENC_PIC_PARAMS_VER — STRUCT_VERSION(7) | 1<<31.
 #[inline(always)]
-pub const fn nv_enc_pic_params_ver(api: u32) -> u32 { with_high_bit(nvenc_struct_version(api, 7)) }
+pub const fn nv_enc_pic_params_ver(api: u32) -> u32 {
+    with_high_bit(nvenc_struct_version(api, 7))
+}
 
 /// NV_ENC_LOCK_BITSTREAM_VER — STRUCT_VERSION(2) | 1<<31.
 #[inline(always)]
-pub const fn nv_enc_lock_bitstream_ver(api: u32) -> u32 { with_high_bit(nvenc_struct_version(api, 2)) }
+pub const fn nv_enc_lock_bitstream_ver(api: u32) -> u32 {
+    with_high_bit(nvenc_struct_version(api, 2))
+}
 
 /// NV_ENC_CREATE_BITSTREAM_BUFFER_VER — STRUCT_VERSION(1).
 #[inline(always)]
-pub const fn nv_enc_create_bitstream_buffer_ver(api: u32) -> u32 { nvenc_struct_version(api, 1) }
+pub const fn nv_enc_create_bitstream_buffer_ver(api: u32) -> u32 {
+    nvenc_struct_version(api, 1)
+}
 
 /// NV_ENC_EVENT_PARAMS_VER — STRUCT_VERSION(2).
 #[inline(always)]
-pub const fn nv_enc_event_params_ver(api: u32) -> u32 { nvenc_struct_version(api, 2) }
+pub const fn nv_enc_event_params_ver(api: u32) -> u32 {
+    nvenc_struct_version(api, 2)
+}
 
 /// NV_ENC_CONFIG_VER — STRUCT_VERSION(9) | 1<<31.
 #[inline(always)]
-pub const fn nv_enc_config_ver(api: u32) -> u32 { with_high_bit(nvenc_struct_version(api, 9)) }
+pub const fn nv_enc_config_ver(api: u32) -> u32 {
+    with_high_bit(nvenc_struct_version(api, 9))
+}
 
 /// NV_ENC_PRESET_CONFIG_VER — STRUCT_VERSION(5) | 1<<31.
 #[inline(always)]
-pub const fn nv_enc_preset_config_ver(api: u32) -> u32 { with_high_bit(nvenc_struct_version(api, 5)) }
+pub const fn nv_enc_preset_config_ver(api: u32) -> u32 {
+    with_high_bit(nvenc_struct_version(api, 5))
+}
 
 // ---------------------------------------------------------------------------
 // Preset GUIDs (P3.2).
@@ -369,20 +395,17 @@ pub const fn nv_enc_preset_config_ver(api: u32) -> u32 { with_high_bit(nvenc_str
 
 /// NV_ENC_PRESET_P1_GUID {FC0A8D3E-45F8-4CF8-80C7-298871590EBF} — fastest.
 pub const NV_ENC_PRESET_P1_GUID: [u8; 16] = [
-    0x3E, 0x8D, 0x0A, 0xFC, 0xF8, 0x45, 0xF8, 0x4C,
-    0x80, 0xC7, 0x29, 0x88, 0x71, 0x59, 0x0E, 0xBF,
+    0x3E, 0x8D, 0x0A, 0xFC, 0xF8, 0x45, 0xF8, 0x4C, 0x80, 0xC7, 0x29, 0x88, 0x71, 0x59, 0x0E, 0xBF,
 ];
 
 /// NV_ENC_PRESET_P4_GUID {90A7B826-DF06-4862-B9D2-CD6D73A08681} — balanced.
 pub const NV_ENC_PRESET_P4_GUID: [u8; 16] = [
-    0x26, 0xB8, 0xA7, 0x90, 0x06, 0xDF, 0x62, 0x48,
-    0xB9, 0xD2, 0xCD, 0x6D, 0x73, 0xA0, 0x86, 0x81,
+    0x26, 0xB8, 0xA7, 0x90, 0x06, 0xDF, 0x62, 0x48, 0xB9, 0xD2, 0xCD, 0x6D, 0x73, 0xA0, 0x86, 0x81,
 ];
 
 /// NV_ENC_PRESET_P7_GUID {84848C12-6F71-4C13-931B-53E283F57974} — best quality.
 pub const NV_ENC_PRESET_P7_GUID: [u8; 16] = [
-    0x12, 0x8C, 0x84, 0x84, 0x71, 0x6F, 0x13, 0x4C,
-    0x93, 0x1B, 0x53, 0xE2, 0x83, 0xF5, 0x79, 0x74,
+    0x12, 0x8C, 0x84, 0x84, 0x71, 0x6F, 0x13, 0x4C, 0x93, 0x1B, 0x53, 0xE2, 0x83, 0xF5, 0x79, 0x74,
 ];
 
 // ---------------------------------------------------------------------------
@@ -403,21 +426,21 @@ pub const NV_ENC_TUNING_INFO_LOSSLESS: u32 = 4;
 
 #[repr(C)]
 pub struct NvEncPicParams {
-    pub version:          u32,
-    pub input_width:       u32,
-    pub input_height:      u32,
-    pub input_pitch:       u32,
-    pub encode_pic_flags:  u32,
-    pub frame_idx:         u32,
-    pub input_timestamp:   u64,
-    pub input_duration:    u64,
-    pub input_buffer:      *mut std::ffi::c_void,   // mapped input resource handle
-    pub output_bitstream:  *mut std::ffi::c_void,   // pre-allocated bitstream buffer
-    pub completion_event:  *mut std::ffi::c_void,
-    pub buffer_fmt:        u32,
-    pub picture_struct:    u32,     // NV_ENC_PIC_STRUCT_FRAME = 1
-    pub picture_type:      u32,
-    pub tail:              [u8; 3284],
+    pub version: u32,
+    pub input_width: u32,
+    pub input_height: u32,
+    pub input_pitch: u32,
+    pub encode_pic_flags: u32,
+    pub frame_idx: u32,
+    pub input_timestamp: u64,
+    pub input_duration: u64,
+    pub input_buffer: *mut std::ffi::c_void, // mapped input resource handle
+    pub output_bitstream: *mut std::ffi::c_void, // pre-allocated bitstream buffer
+    pub completion_event: *mut std::ffi::c_void,
+    pub buffer_fmt: u32,
+    pub picture_struct: u32, // NV_ENC_PIC_STRUCT_FRAME = 1
+    pub picture_type: u32,
+    pub tail: [u8; 3284],
 }
 
 const _: () = {
@@ -428,20 +451,22 @@ const _: () = {
 };
 
 impl Default for NvEncPicParams {
-    fn default() -> Self { unsafe { std::mem::zeroed() } }
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 /// NV_ENC_MAP_INPUT_RESOURCE
 #[repr(C)]
 pub struct NvEncMapInputResource {
-    pub version:             u32,
-    pub sub_resource_index:  u32,
-    pub input_resource:      *mut std::ffi::c_void,
+    pub version: u32,
+    pub sub_resource_index: u32,
+    pub input_resource: *mut std::ffi::c_void,
     pub registered_resource: *mut std::ffi::c_void,
-    pub mapped_resource:     *mut std::ffi::c_void,
-    pub mapped_buffer_fmt:   u32,
-    pub reserved1:           [u32; 251],
-    pub reserved2:           [*mut std::ffi::c_void; 63],
+    pub mapped_resource: *mut std::ffi::c_void,
+    pub mapped_buffer_fmt: u32,
+    pub reserved1: [u32; 251],
+    pub reserved2: [*mut std::ffi::c_void; 63],
 }
 
 const _: () = {
@@ -452,42 +477,44 @@ const _: () = {
 };
 
 impl Default for NvEncMapInputResource {
-    fn default() -> Self { unsafe { std::mem::zeroed() } }
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 /// NV_ENC_LOCK_BITSTREAM
 #[repr(C)]
 pub struct NvEncLockBitstream {
-    pub version:                   u32,
-    pub flags:                     u32,
-    pub output_bitstream:          *mut std::ffi::c_void,
-    pub slice_offsets:             *mut u32,
-    pub frame_idx:                 u32,
-    pub hw_encode_status:          u32,
-    pub num_slices:                u32,
-    pub bitstream_size_in_bytes:   u32,
-    pub output_timestamp:          u64,
-    pub output_duration:           u64,
-    pub bitstream_buffer_ptr:      *mut std::ffi::c_void,
-    pub picture_type:              u32,
-    pub picture_struct:            u32,
-    pub frame_avg_qp:              u32,
-    pub frame_satd:                u32,
-    pub ltr_frame_idx:             u32,
-    pub ltr_frame_bitmap:          u32,
-    pub temporal_id:               u32,
-    pub intra_mb_count:            u32,
-    pub inter_mb_count:            u32,
-    pub average_mvx:               i32,
-    pub average_mvy:               i32,
+    pub version: u32,
+    pub flags: u32,
+    pub output_bitstream: *mut std::ffi::c_void,
+    pub slice_offsets: *mut u32,
+    pub frame_idx: u32,
+    pub hw_encode_status: u32,
+    pub num_slices: u32,
+    pub bitstream_size_in_bytes: u32,
+    pub output_timestamp: u64,
+    pub output_duration: u64,
+    pub bitstream_buffer_ptr: *mut std::ffi::c_void,
+    pub picture_type: u32,
+    pub picture_struct: u32,
+    pub frame_avg_qp: u32,
+    pub frame_satd: u32,
+    pub ltr_frame_idx: u32,
+    pub ltr_frame_bitmap: u32,
+    pub temporal_id: u32,
+    pub intra_mb_count: u32,
+    pub inter_mb_count: u32,
+    pub average_mvx: i32,
+    pub average_mvy: i32,
     pub alpha_layer_size_in_bytes: u32,
-    pub output_stats_ptr_size:     u32,
-    pub reserved:                  u32,
-    pub output_stats_ptr:          *mut std::ffi::c_void,
-    pub frame_idx_display:         u32,
-    pub reserved1:                 [u32; 219],
-    pub reserved2:                 [*mut std::ffi::c_void; 63],
-    pub reserved_internal:         [u32; 8],
+    pub output_stats_ptr_size: u32,
+    pub reserved: u32,
+    pub output_stats_ptr: *mut std::ffi::c_void,
+    pub frame_idx_display: u32,
+    pub reserved1: [u32; 219],
+    pub reserved2: [*mut std::ffi::c_void; 63],
+    pub reserved_internal: [u32; 8],
 }
 
 const _: () = {
@@ -498,20 +525,22 @@ const _: () = {
 };
 
 impl Default for NvEncLockBitstream {
-    fn default() -> Self { unsafe { std::mem::zeroed() } }
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 /// NV_ENC_CREATE_BITSTREAM_BUFFER
 #[repr(C)]
 pub struct NvEncCreateBitstreamBuffer {
-    pub version:              u32,           // NVENCAPI_STRUCT_VERSION(1)
-    pub size:                 u32,           // deprecated, must be 0
-    pub memory_heap:          u32,           // deprecated, must be 0
-    pub reserved:             u32,
-    pub bitstream_buffer:     *mut std::ffi::c_void,  // [out] opaque handle
-    pub bitstream_buffer_ptr: *mut std::ffi::c_void,  // deprecated
-    pub reserved1:            [u32; 58],
-    pub reserved2:            [*mut std::ffi::c_void; 64],
+    pub version: u32,     // NVENCAPI_STRUCT_VERSION(1)
+    pub size: u32,        // deprecated, must be 0
+    pub memory_heap: u32, // deprecated, must be 0
+    pub reserved: u32,
+    pub bitstream_buffer: *mut std::ffi::c_void, // [out] opaque handle
+    pub bitstream_buffer_ptr: *mut std::ffi::c_void, // deprecated
+    pub reserved1: [u32; 58],
+    pub reserved2: [*mut std::ffi::c_void; 64],
 }
 
 const _: () = {
@@ -522,7 +551,9 @@ const _: () = {
 };
 
 impl Default for NvEncCreateBitstreamBuffer {
-    fn default() -> Self { unsafe { std::mem::zeroed() } }
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 /// NV_ENC_EVENT_PARAMS — passed to nvEncRegisterAsyncEvent / nvEncUnregisterAsyncEvent.
@@ -530,11 +561,11 @@ impl Default for NvEncCreateBitstreamBuffer {
 /// + reserved1([u32; 254]) + reserved2([*void; 64]) = 4+4+8+1016+512 = 1544 bytes.
 #[repr(C)]
 pub struct NvEncEventParams {
-    pub version:          u32,
-    pub reserved:         u32,
+    pub version: u32,
+    pub reserved: u32,
     pub completion_event: *mut std::ffi::c_void,
-    pub reserved1:        [u32; 254],
-    pub reserved2:        [*mut std::ffi::c_void; 64],
+    pub reserved1: [u32; 254],
+    pub reserved2: [*mut std::ffi::c_void; 64],
 }
 
 const _: () = {
@@ -545,7 +576,9 @@ const _: () = {
 };
 
 impl Default for NvEncEventParams {
-    fn default() -> Self { unsafe { std::mem::zeroed() } }
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -625,7 +658,10 @@ impl PresetConfig {
         // NV_ENC_PRESET_CONFIG::presetCfg.version
         raw[PRESET_CFG_OFFSET..PRESET_CFG_OFFSET + 4]
             .copy_from_slice(&nv_enc_config_ver(api_version).to_le_bytes());
-        Self { raw, api: api_version }
+        Self {
+            raw,
+            api: api_version,
+        }
     }
 
     /// Pointer to the whole NV_ENC_PRESET_CONFIG, for
@@ -712,10 +748,7 @@ extern "system" {
     // `crate::interop::capability` (*const u8) so rustc does not warn about
     // clashing extern declarations for the same symbol.
     fn LoadLibraryA(name: *const u8) -> *mut std::ffi::c_void;
-    fn GetProcAddress(
-        module: *mut std::ffi::c_void,
-        name:   *const u8,
-    ) -> *mut std::ffi::c_void;
+    fn GetProcAddress(module: *mut std::ffi::c_void, name: *const u8) -> *mut std::ffi::c_void;
 }
 
 /// Ask the driver for its maximum supported NVENC API version.
@@ -758,7 +791,9 @@ pub fn query_max_supported_api_version() -> Option<(u32, u32)> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn query_max_supported_api_version() -> Option<(u32, u32)> { None }
+pub fn query_max_supported_api_version() -> Option<(u32, u32)> {
+    None
+}
 
 #[cfg(test)]
 mod version_word_tests {
@@ -781,17 +816,20 @@ mod version_word_tests {
     fn struct_version_words_match_the_vendor_header() {
         // Values taken from ffnvcodec nvEncodeAPI.h (n12.2.72.0) and confirmed
         // accepted by the driver.
-        assert_eq!(nv_encode_api_function_list_ver(API_12_2),        0x7202_000C);
-        assert_eq!(nv_enc_open_encode_session_ex_params_ver(API_12_2), 0x7201_000C);
-        assert_eq!(nv_enc_initialize_params_ver(API_12_2),           0xF207_000C);
-        assert_eq!(nv_enc_register_resource_ver(API_12_2),           0x7205_000C);
-        assert_eq!(nv_enc_map_input_resource_ver(API_12_2),          0x7204_000C);
-        assert_eq!(nv_enc_pic_params_ver(API_12_2),                  0xF207_000C);
-        assert_eq!(nv_enc_lock_bitstream_ver(API_12_2),              0xF202_000C);
-        assert_eq!(nv_enc_create_bitstream_buffer_ver(API_12_2),     0x7201_000C);
-        assert_eq!(nv_enc_event_params_ver(API_12_2),                0x7202_000C);
-        assert_eq!(nv_enc_config_ver(API_12_2),                      0xF209_000C);
-        assert_eq!(nv_enc_preset_config_ver(API_12_2),               0xF205_000C);
+        assert_eq!(nv_encode_api_function_list_ver(API_12_2), 0x7202_000C);
+        assert_eq!(
+            nv_enc_open_encode_session_ex_params_ver(API_12_2),
+            0x7201_000C
+        );
+        assert_eq!(nv_enc_initialize_params_ver(API_12_2), 0xF207_000C);
+        assert_eq!(nv_enc_register_resource_ver(API_12_2), 0x7205_000C);
+        assert_eq!(nv_enc_map_input_resource_ver(API_12_2), 0x7204_000C);
+        assert_eq!(nv_enc_pic_params_ver(API_12_2), 0xF207_000C);
+        assert_eq!(nv_enc_lock_bitstream_ver(API_12_2), 0xF202_000C);
+        assert_eq!(nv_enc_create_bitstream_buffer_ver(API_12_2), 0x7201_000C);
+        assert_eq!(nv_enc_event_params_ver(API_12_2), 0x7202_000C);
+        assert_eq!(nv_enc_config_ver(API_12_2), 0xF209_000C);
+        assert_eq!(nv_enc_preset_config_ver(API_12_2), 0xF205_000C);
     }
 
     #[test]
@@ -799,78 +837,46 @@ mod version_word_tests {
         // NV_ENC_BUFFER_FORMAT is a sparse bit-flag enum; the driver echoes
         // 0x20000000 back in NV_ENC_MAP_INPUT_RESOURCE::mappedBufferFmt.
         assert_eq!(NV_ENC_BUFFER_FORMAT_ABGR10, 0x2000_0000);
-        assert_eq!(NV_ENC_BUFFER_FORMAT_ABGR,   0x1000_0000);
+        assert_eq!(NV_ENC_BUFFER_FORMAT_ABGR, 0x1000_0000);
         assert_eq!(NV_ENC_BUFFER_FORMAT_ARGB10, 0x0200_0000);
         assert_ne!(NV_ENC_BUFFER_FORMAT_ABGR10, 2);
     }
 }
 
-
 pub mod functions {
     use super::*;
-    pub type OpenEncodeSessionEx = unsafe extern "C" fn(
-        *const NvEncOpenEncodeSessionExParams,
-        *mut NvEncodeSession,
-    ) -> i32;
-    pub type GetPresetConfig = unsafe extern "C" fn(
-        NvEncodeSession,
-        [u8; 16],
-        [u8; 16],
-        *mut std::ffi::c_void,
-    ) -> i32;
+    pub type OpenEncodeSessionEx =
+        unsafe extern "C" fn(*const NvEncOpenEncodeSessionExParams, *mut NvEncodeSession) -> i32;
+    pub type GetPresetConfig =
+        unsafe extern "C" fn(NvEncodeSession, [u8; 16], [u8; 16], *mut std::ffi::c_void) -> i32;
     /// nvEncGetEncodePresetConfigEx — the tuning-info-aware variant, at
     /// vtable slot 40.  The P1..P7 presets only have a defined config in
     /// combination with a tuningInfo, so the non-Ex call cannot be used for them.
     pub type GetPresetConfigEx = unsafe extern "C" fn(
         NvEncodeSession,
-        [u8; 16],   // encodeGUID
-        [u8; 16],   // presetGUID
-        u32,        // NV_ENC_TUNING_INFO
+        [u8; 16],              // encodeGUID
+        [u8; 16],              // presetGUID
+        u32,                   // NV_ENC_TUNING_INFO
         *mut std::ffi::c_void, // NV_ENC_PRESET_CONFIG*
     ) -> i32;
-    pub type InitializeEncoder = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut NvEncInitializeParams,
-    ) -> i32;
-    pub type CreateBitstreamBuffer = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut NvEncCreateBitstreamBuffer,
-    ) -> i32;
-    pub type DestroyBitstreamBuffer = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut std::ffi::c_void,
-    ) -> i32;
-    pub type RegisterResource = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut NvEncRegisterResource,
-    ) -> i32;
-    pub type MapInputResource = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut NvEncMapInputResource,
-    ) -> i32;
-    pub type UnmapInputResource = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut std::ffi::c_void,
-    ) -> i32;
-    pub type EncodePicture = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut NvEncPicParams,
-    ) -> i32;
-    pub type LockBitstream = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut NvEncLockBitstream,
-    ) -> i32;
-    pub type UnlockBitstream = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut std::ffi::c_void,
-    ) -> i32;
+    pub type InitializeEncoder =
+        unsafe extern "C" fn(NvEncodeSession, *mut NvEncInitializeParams) -> i32;
+    pub type CreateBitstreamBuffer =
+        unsafe extern "C" fn(NvEncodeSession, *mut NvEncCreateBitstreamBuffer) -> i32;
+    pub type DestroyBitstreamBuffer =
+        unsafe extern "C" fn(NvEncodeSession, *mut std::ffi::c_void) -> i32;
+    pub type RegisterResource =
+        unsafe extern "C" fn(NvEncodeSession, *mut NvEncRegisterResource) -> i32;
+    pub type MapInputResource =
+        unsafe extern "C" fn(NvEncodeSession, *mut NvEncMapInputResource) -> i32;
+    pub type UnmapInputResource =
+        unsafe extern "C" fn(NvEncodeSession, *mut std::ffi::c_void) -> i32;
+    pub type EncodePicture = unsafe extern "C" fn(NvEncodeSession, *mut NvEncPicParams) -> i32;
+    pub type LockBitstream = unsafe extern "C" fn(NvEncodeSession, *mut NvEncLockBitstream) -> i32;
+    pub type UnlockBitstream = unsafe extern "C" fn(NvEncodeSession, *mut std::ffi::c_void) -> i32;
     pub type DestroyEncoder = unsafe extern "C" fn(NvEncodeSession) -> i32;
-    pub type RegisterAsyncEvent = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut super::NvEncEventParams,
-    ) -> i32;
-    pub type UnregisterAsyncEvent = unsafe extern "C" fn(
-        NvEncodeSession,
-        *mut super::NvEncEventParams,
-    ) -> i32;
+    pub type RegisterAsyncEvent =
+        unsafe extern "C" fn(NvEncodeSession, *mut super::NvEncEventParams) -> i32;
+    pub type UnregisterAsyncEvent =
+        unsafe extern "C" fn(NvEncodeSession, *mut super::NvEncEventParams) -> i32;
 }

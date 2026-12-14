@@ -156,8 +156,15 @@ impl AudioMixer {
 
         for i in 0..count {
             let out_idx = chunk_offset_samples + i;
-            let sample_pts = timeline_start_pts + (out_idx as f64 * 90000.0 / MIXER_SAMPLE_RATE as f64) as i64;
-            let fade = compute_fade_multiplier(sample_pts, clip_pts_in, clip_pts_out, fade_in_pts, fade_out_pts);
+            let sample_pts =
+                timeline_start_pts + (out_idx as f64 * 90000.0 / MIXER_SAMPLE_RATE as f64) as i64;
+            let fade = compute_fade_multiplier(
+                sample_pts,
+                clip_pts_in,
+                clip_pts_out,
+                fade_in_pts,
+                fade_out_pts,
+            );
 
             accum_left[out_idx] += chunk_left[i] * total_left_gain * fade;
             accum_right[out_idx] += chunk_right[i] * total_right_gain * fade;
@@ -221,12 +228,36 @@ pub fn downmix_channels_to_stereo(
             let s_gain = FRAC_1_SQRT_2;
             let lfe_gain = 0.5f32;
             for i in 0..count {
-                let l = if num_ch > 0 && i < input_channels[0].len() { input_channels[0][i] } else { 0.0 };
-                let r = if num_ch > 1 && i < input_channels[1].len() { input_channels[1][i] } else { 0.0 };
-                let c = if num_ch > 2 && i < input_channels[2].len() { input_channels[2][i] } else { 0.0 };
-                let lfe = if num_ch > 3 && i < input_channels[3].len() { input_channels[3][i] } else { 0.0 };
-                let ls = if num_ch > 4 && i < input_channels[4].len() { input_channels[4][i] } else { 0.0 };
-                let rs = if num_ch > 5 && i < input_channels[5].len() { input_channels[5][i] } else { 0.0 };
+                let l = if num_ch > 0 && i < input_channels[0].len() {
+                    input_channels[0][i]
+                } else {
+                    0.0
+                };
+                let r = if num_ch > 1 && i < input_channels[1].len() {
+                    input_channels[1][i]
+                } else {
+                    0.0
+                };
+                let c = if num_ch > 2 && i < input_channels[2].len() {
+                    input_channels[2][i]
+                } else {
+                    0.0
+                };
+                let lfe = if num_ch > 3 && i < input_channels[3].len() {
+                    input_channels[3][i]
+                } else {
+                    0.0
+                };
+                let ls = if num_ch > 4 && i < input_channels[4].len() {
+                    input_channels[4][i]
+                } else {
+                    0.0
+                };
+                let rs = if num_ch > 5 && i < input_channels[5].len() {
+                    input_channels[5][i]
+                } else {
+                    0.0
+                };
 
                 out_left[i] = l + c * c_gain + ls * s_gain + lfe * lfe_gain;
                 out_right[i] = r + c * c_gain + rs * s_gain + lfe * lfe_gain;
@@ -239,14 +270,46 @@ pub fn downmix_channels_to_stereo(
             let s_gain = 0.5f32;
             let lfe_gain = 0.5f32;
             for i in 0..count {
-                let l = if num_ch > 0 && i < input_channels[0].len() { input_channels[0][i] } else { 0.0 };
-                let r = if num_ch > 1 && i < input_channels[1].len() { input_channels[1][i] } else { 0.0 };
-                let c = if num_ch > 2 && i < input_channels[2].len() { input_channels[2][i] } else { 0.0 };
-                let lfe = if num_ch > 3 && i < input_channels[3].len() { input_channels[3][i] } else { 0.0 };
-                let ls = if num_ch > 4 && i < input_channels[4].len() { input_channels[4][i] } else { 0.0 };
-                let rs = if num_ch > 5 && i < input_channels[5].len() { input_channels[5][i] } else { 0.0 };
-                let rls = if num_ch > 6 && i < input_channels[6].len() { input_channels[6][i] } else { 0.0 };
-                let rrs = if num_ch > 7 && i < input_channels[7].len() { input_channels[7][i] } else { 0.0 };
+                let l = if num_ch > 0 && i < input_channels[0].len() {
+                    input_channels[0][i]
+                } else {
+                    0.0
+                };
+                let r = if num_ch > 1 && i < input_channels[1].len() {
+                    input_channels[1][i]
+                } else {
+                    0.0
+                };
+                let c = if num_ch > 2 && i < input_channels[2].len() {
+                    input_channels[2][i]
+                } else {
+                    0.0
+                };
+                let lfe = if num_ch > 3 && i < input_channels[3].len() {
+                    input_channels[3][i]
+                } else {
+                    0.0
+                };
+                let ls = if num_ch > 4 && i < input_channels[4].len() {
+                    input_channels[4][i]
+                } else {
+                    0.0
+                };
+                let rs = if num_ch > 5 && i < input_channels[5].len() {
+                    input_channels[5][i]
+                } else {
+                    0.0
+                };
+                let rls = if num_ch > 6 && i < input_channels[6].len() {
+                    input_channels[6][i]
+                } else {
+                    0.0
+                };
+                let rrs = if num_ch > 7 && i < input_channels[7].len() {
+                    input_channels[7][i]
+                } else {
+                    0.0
+                };
 
                 out_left[i] = l + c * c_gain + (ls + rls) * s_gain + lfe * lfe_gain;
                 out_right[i] = r + c * c_gain + (rs + rrs) * s_gain + lfe * lfe_gain;
@@ -281,24 +344,44 @@ mod tests {
     fn test_compute_fade_multiplier() {
         let pts_in = 0;
         let pts_out = 90_000; // 1 second
-        let fade_in = 9_000;   // 0.1s
-        let fade_out = 9_000;  // 0.1s
+        let fade_in = 9_000; // 0.1s
+        let fade_out = 9_000; // 0.1s
 
         // Before clip
-        assert_eq!(compute_fade_multiplier(-10, pts_in, pts_out, fade_in, fade_out), 0.0);
+        assert_eq!(
+            compute_fade_multiplier(-10, pts_in, pts_out, fade_in, fade_out),
+            0.0
+        );
         // After clip
-        assert_eq!(compute_fade_multiplier(90_000, pts_in, pts_out, fade_in, fade_out), 0.0);
+        assert_eq!(
+            compute_fade_multiplier(90_000, pts_in, pts_out, fade_in, fade_out),
+            0.0
+        );
 
         // Fade in start
-        assert_eq!(compute_fade_multiplier(0, pts_in, pts_out, fade_in, fade_out), 0.0);
+        assert_eq!(
+            compute_fade_multiplier(0, pts_in, pts_out, fade_in, fade_out),
+            0.0
+        );
         // Fade in half
-        assert!((compute_fade_multiplier(4_500, pts_in, pts_out, fade_in, fade_out) - 0.5).abs() < 1e-4);
+        assert!(
+            (compute_fade_multiplier(4_500, pts_in, pts_out, fade_in, fade_out) - 0.5).abs() < 1e-4
+        );
         // Fade in complete / sustain
-        assert_eq!(compute_fade_multiplier(9_000, pts_in, pts_out, fade_in, fade_out), 1.0);
-        assert_eq!(compute_fade_multiplier(45_000, pts_in, pts_out, fade_in, fade_out), 1.0);
+        assert_eq!(
+            compute_fade_multiplier(9_000, pts_in, pts_out, fade_in, fade_out),
+            1.0
+        );
+        assert_eq!(
+            compute_fade_multiplier(45_000, pts_in, pts_out, fade_in, fade_out),
+            1.0
+        );
 
         // Fade out half
-        assert!((compute_fade_multiplier(85_500, pts_in, pts_out, fade_in, fade_out) - 0.5).abs() < 1e-4);
+        assert!(
+            (compute_fade_multiplier(85_500, pts_in, pts_out, fade_in, fade_out) - 0.5).abs()
+                < 1e-4
+        );
     }
 
     #[test]

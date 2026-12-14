@@ -1,8 +1,8 @@
 use crate::history::HistoryState;
+use crate::image_still::StillImageCache;
 use crate::layout::media_pool::{MediaEntry, MediaKind};
 use egui::{Align2, Color32, Rect, RichText, Sense, Ui, Vec2};
 use nexir::project::Project;
-use crate::image_still::StillImageCache;
 use nexir::timeline::ids::{ClipId, TrackId};
 use nexir::timeline::mutation::{ClipInsertParams, remove_clip};
 use nexir::timeline::track::TrackKind;
@@ -210,60 +210,55 @@ pub fn draw(
 
     // ── Delete selected clip on Delete key (Shift+Delete for ripple) ──
     if ui.input(|i| i.key_pressed(egui::Key::Delete))
-        && let Some(idx) = state.selected_clip {
-            let clip_id = project.clips.clip_id_at(idx);
-            let track_id = project.clips.track_id_at(idx);
-            let is_audio = project.tracks.get(track_id).is_some_and(|t| {
-                matches!(t.kind, nexir::timeline::track::TrackKind::Audio { .. })
-            });
+        && let Some(idx) = state.selected_clip
+    {
+        let clip_id = project.clips.clip_id_at(idx);
+        let track_id = project.clips.track_id_at(idx);
+        let is_audio = project
+            .tracks
+            .get(track_id)
+            .is_some_and(|t| matches!(t.kind, nexir::timeline::track::TrackKind::Audio { .. }));
 
-            let linked_id = if is_audio {
-                None
-            } else {
-                find_linked_clip(project, clip_id)
-            };
-            history.record(project);
-            let is_shift = ui.input(|i| i.modifiers.shift);
-            if is_shift {
-                let _ = project.ripple_remove_clip(clip_id);
-                if let Some(l_id) = linked_id {
-                    let _ = project.ripple_remove_clip(l_id);
-                }
-            } else {
-                let _ = remove_clip(&mut project.clips, clip_id);
-                if let Some(l_id) = linked_id {
-                    let _ = remove_clip(&mut project.clips, l_id);
-                }
+        let linked_id = if is_audio {
+            None
+        } else {
+            find_linked_clip(project, clip_id)
+        };
+        history.record(project);
+        let is_shift = ui.input(|i| i.modifiers.shift);
+        if is_shift {
+            let _ = project.ripple_remove_clip(clip_id);
+            if let Some(l_id) = linked_id {
+                let _ = project.ripple_remove_clip(l_id);
             }
-            state.selected_clip = None;
+        } else {
+            let _ = remove_clip(&mut project.clips, clip_id);
+            if let Some(l_id) = linked_id {
+                let _ = remove_clip(&mut project.clips, l_id);
+            }
         }
+        state.selected_clip = None;
+    }
 
     // ── Ctrl+K to split selected clip at playhead ────────────────────
     let ctrl_k = ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::K));
-    if ctrl_k
-        && let Some(idx) = state.selected_clip {
-            let clip_id = project.clips.clip_id_at(idx);
-            let pts_in = project.clips.pts_in_at(idx);
-            let pts_out = project.clips.pts_out_at(idx);
-            let playhead_pts = project.frame_to_pts(state.playhead_frame);
-            if playhead_pts > pts_in && playhead_pts < pts_out {
-                let linked_id = find_linked_clip(project, clip_id);
-                history.record(project);
-                let _ = nexir::timeline::mutation::split_clip(
-                    &mut project.clips,
-                    clip_id,
-                    playhead_pts,
-                );
-                if let Some(l_id) = linked_id {
-                    let _ = nexir::timeline::mutation::split_clip(
-                        &mut project.clips,
-                        l_id,
-                        playhead_pts,
-                    );
-                }
-                state.selected_clip = None;
+    if ctrl_k && let Some(idx) = state.selected_clip {
+        let clip_id = project.clips.clip_id_at(idx);
+        let pts_in = project.clips.pts_in_at(idx);
+        let pts_out = project.clips.pts_out_at(idx);
+        let playhead_pts = project.frame_to_pts(state.playhead_frame);
+        if playhead_pts > pts_in && playhead_pts < pts_out {
+            let linked_id = find_linked_clip(project, clip_id);
+            history.record(project);
+            let _ =
+                nexir::timeline::mutation::split_clip(&mut project.clips, clip_id, playhead_pts);
+            if let Some(l_id) = linked_id {
+                let _ =
+                    nexir::timeline::mutation::split_clip(&mut project.clips, l_id, playhead_pts);
             }
+            state.selected_clip = None;
         }
+    }
 
     // ── Pending track property mutations (collected while iterating immutably) ──
     enum TrackMutation {
@@ -310,8 +305,6 @@ pub fn draw(
 
         ui.separator();
 
-
-
         // Timecode display — frame → HH:MM:SS:FF
         let fps = project.settings.frame_rate.num.max(1);
         let f = state.playhead_frame;
@@ -334,18 +327,20 @@ pub fn draw(
             .add_enabled(has_selection, egui::Button::new("🗑 Delete"))
             .on_hover_text("Delete selected clip (Delete)")
             .clicked()
-            && let Some(idx) = state.selected_clip {
-                let clip_id = project.clips.clip_id_at(idx);
-                pending_clip_actions.push(ClipAction::Delete(clip_id));
-            }
+            && let Some(idx) = state.selected_clip
+        {
+            let clip_id = project.clips.clip_id_at(idx);
+            pending_clip_actions.push(ClipAction::Delete(clip_id));
+        }
         if ui
             .add_enabled(has_selection, egui::Button::new("🌊 Ripple Delete"))
             .on_hover_text("Ripple delete selected clip and close gap (Shift+Delete)")
             .clicked()
-            && let Some(idx) = state.selected_clip {
-                let clip_id = project.clips.clip_id_at(idx);
-                pending_clip_actions.push(ClipAction::RippleDelete(clip_id));
-            }
+            && let Some(idx) = state.selected_clip
+        {
+            let clip_id = project.clips.clip_id_at(idx);
+            pending_clip_actions.push(ClipAction::RippleDelete(clip_id));
+        }
 
         ui.separator();
         let snap = state.viewport_snap;
@@ -474,7 +469,7 @@ pub fn draw(
                 let tick_bot = tick_top + egui::vec2(0.0, RULER_H * 0.5);
                 ui.painter().line_segment(
                     [tick_top, tick_bot],
-                    egui::Stroke::new(1.0, Color32::from_rgb(80, 80, 80)),
+                    egui::Stroke::new(1.0_f32, Color32::from_rgb(80, 80, 80)),
                 );
                 if f_mark % (tick_interval * 5) == 0 {
                     let secs = f_mark / fps;
@@ -522,11 +517,11 @@ pub fn draw(
                     let gap_h = 12.0;
                     let (gap_rect, _) = ui.allocate_exact_size(Vec2::new(canvas_w + GUTTER_W, gap_h), Sense::hover());
                     let mid_y = gap_rect.center().y;
-                    
+
                     // subtle separator spanning the entire width
                     ui.painter().line_segment(
                         [egui::pos2(gap_rect.left(), mid_y), egui::pos2(gap_rect.right(), mid_y)],
-                        egui::Stroke::new(2.0, Color32::from_rgb(20, 20, 20)),
+                        egui::Stroke::new(2.0_f32, Color32::from_rgb(20, 20, 20)),
                     );
                 }
 
@@ -722,7 +717,7 @@ pub fn draw(
                     ui.painter().rect_stroke(
                         fader_bar_rect,
                         2.5,
-                        egui::Stroke::new(1.0, Color32::from_rgb(45, 45, 45)),
+                        egui::Stroke::new(1.0_f32, Color32::from_rgb(45, 45, 45)),
                     );
 
                     // Center unity tick (100% / 0 dB at norm = 0.5)
@@ -732,7 +727,7 @@ pub fn draw(
                             egui::pos2(center_x, fader_bar_rect.min.y - 1.5),
                             egui::pos2(center_x, fader_bar_rect.max.y + 1.5),
                         ],
-                        egui::Stroke::new(1.0, Color32::from_rgb(85, 85, 85)),
+                        egui::Stroke::new(1.0_f32, Color32::from_rgb(85, 85, 85)),
                     );
 
                     // Active fill
@@ -763,7 +758,7 @@ pub fn draw(
                     ui.painter().rect_stroke(
                         thumb_rect,
                         1.5,
-                        egui::Stroke::new(1.0, Color32::from_rgb(20, 20, 20)),
+                        egui::Stroke::new(1.0_f32, Color32::from_rgb(20, 20, 20)),
                     );
                 }
 
@@ -812,7 +807,7 @@ pub fn draw(
                 // Subtle lane separator
                 ui.painter().line_segment(
                     [lane.left_bottom(), lane.right_bottom()],
-                    egui::Stroke::new(1.0, Color32::from_rgb(35, 35, 35)),
+                    egui::Stroke::new(1.0_f32, Color32::from_rgb(35, 35, 35)),
                 );
 
                 // ── Handle media-pool file drop ───────────────────────────
@@ -1030,7 +1025,7 @@ pub fn draw(
                         ui.painter().rect_stroke(
                             clip_rect,
                             3.0,
-                            egui::Stroke::new(2.5, Color32::from_rgb(255, 200, 0)),
+                            egui::Stroke::new(2.5_f32, Color32::from_rgb(255, 200, 0)),
                         );
                         ui.painter().rect_filled(
                             clip_rect,
@@ -1107,7 +1102,7 @@ pub fn draw(
                                         );
                                         clipped_painter.line_segment(
                                             [egui::pos2(x, mid_y - h), egui::pos2(x, mid_y + h)],
-                                            egui::Stroke::new(1.0, wave_color),
+                                            egui::Stroke::new(1.0_f32, wave_color),
                                         );
                                     }
                                 }
@@ -1119,7 +1114,7 @@ pub fn draw(
                         ui.painter().rect_stroke(
                             clip_rect,
                             3.0,
-                            egui::Stroke::new(2.0, Color32::from_rgb(0, 200, 255)),
+                            egui::Stroke::new(2.0_f32, Color32::from_rgb(0, 200, 255)),
                         );
                         ui.painter().rect_filled(
                             clip_rect,
@@ -1187,7 +1182,7 @@ pub fn draw(
                                     ui.painter().add(egui::Shape::convex_polygon(
                                         points.to_vec(),
                                         Color32::from_rgb(0, 220, 255),
-                                        egui::Stroke::new(1.0, Color32::from_rgb(20, 20, 20)),
+                                        egui::Stroke::new(1.0_f32, Color32::from_rgb(20, 20, 20)),
                                     ));
                                 }
                             }
@@ -1453,7 +1448,7 @@ pub fn draw(
                         ui.painter().rect_stroke(
                             ghost_rect,
                             3.0,
-                            egui::Stroke::new(2.0, Color32::from_rgb(0, 220, 255)),
+                            egui::Stroke::new(2.0_f32, Color32::from_rgb(0, 220, 255)),
                         );
 
                         // Snap indicator: frame label at ghost left edge
@@ -1478,7 +1473,7 @@ pub fn draw(
                                 egui::pos2(ghost_x, lane_rect.min.y),
                                 egui::pos2(ghost_x, lane_rect.max.y),
                             ],
-                            egui::Stroke::new(if is_snapped { 1.5 } else { 1.0 }, snap_color),
+                            egui::Stroke::new(if is_snapped { 1.5_f32 } else { 1.0_f32 }, snap_color),
                         );
                     }
                 }
@@ -1652,7 +1647,7 @@ pub fn draw(
                         ui.painter().rect_stroke(
                             ghost_rect,
                             3.0,
-                            egui::Stroke::new(2.0, Color32::from_rgb(255, 200, 0)),
+                            egui::Stroke::new(2.0_f32, Color32::from_rgb(255, 200, 0)),
                         );
 
                         let ghost_frame = if matches!(resize.edge, ResizeEdge::Left) {
@@ -1690,7 +1685,7 @@ pub fn draw(
                                     egui::pos2(snap_x, lane_rect.max.y),
                                 ],
                                 egui::Stroke::new(
-                                    1.5,
+                                    1.5_f32,
                                     Color32::from_rgba_unmultiplied(255, 120, 0, 225),
                                 ),
                             );
@@ -1964,7 +1959,7 @@ pub fn draw(
                 );
             ui.painter().line_segment(
                 [ph_top, ph_bot],
-                egui::Stroke::new(2.0, Color32::from_rgb(255, 50, 50)),
+                egui::Stroke::new(2.0_f32, Color32::from_rgb(255, 50, 50)),
             );
             ui.painter().circle_filled(
                 ph_top + egui::vec2(0.0, RULER_H),

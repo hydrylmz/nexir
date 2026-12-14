@@ -65,7 +65,7 @@ pub struct AutosaveHandle {
     /// not enough.
     sender: Option<SyncSender<AutosaveMsg>>,
     /// Where the newest unwritten snapshot lives; shared with the worker.
-    slot:   SnapshotSlot,
+    slot: SnapshotSlot,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -91,10 +91,7 @@ impl AutosaveHandle {
         // autosave because a previous panic poisoned a lock is the worst possible
         // trade.
         {
-            let mut slot = self
-                .slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             *slot = Some(Snapshot { path, json });
         }
         if let Some(tx) = self.sender.as_ref() {
@@ -161,10 +158,7 @@ pub fn spawn_autosave_worker() -> AutosaveHandle {
             /// anything pushed WHILE this write is in progress lands in the empty
             /// slot and is picked up by the next iteration.
             fn drain(slot: &SnapshotSlot) {
-                let pending = slot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take();
+                let pending = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
                 if let Some(s) = pending {
                     write_atomic(&s.path, &s.json);
                 }
@@ -244,7 +238,10 @@ mod tests {
         write_atomic(&dest, "{\"test\": 1}");
 
         assert!(dest.exists(), "autosave file should exist");
-        assert!(!dest.with_extension("nexp.autosave.tmp").exists(), "tmp file should be gone");
+        assert!(
+            !dest.with_extension("nexp.autosave.tmp").exists(),
+            "tmp file should be gone"
+        );
 
         let contents = std::fs::read_to_string(&dest).unwrap();
         assert_eq!(contents, "{\"test\": 1}");

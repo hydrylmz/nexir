@@ -1,28 +1,28 @@
 // src/render/nodes/blit.rs
 
-use std::sync::Arc;
+use crate::render::context::RenderContext;
+use crate::render::device::GpuDevice;
+use crate::render::frame_state::FrameState;
 use crate::render::graph::RenderNode;
 use crate::render::resource::{ResourceBuilder, ResourceId};
-use crate::render::context::RenderContext;
-use crate::render::frame_state::FrameState;
-use crate::render::device::GpuDevice;
-use crate::render::shader::registry::{ShaderRegistry, BuiltinShader};
+use crate::render::shader::registry::{BuiltinShader, ShaderRegistry};
+use std::sync::Arc;
 
 pub struct BlitToScreenNode {
-    pub in_color:          ResourceId,
-    pipeline:              wgpu::RenderPipeline,
-    sampler:               wgpu::Sampler,
-    bind_group_layout:     wgpu::BindGroupLayout,
+    pub in_color: ResourceId,
+    pipeline: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+    bind_group_layout: wgpu::BindGroupLayout,
     pub current_surface_view: Option<wgpu::TextureView>,
-    device:                Arc<wgpu::Device>,
-    bg_cache:              std::sync::Mutex<Option<(crate::render::resource::ViewId, wgpu::BindGroup)>>,
+    device: Arc<wgpu::Device>,
+    bg_cache: std::sync::Mutex<Option<(crate::render::resource::ViewId, wgpu::BindGroup)>>,
 }
 
 impl BlitToScreenNode {
     pub fn new(
-        device:         &GpuDevice,
-        shaders:        &ShaderRegistry,
-        in_color:       ResourceId,
+        device: &GpuDevice,
+        shaders: &ShaderRegistry,
+        in_color: ResourceId,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let sampler = device.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -33,61 +33,69 @@ impl BlitToScreenNode {
             ..Default::default()
         });
 
-        let bind_group_layout = device.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("blit_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+        let bind_group_layout =
+            device
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("blit_bgl"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                });
 
-        let pipeline_layout = device.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("blit_pipeline_layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
-        });
+        let pipeline_layout =
+            device
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("blit_pipeline_layout"),
+                    bind_group_layouts: &[&bind_group_layout],
+                    push_constant_ranges: &[],
+                });
 
         let shader = shaders.get(BuiltinShader::Blit);
 
-        let pipeline = device.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("blit_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: "vs_main",
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: "fs_main",
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-        });
+        let pipeline = device
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("blit_pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: "vs_main",
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: "fs_main",
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: surface_format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+            });
 
         Self {
             in_color,
@@ -111,17 +119,14 @@ impl RenderNode for BlitToScreenNode {
         builder.read(self.in_color, TextureAccess::Sampled);
     }
 
-    fn record(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        ctx:     &RenderContext,
-        _frame:  &FrameState,
-    ) {
-        let surface_view = self.current_surface_view.as_ref()
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, ctx: &RenderContext, _frame: &FrameState) {
+        let surface_view = self
+            .current_surface_view
+            .as_ref()
             .expect("BlitToScreenNode::current_surface_view not set before record()");
 
         let rtt = ctx.get(self.in_color);
-        
+
         let mut cache = self.bg_cache.lock().unwrap();
         if cache.is_none() || cache.as_ref().unwrap().0 != rtt.view_id {
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -140,7 +145,7 @@ impl RenderNode for BlitToScreenNode {
             });
             *cache = Some((rtt.view_id, bind_group));
         }
-        
+
         let bind_group = &cache.as_ref().unwrap().1;
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

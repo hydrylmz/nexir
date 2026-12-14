@@ -181,36 +181,36 @@ unsafe extern "C" {
     /// When `dst` is the mapped wgpu staging buffer pointer this is a zero-copy path:
     /// FFmpeg writes directly into GPU-visible memory. `align=1` means no extra row padding.
     pub fn av_image_copy_to_buffer(
-        dst:          *mut u8,
-        dst_size:     std::ffi::c_int,
-        src_data:     *const *const u8,
+        dst: *mut u8,
+        dst_size: std::ffi::c_int,
+        src_data: *const *const u8,
         src_linesize: *const std::ffi::c_int,
-        pix_fmt:      std::ffi::c_int,
-        width:        std::ffi::c_int,
-        height:       std::ffi::c_int,
-        align:        std::ffi::c_int,
+        pix_fmt: std::ffi::c_int,
+        width: std::ffi::c_int,
+        height: std::ffi::c_int,
+        align: std::ffi::c_int,
     ) -> std::ffi::c_int;
 
     pub fn av_image_fill_arrays(
-        dst_data:     *mut *mut u8,
+        dst_data: *mut *mut u8,
         dst_linesize: *mut std::ffi::c_int,
-        src:          *const u8,
-        pix_fmt:      std::ffi::c_int,
-        width:        std::ffi::c_int,
-        height:       std::ffi::c_int,
-        align:        std::ffi::c_int,
+        src: *const u8,
+        pix_fmt: std::ffi::c_int,
+        width: std::ffi::c_int,
+        height: std::ffi::c_int,
+        align: std::ffi::c_int,
     ) -> std::ffi::c_int;
 
     /// Get the error string for an AVERROR code into a caller-supplied buffer.
     pub fn av_strerror(
-        errnum:      std::ffi::c_int,
-        errbuf:      *mut std::ffi::c_char,
+        errnum: std::ffi::c_int,
+        errbuf: *mut std::ffi::c_char,
         errbuf_size: usize,
     ) -> std::ffi::c_int;
 }
 
-pub const AV_NOPTS_VALUE:        i64 = i64::MIN;
-pub const AV_NUM_DATA_POINTERS:  usize = 8;
+pub const AV_NOPTS_VALUE: i64 = i64::MIN;
+pub const AV_NUM_DATA_POINTERS: usize = 8;
 
 /// AV_PKT_FLAG_KEY — the packet belongs to a keyframe.  Muxers use it to build
 /// the container's sync-sample table (mp4 `stss`), so a stream written without
@@ -218,8 +218,8 @@ pub const AV_NUM_DATA_POINTERS:  usize = 8;
 pub const AV_PKT_FLAG_KEY: i32 = 0x0001;
 
 // FFmpeg AVERROR sentinel codes
-pub const AVERROR_EOF:    i32 = -541_478_725; // AVERROR(EOF)
-pub const AVERROR_EAGAIN: i32 = -11;          // EAGAIN / AVERROR(EAGAIN)
+pub const AVERROR_EOF: i32 = -541_478_725; // AVERROR(EOF)
+pub const AVERROR_EAGAIN: i32 = -11; // EAGAIN / AVERROR(EAGAIN)
 
 // AVPixelFormat values for formats we handle.
 //
@@ -227,10 +227,10 @@ pub const AVERROR_EAGAIN: i32 = -11;          // EAGAIN / AVERROR(EAGAIN)
 // standalone probe rather than transcribed: the enum is dense and shifts between
 // major versions, and AV_PIX_FMT_CUDA in particular was wrong here (119) for this
 // build, where it is 117.
-pub const AV_PIX_FMT_YUV420P:    i32 = 0;
-pub const AV_PIX_FMT_YUV422P:    i32 = 4;
-pub const AV_PIX_FMT_YUV444P:    i32 = 5;
-pub const AV_PIX_FMT_NV12:       i32 = 23;
+pub const AV_PIX_FMT_YUV420P: i32 = 0;
+pub const AV_PIX_FMT_YUV422P: i32 = 4;
+pub const AV_PIX_FMT_YUV444P: i32 = 5;
+pub const AV_PIX_FMT_NV12: i32 = 23;
 /// 10-bit planar 4:2:0, codes LSB-aligned in 16-bit little-endian words.
 pub const AV_PIX_FMT_YUV420P10LE: i32 = 62;
 /// 10-bit planar 4:2:2.
@@ -240,42 +240,44 @@ pub const AV_PIX_FMT_YUV444P10LE: i32 = 68;
 /// 12-bit planar 4:2:0.
 pub const AV_PIX_FMT_YUV420P12LE: i32 = 123;
 /// 10-bit semi-planar 4:2:0, codes MSB-aligned (`code << 6`) — NVDEC's HDR output.
-pub const AV_PIX_FMT_P010LE:     i32 = 158;
+pub const AV_PIX_FMT_P010LE: i32 = 158;
 /// 16-bit semi-planar 4:2:0.
-pub const AV_PIX_FMT_P016LE:     i32 = 169;
-pub const AV_PIX_FMT_CUDA:       i32 = 117;
+pub const AV_PIX_FMT_P016LE: i32 = 169;
+pub const AV_PIX_FMT_CUDA: i32 = 117;
 pub const AV_PIX_FMT_VIDEOTOOLBOX: i32 = 140;
-pub const AV_PIX_FMT_NONE:       i32 = -1;
+pub const AV_PIX_FMT_NONE: i32 = -1;
 
 // AVColorRange / AVColorSpace / AVColorTransferCharacteristic / AVColorPrimaries
 // values, as read from an AVFrame by the shim accessors.  Also probed against the
 // installed headers.  `ColorInfo::from_ffmpeg` consumes these raw ints.
 pub const AVCOL_RANGE_UNSPECIFIED: i32 = 0;
-pub const AVCOL_RANGE_MPEG:        i32 = 1; // limited / broadcast
-pub const AVCOL_RANGE_JPEG:        i32 = 2; // full
-pub const AVCOL_SPC_UNSPECIFIED:   i32 = 2;
-pub const AVCOL_TRC_UNSPECIFIED:   i32 = 2;
-pub const AVCOL_PRI_UNSPECIFIED:   i32 = 2;
+pub const AVCOL_RANGE_MPEG: i32 = 1; // limited / broadcast
+pub const AVCOL_RANGE_JPEG: i32 = 2; // full
+pub const AVCOL_SPC_UNSPECIFIED: i32 = 2;
+pub const AVCOL_TRC_UNSPECIFIED: i32 = 2;
+pub const AVCOL_PRI_UNSPECIFIED: i32 = 2;
 
 /// Bit depth and chroma layout of a decoded AVFrame's pixel format.
 ///
 /// Returns `None` for a format the render upload path cannot consume directly
 /// (RGB, 4:2:2/4:4:4, hardware surfaces), which is the decoder's signal to run it
 /// through swscale first.
-pub fn frame_layout_for_pix_fmt(
-    fmt: i32,
-) -> Option<crate::timeline::source::FrameLayout> {
+pub fn frame_layout_for_pix_fmt(fmt: i32) -> Option<crate::timeline::source::FrameLayout> {
     use crate::timeline::source::FrameLayout;
     Some(match fmt {
-        AV_PIX_FMT_YUV420P       => FrameLayout::YUV420P8,
-        AV_PIX_FMT_NV12          => FrameLayout::NV12,
-        AV_PIX_FMT_P010LE        => FrameLayout::P010,
-        AV_PIX_FMT_YUV420P10LE   => FrameLayout::YUV420P10,
-        AV_PIX_FMT_YUV420P12LE   => FrameLayout {
-            bit_depth: 12, semi_planar: false, msb_aligned: false,
+        AV_PIX_FMT_YUV420P => FrameLayout::YUV420P8,
+        AV_PIX_FMT_NV12 => FrameLayout::NV12,
+        AV_PIX_FMT_P010LE => FrameLayout::P010,
+        AV_PIX_FMT_YUV420P10LE => FrameLayout::YUV420P10,
+        AV_PIX_FMT_YUV420P12LE => FrameLayout {
+            bit_depth: 12,
+            semi_planar: false,
+            msb_aligned: false,
         },
-        AV_PIX_FMT_P016LE        => FrameLayout {
-            bit_depth: 16, semi_planar: true, msb_aligned: false,
+        AV_PIX_FMT_P016LE => FrameLayout {
+            bit_depth: 16,
+            semi_planar: true,
+            msb_aligned: false,
         },
         _ => return None,
     })

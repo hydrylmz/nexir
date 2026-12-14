@@ -1,14 +1,14 @@
-pub type CUdevice    = i32;
-pub type CUresult    = i32;
-pub type CUcontext   = *mut std::ffi::c_void;
-pub type CUstream    = *mut std::ffi::c_void;
-pub type CUdeviceptr = u64;          // CUDA device pointers are 64-bit handles, not real pointers
-pub type CUarray     = *mut std::ffi::c_void;
+pub type CUdevice = i32;
+pub type CUresult = i32;
+pub type CUcontext = *mut std::ffi::c_void;
+pub type CUstream = *mut std::ffi::c_void;
+pub type CUdeviceptr = u64; // CUDA device pointers are 64-bit handles, not real pointers
+pub type CUarray = *mut std::ffi::c_void;
 pub type CUmipmappedArray = *mut std::ffi::c_void;
 pub type CUexternalMemory = *mut std::ffi::c_void;
 
 pub const CUDA_SUCCESS: CUresult = 0;
-pub const CU_DEVICE_ATTRIBUTE_PCI_BUS_ID:    i32 = 33;
+pub const CU_DEVICE_ATTRIBUTE_PCI_BUS_ID: i32 = 33;
 pub const CU_DEVICE_ATTRIBUTE_PCI_DEVICE_ID: i32 = 34;
 pub const CU_DEVICE_ATTRIBUTE_PCI_DOMAIN_ID: i32 = 50;
 
@@ -32,11 +32,8 @@ unsafe extern "C" {
     /// before the first decoder is opened, this crate has to leave the primary
     /// context in the state FFmpeg will accept — see
     /// [`crate::interop::cuda_context::CudaContext::new`].
-    pub fn cuDevicePrimaryCtxGetState(
-        dev: CUdevice,
-        flags: *mut u32,
-        active: *mut i32,
-    ) -> CUresult;
+    pub fn cuDevicePrimaryCtxGetState(dev: CUdevice, flags: *mut u32, active: *mut i32)
+        -> CUresult;
 
     /// Set the flags the device's primary context will be created with.
     ///
@@ -117,8 +114,8 @@ unsafe extern "C" {
     pub fn cuCtxSynchronize() -> CUresult;
 
     pub fn cuMemcpyDtoDAsync_v2(
-        dst:    CUdeviceptr,
-        src:    CUdeviceptr,
+        dst: CUdeviceptr,
+        src: CUdeviceptr,
         byte_count: usize,
         stream: CUstream,
     ) -> CUresult;
@@ -131,14 +128,14 @@ unsafe extern "C" {
     pub fn cuMemFree_v2(dev_ptr: CUdeviceptr) -> CUresult;
 
     pub fn cuMemcpyHtoD_v2(
-        dst:        CUdeviceptr,
-        src:        *const std::ffi::c_void,
+        dst: CUdeviceptr,
+        src: *const std::ffi::c_void,
         byte_count: usize,
     ) -> CUresult;
 
     pub fn cuMemcpyDtoH_v2(
-        dst:        *mut std::ffi::c_void,
-        src:        CUdeviceptr,
+        dst: *mut std::ffi::c_void,
+        src: CUdeviceptr,
         byte_count: usize,
     ) -> CUresult;
 

@@ -8,19 +8,34 @@ pub struct Rational {
 
 impl Rational {
     /// Standard 90 kHz broadcast timebase.
-    pub const TIMEBASE_90K: Self = Self { num: 1, den: 90_000 };
+    pub const TIMEBASE_90K: Self = Self {
+        num: 1,
+        den: 90_000,
+    };
 
     /// One microsecond timebase (useful for audio at 48 kHz: lcm(48000,1000000)=3000000).
-    pub const TIMEBASE_1US: Self = Self { num: 1, den: 1_000_000 };
+    pub const TIMEBASE_1US: Self = Self {
+        num: 1,
+        den: 1_000_000,
+    };
 
     // Standard video frame rates
-    pub const FPS_23_976: Self = Self { num: 24_000, den: 1_001 };
+    pub const FPS_23_976: Self = Self {
+        num: 24_000,
+        den: 1_001,
+    };
     pub const FPS_24: Self = Self { num: 24, den: 1 };
     pub const FPS_25: Self = Self { num: 25, den: 1 };
-    pub const FPS_29_97: Self = Self { num: 30_000, den: 1_001 };
+    pub const FPS_29_97: Self = Self {
+        num: 30_000,
+        den: 1_001,
+    };
     pub const FPS_30: Self = Self { num: 30, den: 1 };
     pub const FPS_50: Self = Self { num: 50, den: 1 };
-    pub const FPS_59_94: Self = Self { num: 60_000, den: 1_001 };
+    pub const FPS_59_94: Self = Self {
+        num: 60_000,
+        den: 1_001,
+    };
     pub const FPS_60: Self = Self { num: 60, den: 1 };
 
     pub fn new(mut num: i64, mut den: i64) -> Self {
@@ -31,7 +46,7 @@ impl Rational {
             num = -num;
             den = -den;
         }
-        Self { num, den }    
+        Self { num, den }
     }
 
     pub fn from_pts(&self, source_pts: i64, source_tb: Rational) -> i64 {
@@ -48,7 +63,7 @@ impl Rational {
             b = a % b;
             a = temp;
         }
-        a   
+        a
     }
 
     /// Add two rationals, reduce the result.
@@ -73,7 +88,6 @@ impl Rational {
 
     /// Convert a PTS tick count to nanoseconds.
     pub fn pts_to_ns(&self, pts: i64) -> i64 {
-
         if self.den == 0 {
             panic!("Rational with zero denominator");
         }
@@ -134,8 +148,11 @@ pub fn speed_scale_pts(offset: i64, speed: f32) -> i64 {
     let den = 10_000i64;
     // Round-half-away-from-zero
     let scaled = offset * num;
-    if scaled >= 0 { (scaled + den / 2) / den }
-    else           { (scaled - den / 2) / den }
+    if scaled >= 0 {
+        (scaled + den / 2) / den
+    } else {
+        (scaled - den / 2) / den
+    }
 }
 
 /// Convert a frame index to a PTS timestamp in the given timebase.

@@ -124,7 +124,8 @@ pub struct NexirApp {
     audio_clock: Arc<MasterClock>,
     audio_mixer_bufs: nexir::audio::output_stream::MixerBusList,
     /// Map from ClipId -> (shutdown_flag, seek_channel, ring_buffer, cached params)
-    active_audio_decoders: std::collections::HashMap<nexir::timeline::ids::ClipId, ActiveAudioDecoder>,
+    active_audio_decoders:
+        std::collections::HashMap<nexir::timeline::ids::ClipId, ActiveAudioDecoder>,
     audio_was_playing: bool,
 
     // Waveform display cache
@@ -324,7 +325,8 @@ impl NexirApp {
             num: 1,
             den: 90_000,
         };
-        let audio_mixer_bufs: nexir::audio::output_stream::MixerBusList = Arc::new(Mutex::new(Vec::new()));
+        let audio_mixer_bufs: nexir::audio::output_stream::MixerBusList =
+            Arc::new(Mutex::new(Vec::new()));
         let master_ring = AudioRingBuffer::new(1 << 17);
         let audio_clock = MasterClock::new(project_tb, 48_000);
 
@@ -352,12 +354,13 @@ impl NexirApp {
             interop_capability
         );
 
-        let composite_pipelines = Arc::new(nexir::render::nodes::composite::CompositePipelines::new(
-            &device,
-            &shaders,
-            8,
-            wgpu::TextureFormat::Rgba16Float,
-        ));
+        let composite_pipelines =
+            Arc::new(nexir::render::nodes::composite::CompositePipelines::new(
+                &device,
+                &shaders,
+                8,
+                wgpu::TextureFormat::Rgba16Float,
+            ));
 
         let pending_recovery = AutosaveState::check_for_recovery(None);
         let autosave = AutosaveState::new();
@@ -477,8 +480,10 @@ impl NexirApp {
             });
             action
         };
-        
-        if prev_settings.width != self.project.settings.width || prev_settings.height != self.project.settings.height {
+
+        if prev_settings.width != self.project.settings.width
+            || prev_settings.height != self.project.settings.height
+        {
             self.frame_scheduler = FrameScheduler::new(
                 self.io_layer.clone(),
                 self.project.settings.width,
@@ -696,67 +701,82 @@ impl NexirApp {
 
         // Eyedropper: if a pick was requested and we have a preview texture, do a GPU readback.
         if let Some(uv) = vp_result.eyedropper_pick
-            && let Some(ref tex) = self.preview.texture {
-                let w = tex.width();
-                let h = tex.height();
-                let px = (uv.x * w as f32) as u32;
-                let py = (uv.y * h as f32) as u32;
-                let px = px.min(w.saturating_sub(1));
-                let py = py.min(h.saturating_sub(1));
+            && let Some(ref tex) = self.preview.texture
+        {
+            let w = tex.width();
+            let h = tex.height();
+            let px = (uv.x * w as f32) as u32;
+            let py = (uv.y * h as f32) as u32;
+            let px = px.min(w.saturating_sub(1));
+            let py = py.min(h.saturating_sub(1));
 
-                // Each texel is 4 bytes (RGBA8). We read a 4-byte block.
-                let bytes_per_row = (w * 4 + 255) & !255u32; // align to 256
-                let buf_size = (bytes_per_row * h) as u64;
+            // Each texel is 4 bytes (RGBA8). We read a 4-byte block.
+            let bytes_per_row = (w * 4 + 255) & !255u32; // align to 256
+            let buf_size = (bytes_per_row * h) as u64;
 
-                let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("eyedropper_staging"),
-                    size: buf_size,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                });
+            let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("eyedropper_staging"),
+                size: buf_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
 
-                let mut enc = self.device.device.create_command_encoder(
-                    &wgpu::CommandEncoderDescriptor { label: Some("eyedropper_enc") }
-                );
-                enc.copy_texture_to_buffer(
-                    tex.as_image_copy(),
-                    wgpu::ImageCopyBuffer {
-                        buffer: &staging,
-                        layout: wgpu::ImageDataLayout {
-                            offset: 0,
-                            bytes_per_row: Some(bytes_per_row),
-                            rows_per_image: Some(h),
-                        },
+            let mut enc =
+                self.device
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("eyedropper_enc"),
+                    });
+            enc.copy_texture_to_buffer(
+                tex.as_image_copy(),
+                wgpu::ImageCopyBuffer {
+                    buffer: &staging,
+                    layout: wgpu::ImageDataLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bytes_per_row),
+                        rows_per_image: Some(h),
                     },
-                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                );
-                self.device.queue.submit([enc.finish()]);
-                self.device.device.poll(wgpu::Maintain::Wait);
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.device.queue.submit([enc.finish()]);
+            self.device.device.poll(wgpu::Maintain::Wait);
 
-                {
-                    let buf_slice = staging.slice(..);
-                    buf_slice.map_async(wgpu::MapMode::Read, |_| {});
-                    self.device.device.poll(wgpu::Maintain::Wait);
-                    let data = buf_slice.get_mapped_range();
-                    let byte_offset = (py * bytes_per_row + px * 4) as usize;
-                    if byte_offset + 3 < data.len() {
-                        let r = data[byte_offset]     as f32 / 255.0;
-                        let g = data[byte_offset + 1] as f32 / 255.0;
-                        let b = data[byte_offset + 2] as f32 / 255.0;
-                        self.inspector.chroma_key_color = [r, g, b];
-                        if let Some(idx) = self.timeline.selected_clip {
-                            self.history.record(&self.project);
-                            let mut eff = self.project.clips.effects_at(idx);
-                            eff.chroma_key_color = [r, g, b];
-                            self.project.clips.set_effects_at(idx, eff);
-                        }
-                        log::info!("Eyedropper picked color [{:.3}, {:.3}, {:.3}] at ({}, {})", r, g, b, px, py);
+            {
+                let buf_slice = staging.slice(..);
+                buf_slice.map_async(wgpu::MapMode::Read, |_| {});
+                self.device.device.poll(wgpu::Maintain::Wait);
+                let data = buf_slice.get_mapped_range();
+                let byte_offset = (py * bytes_per_row + px * 4) as usize;
+                if byte_offset + 3 < data.len() {
+                    let r = data[byte_offset] as f32 / 255.0;
+                    let g = data[byte_offset + 1] as f32 / 255.0;
+                    let b = data[byte_offset + 2] as f32 / 255.0;
+                    self.inspector.chroma_key_color = [r, g, b];
+                    if let Some(idx) = self.timeline.selected_clip {
+                        self.history.record(&self.project);
+                        let mut eff = self.project.clips.effects_at(idx);
+                        eff.chroma_key_color = [r, g, b];
+                        self.project.clips.set_effects_at(idx, eff);
                     }
+                    log::info!(
+                        "Eyedropper picked color [{:.3}, {:.3}, {:.3}] at ({}, {})",
+                        r,
+                        g,
+                        b,
+                        px,
+                        py
+                    );
                 }
-                staging.unmap();
-                self.inspector.eyedropper_active = false;
-                self.egui_ctx.request_repaint();
             }
+            staging.unmap();
+            self.inspector.eyedropper_active = false;
+            self.egui_ctx.request_repaint();
+        }
 
         let mouse_released = self.egui_ctx.input(|i| i.pointer.any_released());
         if mouse_released {
@@ -809,11 +829,21 @@ impl NexirApp {
                 for clip in &active_clips {
                     let track_id = self.project.clips.track_id_at(clip.store_index);
                     if let Some(track) = self.project.tracks.get(track_id) {
-                        if !track.is_active(any_soloed) { continue; }
+                        if !track.is_active(any_soloed) {
+                            continue;
+                        }
                         use nexir::timeline::track::TrackKind;
                         let source_id = self.project.clips.source_id_at(clip.store_index);
-                        let has_audio = self.project.sources.read().unwrap().audio_info(source_id).is_ok();
-                        if !has_audio { continue; }
+                        let has_audio = self
+                            .project
+                            .sources
+                            .read()
+                            .unwrap()
+                            .audio_info(source_id)
+                            .is_ok();
+                        if !has_audio {
+                            continue;
+                        }
                         match track.kind {
                             TrackKind::Video | TrackKind::Audio { .. } => {
                                 let path = {
@@ -821,18 +851,25 @@ impl NexirApp {
                                     sources.path(source_id).map(|p| p.as_ref().clone())
                                 };
                                 if let Some(path) = path {
-                                    let volume = self.project.clips.volume_at(clip.store_index) * track.gain;
-                                    let pan = (self.project.clips.pan_at(clip.store_index) + track.pan).clamp(-1.0, 1.0);
+                                    let volume =
+                                        self.project.clips.volume_at(clip.store_index) * track.gain;
+                                    let pan = (self.project.clips.pan_at(clip.store_index)
+                                        + track.pan)
+                                        .clamp(-1.0, 1.0);
                                     let muted = self.project.clips.audio_muted_at(clip.store_index);
-                                    let fade_in_pts = self.project.clips.fade_in_pts_at(clip.store_index);
-                                    let fade_out_pts = self.project.clips.fade_out_pts_at(clip.store_index);
+                                    let fade_in_pts =
+                                        self.project.clips.fade_in_pts_at(clip.store_index);
+                                    let fade_out_pts =
+                                        self.project.clips.fade_out_pts_at(clip.store_index);
                                     let speed = self.project.clips.speed_at(clip.store_index);
                                     let pitch = self.project.clips.pitch_at(clip.store_index);
-                                    let source_in_pts = self.project.clips.source_in_at(clip.store_index);
+                                    let source_in_pts =
+                                        self.project.clips.source_in_at(clip.store_index);
                                     let pts_out = self.project.clips.pts_out_at(clip.store_index);
                                     let pts_in = self.project.clips.pts_in_at(clip.store_index);
                                     let duration_pts = pts_out - pts_in;
-                                    let source_out_pts = source_in_pts + (duration_pts as f32 * speed).round() as i64;
+                                    let source_out_pts = source_in_pts
+                                        + (duration_pts as f32 * speed).round() as i64;
                                     let clip_id = self.project.clips.clip_id_at(clip.store_index);
                                     desired.push(ActiveClipAudioInfo {
                                         clip_id,
@@ -857,30 +894,38 @@ impl NexirApp {
                 }
 
                 // Shut down decoders no longer needed
-                let desired_ids: std::collections::HashSet<_> = desired.iter().map(|d| d.clip_id).collect();
-                let to_remove: Vec<_> = self.active_audio_decoders.keys()
+                let desired_ids: std::collections::HashSet<_> =
+                    desired.iter().map(|d| d.clip_id).collect();
+                let to_remove: Vec<_> = self
+                    .active_audio_decoders
+                    .keys()
                     .filter(|id| !desired_ids.contains(id))
-                    .cloned().collect();
+                    .cloned()
+                    .collect();
                 for id in to_remove {
                     self.stop_audio_decoder(id);
                 }
 
                 // Start or update decoders
-                let project_tb = nexir::timeline::rational::Rational { num: 1, den: 90_000 };
+                let project_tb = nexir::timeline::rational::Rational {
+                    num: 1,
+                    den: 90_000,
+                };
                 for info in desired {
-                    let needs_restart = if let Some(existing) = self.active_audio_decoders.get(&info.clip_id) {
-                        force_seek
-                            || existing.volume != info.volume
-                            || existing.pan != info.pan
-                            || existing.muted != info.muted
-                            || existing.fade_in_pts != info.fade_in_pts
-                            || existing.fade_out_pts != info.fade_out_pts
-                            || existing.speed != info.speed
-                            || existing.source_in_pts != info.source_in_pts
-                            || existing.source_out_pts != info.source_out_pts
-                    } else {
-                        true // new clip
-                    };
+                    let needs_restart =
+                        if let Some(existing) = self.active_audio_decoders.get(&info.clip_id) {
+                            force_seek
+                                || existing.volume != info.volume
+                                || existing.pan != info.pan
+                                || existing.muted != info.muted
+                                || existing.fade_in_pts != info.fade_in_pts
+                                || existing.fade_out_pts != info.fade_out_pts
+                                || existing.speed != info.speed
+                                || existing.source_in_pts != info.source_in_pts
+                                || existing.source_out_pts != info.source_out_pts
+                        } else {
+                            true // new clip
+                        };
 
                     if needs_restart {
                         // Kill any existing decoder for this clip
@@ -923,23 +968,29 @@ impl NexirApp {
                                 info_clone.source_out_pts,
                             ) {
                                 Ok(decoder) => decoder.run(),
-                                Err(e) => eprintln!("[audio] Failed to open decoder for {:?}: {:?}", info_clone.path, e),
+                                Err(e) => eprintln!(
+                                    "[audio] Failed to open decoder for {:?}: {:?}",
+                                    info_clone.path, e
+                                ),
                             }
                         });
 
-                        self.active_audio_decoders.insert(info.clip_id, ActiveAudioDecoder {
-                            shutdown,
-                            seek,
-                            ring,
-                            volume: info.volume,
-                            pan: info.pan,
-                            muted: info.muted,
-                            fade_in_pts: info.fade_in_pts,
-                            fade_out_pts: info.fade_out_pts,
-                            speed: info.speed,
-                            source_in_pts: info.source_in_pts,
-                            source_out_pts: info.source_out_pts,
-                        });
+                        self.active_audio_decoders.insert(
+                            info.clip_id,
+                            ActiveAudioDecoder {
+                                shutdown,
+                                seek,
+                                ring,
+                                volume: info.volume,
+                                pan: info.pan,
+                                muted: info.muted,
+                                fade_in_pts: info.fade_in_pts,
+                                fade_out_pts: info.fade_out_pts,
+                                speed: info.speed,
+                                source_in_pts: info.source_in_pts,
+                                source_out_pts: info.source_out_pts,
+                            },
+                        );
                     } else if force_seek {
                         // Seek existing decoder
                         if let Some(dec) = self.active_audio_decoders.get(&info.clip_id) {
@@ -965,26 +1016,27 @@ impl NexirApp {
 
         // ── Export progress polling ──────────────────────────────────────────
         if let Some(ref progress_rx) = self.export_progress
-            && let Some(update) = progress_rx.try_recv() {
-                let pct = if update.total_frames > 0 {
-                    update.frames_done as f64 / update.total_frames as f64 * 100.0
-                } else {
-                    0.0
-                };
-                self.export_progress_pct = (pct / 100.0) as f32;
-                self.export_status = Some(format!(
-                    "Export: {:.0}% ({} / {} frames, {:.1} fps)",
-                    pct, update.frames_done, update.total_frames, update.fps
-                ));
-                if update.phase == nexir::export::progress::ExportPhase::Done {
-                    self.export_progress = None;
-                    self.export_progress_pct = 1.0;
-                    self.export_status = Some("Export complete!".to_string());
-                } else if let nexir::export::progress::ExportPhase::Failed(ref err) = update.phase {
-                    self.export_progress = None;
-                    self.export_status = Some(format!("Export failed: {}", err));
-                }
+            && let Some(update) = progress_rx.try_recv()
+        {
+            let pct = if update.total_frames > 0 {
+                update.frames_done as f64 / update.total_frames as f64 * 100.0
+            } else {
+                0.0
+            };
+            self.export_progress_pct = (pct / 100.0) as f32;
+            self.export_status = Some(format!(
+                "Export: {:.0}% ({} / {} frames, {:.1} fps)",
+                pct, update.frames_done, update.total_frames, update.fps
+            ));
+            if update.phase == nexir::export::progress::ExportPhase::Done {
+                self.export_progress = None;
+                self.export_progress_pct = 1.0;
+                self.export_status = Some("Export complete!".to_string());
+            } else if let nexir::export::progress::ExportPhase::Failed(ref err) = update.phase {
+                self.export_progress = None;
+                self.export_status = Some(format!("Export failed: {}", err));
             }
+        }
 
         // ── Export progress UI ───────────────────────────────────────────────
         if let Some(ref status) = self.export_status.clone() {
@@ -1004,55 +1056,57 @@ impl NexirApp {
         }
         // ── Export settings panel ────────────────────────────────────────────
         if self.export_settings_open
-            && let Some(ref path) = self.export_pending_path.clone() {
-                let do_export = crate::layout::export_settings::draw(
-                    &self.egui_ctx,
-                    &mut self.export_settings_open,
-                    &mut self.export_settings,
-                    &self.interop_capability,
-                    path,
-                );
-                if do_export {
-                    self.start_export();
-                }
+            && let Some(ref path) = self.export_pending_path.clone()
+        {
+            let do_export = crate::layout::export_settings::draw(
+                &self.egui_ctx,
+                &mut self.export_settings_open,
+                &mut self.export_settings,
+                &self.interop_capability,
+                path,
+            );
+            if do_export {
+                self.start_export();
             }
+        }
 
         // ── Crash recovery modal ─────────────────────────────────────────────
         // Shown on the first frame after startup (or project open) when a stale
         // autosave was detected.  Blocks all other interaction via modal window.
         if let Some(info) = self.pending_recovery.clone()
-            && let Some(action) = recovery_dialog::draw(&self.egui_ctx, &info) {
-                match action {
-                    RecoveryAction::Restore => {
-                        match ProjectFile::load(&info.autosave_path) {
-                            Ok(mut project) => {
-                                self.stop_playback();
-                                self.io_layer.reset_for_new_project(&project.sources);
-                                project.sources = self.io_layer.source_reg.clone();
-                                self.still_cache.lock().unwrap().clear();
-                                self.project = project;
-                                self.history = crate::history::HistoryState::default();
-                                self.timeline.clear_interaction();
-                                self.timeline.selected_clip = None;
-                                self.media_pool = crate::layout::media_pool::MediaPoolState::default();
-                                // Remove autosave now that it's been restored.
-                                ProjectFile::delete_autosave(&info.autosave_path);
-                                log::info!("[recovery] project restored from autosave");
-                                // Check for missing media in the recovered project.
-                                self.relink_dialog.refresh(&self.project);
-                            }
-                            Err(e) => {
-                                log::error!("[recovery] failed to load autosave: {:?}", e);
-                            }
+            && let Some(action) = recovery_dialog::draw(&self.egui_ctx, &info)
+        {
+            match action {
+                RecoveryAction::Restore => {
+                    match ProjectFile::load(&info.autosave_path) {
+                        Ok(mut project) => {
+                            self.stop_playback();
+                            self.io_layer.reset_for_new_project(&project.sources);
+                            project.sources = self.io_layer.source_reg.clone();
+                            self.still_cache.lock().unwrap().clear();
+                            self.project = project;
+                            self.history = crate::history::HistoryState::default();
+                            self.timeline.clear_interaction();
+                            self.timeline.selected_clip = None;
+                            self.media_pool = crate::layout::media_pool::MediaPoolState::default();
+                            // Remove autosave now that it's been restored.
+                            ProjectFile::delete_autosave(&info.autosave_path);
+                            log::info!("[recovery] project restored from autosave");
+                            // Check for missing media in the recovered project.
+                            self.relink_dialog.refresh(&self.project);
+                        }
+                        Err(e) => {
+                            log::error!("[recovery] failed to load autosave: {:?}", e);
                         }
                     }
-                    RecoveryAction::Discard => {
-                        ProjectFile::delete_autosave(&info.autosave_path);
-                        log::info!("[recovery] autosave discarded by user");
-                    }
                 }
-                self.pending_recovery = None;
+                RecoveryAction::Discard => {
+                    ProjectFile::delete_autosave(&info.autosave_path);
+                    log::info!("[recovery] autosave discarded by user");
+                }
             }
+            self.pending_recovery = None;
+        }
 
         // ── Missing media / relink dialog ────────────────────────────────────
         relink_dialog::draw(
@@ -1076,7 +1130,8 @@ impl NexirApp {
 
     fn stop_audio_decoder(&mut self, clip_id: nexir::timeline::ids::ClipId) {
         if let Some(dec) = self.active_audio_decoders.remove(&clip_id) {
-            dec.shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+            dec.shutdown
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             // Remove its ring buffer from the CPAL mixer list
             let ring_ptr = Arc::as_ptr(&dec.ring);
             let mut bufs = self.audio_mixer_bufs.lock().unwrap();
@@ -1092,7 +1147,8 @@ impl NexirApp {
         if let Some(renderer) = &self._audio_renderer {
             renderer.reset();
         }
-        self.audio_clock.seek(self.project.frame_to_pts(self.timeline.playhead_frame));
+        self.audio_clock
+            .seek(self.project.frame_to_pts(self.timeline.playhead_frame));
     }
 
     fn advance_playhead(&mut self, just_started_playing: bool) {
@@ -1209,11 +1265,15 @@ impl NexirApp {
                         .ok()
                         .and_then(|m| m.modified().ok());
                     let autosave_path = ProjectFile::autosave_path_for(Some(&path));
-                    if let Some(recovery) = ProjectFile::find_autosave_newer_than(&autosave_path, saved_mtime) {
+                    if let Some(recovery) =
+                        ProjectFile::find_autosave_newer_than(&autosave_path, saved_mtime)
+                    {
                         use crate::autosave::peek_project_name_from;
-                        let project_name = peek_project_name_from(&recovery)
-                            .unwrap_or_else(|| "Untitled".into());
-                        let modified = std::fs::metadata(&recovery).ok().and_then(|m| m.modified().ok());
+                        let project_name =
+                            peek_project_name_from(&recovery).unwrap_or_else(|| "Untitled".into());
+                        let modified = std::fs::metadata(&recovery)
+                            .ok()
+                            .and_then(|m| m.modified().ok());
                         self.pending_recovery = Some(RecoveryInfo {
                             autosave_path: recovery,
                             project_name,
@@ -1268,7 +1328,8 @@ impl NexirApp {
                 log::error!("Failed to save project: {:?}", e);
             } else {
                 // Delete the autosave for both the old and new path.
-                let old_autosave = ProjectFile::autosave_path_for(self.current_project_path.as_deref());
+                let old_autosave =
+                    ProjectFile::autosave_path_for(self.current_project_path.as_deref());
                 ProjectFile::delete_autosave(&old_autosave);
                 self.autosave.delete_last_autosave();
                 self.current_project_path = Some(path);
@@ -1309,153 +1370,186 @@ impl NexirApp {
         // when it bound them (G2d).
         for (clip_index, clip) in frame.clips.iter().enumerate() {
             // Determine input source type: Text, Still Image, or Video
-            let (initial_rgba_id, clip_w, clip_h) = if let nexir::timeline::store::ClipKind::Text {
-                text, font_size, color, stroke_color, stroke_width, background_color, bg_padding
-            } = &clip.kind {
-                let cached = self.text_cache.lock().unwrap().get_or_create(
-                    device, text, *font_size, *color,
-                    *stroke_color, *stroke_width, *background_color, *bg_padding,
-                );
-                let rgba_id = ResourceId::next(&mut id_counter);
-                let (w, h) = (cached.width, cached.height);
-                compiler.add_node(Box::new(nexir::render::text_cache::TextUploadNode::new(cached, rgba_id)));
-                (rgba_id, w, h)
-            } else {
-                let is_still = self
-                    .project
-                    .sources
-                    .read()
-                    .unwrap()
-                    .path(clip.source_id)
-                    .map(|p| nexir::timeline::source::is_still_image_path(p.as_ref()))
-                    .unwrap_or(false);
+            let (initial_rgba_id, clip_w, clip_h) =
+                if let nexir::timeline::store::ClipKind::Text {
+                    text,
+                    font_size,
+                    color,
+                    stroke_color,
+                    stroke_width,
+                    background_color,
+                    bg_padding,
+                } = &clip.kind
+                {
+                    let cached = self.text_cache.lock().unwrap().get_or_create(
+                        device,
+                        text,
+                        *font_size,
+                        *color,
+                        *stroke_color,
+                        *stroke_width,
+                        *background_color,
+                        *bg_padding,
+                    );
+                    let rgba_id = ResourceId::next(&mut id_counter);
+                    let (w, h) = (cached.width, cached.height);
+                    compiler.add_node(Box::new(nexir::render::text_cache::TextUploadNode::new(
+                        cached, rgba_id,
+                    )));
+                    (rgba_id, w, h)
+                } else {
+                    let is_still = self
+                        .project
+                        .sources
+                        .read()
+                        .unwrap()
+                        .path(clip.source_id)
+                        .map(|p| nexir::timeline::source::is_still_image_path(p.as_ref()))
+                        .unwrap_or(false);
 
-                if is_still {
-                    if let Some(path) = self.project.sources.read().unwrap().path(clip.source_id) {
-                        if let Some(cached) = self.still_cache.lock().unwrap().get_or_load(device, path.as_ref()) {
-                            let rgba_id = ResourceId::next(&mut id_counter);
-                            let (w, h) = (cached.width, cached.height);
-                            compiler.add_node(Box::new(StillImageUploadNode::new(cached, rgba_id)));
-                            (rgba_id, w, h)
+                    if is_still {
+                        if let Some(path) =
+                            self.project.sources.read().unwrap().path(clip.source_id)
+                        {
+                            if let Some(cached) = self
+                                .still_cache
+                                .lock()
+                                .unwrap()
+                                .get_or_load(device, path.as_ref())
+                            {
+                                let rgba_id = ResourceId::next(&mut id_counter);
+                                let (w, h) = (cached.width, cached.height);
+                                compiler
+                                    .add_node(Box::new(StillImageUploadNode::new(cached, rgba_id)));
+                                (rgba_id, w, h)
+                            } else {
+                                log::warn!("Still image load failed for {:?}", path);
+                                continue;
+                            }
                         } else {
-                            log::warn!("Still image load failed for {:?}", path);
+                            log::warn!(
+                                "compile_export_graph: clip source_id={:?} has no registered path",
+                                clip.source_id
+                            );
                             continue;
                         }
                     } else {
-                        log::warn!("compile_export_graph: clip source_id={:?} has no registered path", clip.source_id);
-                        continue;
-                    }
-                } else {
-                    // P1.6 — layout and colour come from the DECODED frame in this
-                    // clip's slot, not from the source registry: the decoder may
-                    // have converted the frame, and its metadata is what describes
-                    // the bytes actually sitting in the pool buffer.
-                    let layout     = clip.frame_meta.layout;
-                    let color_info = clip.frame_meta.color;
+                        // P1.6 — layout and colour come from the DECODED frame in this
+                        // clip's slot, not from the source registry: the decoder may
+                        // have converted the frame, and its metadata is what describes
+                        // the bytes actually sitting in the pool buffer.
+                        let layout = clip.frame_meta.layout;
+                        let color_info = clip.frame_meta.color;
 
-                    // G2d — an interop clip gets NO `YuvUploadNode`. Leaving one in
-                    // and skipping its upload would allocate two pooled textures
-                    // nobody writes and render a black clip, with no error and
-                    // nothing in the pool's counters (gotcha 18); the plane ids come
-                    // from `FrameScheduler` because that is what the frame bound.
-                    let (y_id, uv_id) = if clip.is_interop() {
-                        (
-                            FrameScheduler::interop_y_id(clip_index),
-                            FrameScheduler::interop_uv_id(clip_index),
-                        )
-                    } else {
-                        (
-                            ResourceId::next(&mut id_counter),
-                            ResourceId::next(&mut id_counter),
-                        )
-                    };
+                        // G2d — an interop clip gets NO `YuvUploadNode`. Leaving one in
+                        // and skipping its upload would allocate two pooled textures
+                        // nobody writes and render a black clip, with no error and
+                        // nothing in the pool's counters (gotcha 18); the plane ids come
+                        // from `FrameScheduler` because that is what the frame bound.
+                        let (y_id, uv_id) = if clip.is_interop() {
+                            (
+                                FrameScheduler::interop_y_id(clip_index),
+                                FrameScheduler::interop_uv_id(clip_index),
+                            )
+                        } else {
+                            (
+                                ResourceId::next(&mut id_counter),
+                                ResourceId::next(&mut id_counter),
+                            )
+                        };
 
-                    if !clip.is_interop() {
-                        let tier = (clip.texture_slot >> 16) as u8;
-                        let index = (clip.texture_slot & 0xFFFF) as u16;
-                        let slot_id = nexir::io::slot_pool::FrameSlotId { tier, index };
+                        if !clip.is_interop() {
+                            let tier = (clip.texture_slot >> 16) as u8;
+                            let index = (clip.texture_slot & 0xFFFF) as u16;
+                            let slot_id = nexir::io::slot_pool::FrameSlotId { tier, index };
 
-                        let upload_node = YuvUploadNode::new_with_layout(
-                            device, 0, clip.clip_width, clip.clip_height, y_id, uv_id, layout,
-                        );
+                            let upload_node = YuvUploadNode::new_with_layout(
+                                device,
+                                0,
+                                clip.clip_width,
+                                clip.clip_height,
+                                y_id,
+                                uv_id,
+                                layout,
+                            );
 
-                        // Upload YUV data from the slot pool into staging buffers
-                        self.io_layer.pool.with_buffer_read(slot_id, |data| {
-                            upload_node.upload_frame(
-                                data,
+                            // Upload YUV data from the slot pool into staging buffers
+                            self.io_layer.pool.with_buffer_read(slot_id, |data| {
+                                upload_node.upload_frame(
+                                    data,
+                                    layout.semi_planar,
+                                    clip.clip_width,
+                                    clip.clip_height,
+                                );
+                            });
+
+                            compiler.add_node(Box::new(upload_node));
+                        }
+
+                        // Add YuvToRgb node
+                        let rgba_id = ResourceId::next(&mut id_counter);
+
+                        compiler.add_node(Box::new(
+                            nexir::render::nodes::yuv_to_rgb::YuvToRgbNode::new_with_layout(
+                                device,
+                                &self.shaders,
+                                &self.compute_cache,
+                                y_id,
+                                uv_id,
+                                rgba_id,
+                                clip.clip_width,
+                                clip.clip_height,
+                                color_info,
                                 layout.semi_planar,
+                            )
+                            .with_imported_planes(clip.is_interop()),
+                        ));
+
+                        // Insert tone-mapping for HDR clips targeting the SDR viewport.
+                        //
+                        // The preview is always SDR — there is no HDR swapchain — so
+                        // this stays a one-way HDR→SDR map, unlike the export path
+                        // which now converts in whichever direction the job needs.
+                        let final_rgba_id = if color_info.is_hdr() {
+                            use nexir::render::nodes::tonemap::{
+                                GamutConversion, InputTransferFn, ToneMapMode, ToneMapNode,
+                                ToneMapPushConstants,
+                            };
+
+                            let tonemapped_id = ResourceId::next(&mut id_counter);
+                            // `from_color_info` rather than a local match: a BT.2020
+                            // 10-bit clip with a plain BT.2020 (non-PQ) curve is
+                            // `is_hdr()` too, and treating its display-encoded samples
+                            // as linear light made it come out washed out.
+                            let trc = InputTransferFn::from_color_info(&color_info);
+                            let gamut = GamutConversion::between(
+                                color_info.effective_primaries(clip.clip_width, clip.clip_height),
+                                nexir::timeline::source::ColorPrimaries::Bt709,
+                            );
+                            let tm_params = ToneMapPushConstants::for_sdr_preview(
+                                trc,
+                                gamut,
+                                ToneMapMode::AcesFilmic,
+                                1000.0,
                                 clip.clip_width,
                                 clip.clip_height,
                             );
-                        });
-
-                        compiler.add_node(Box::new(upload_node));
-                    }
-
-                    // Add YuvToRgb node
-                    let rgba_id = ResourceId::next(&mut id_counter);
-
-                    compiler.add_node(Box::new(
-                        nexir::render::nodes::yuv_to_rgb::YuvToRgbNode::new_with_layout(
-                            device,
-                            &self.shaders,
-                            &self.compute_cache,
-                            y_id,
-                            uv_id,
-                            rgba_id,
-                            clip.clip_width,
-                            clip.clip_height,
-                            color_info,
-                            layout.semi_planar,
-                        )
-                        .with_imported_planes(clip.is_interop()),
-                    ));
-
-                    // Insert tone-mapping for HDR clips targeting the SDR viewport.
-                    //
-                    // The preview is always SDR — there is no HDR swapchain — so
-                    // this stays a one-way HDR→SDR map, unlike the export path
-                    // which now converts in whichever direction the job needs.
-                    let final_rgba_id = if color_info.is_hdr() {
-                        use nexir::render::nodes::tonemap::{
-                            ToneMapNode, InputTransferFn, GamutConversion, ToneMapPushConstants,
-                            ToneMapMode,
+                            compiler.add_node(Box::new(ToneMapNode::new(
+                                device,
+                                &self.shaders,
+                                &self.compute_cache,
+                                rgba_id,
+                                tonemapped_id,
+                                tm_params,
+                            )));
+                            tonemapped_id
+                        } else {
+                            rgba_id
                         };
 
-                        let tonemapped_id = ResourceId::next(&mut id_counter);
-                        // `from_color_info` rather than a local match: a BT.2020
-                        // 10-bit clip with a plain BT.2020 (non-PQ) curve is
-                        // `is_hdr()` too, and treating its display-encoded samples
-                        // as linear light made it come out washed out.
-                        let trc = InputTransferFn::from_color_info(&color_info);
-                        let gamut = GamutConversion::between(
-                            color_info.effective_primaries(clip.clip_width, clip.clip_height),
-                            nexir::timeline::source::ColorPrimaries::Bt709,
-                        );
-                        let tm_params = ToneMapPushConstants::for_sdr_preview(
-                            trc,
-                            gamut,
-                            ToneMapMode::AcesFilmic,
-                            1000.0,
-                            clip.clip_width,
-                            clip.clip_height,
-                        );
-                        compiler.add_node(Box::new(ToneMapNode::new(
-                            device,
-                            &self.shaders,
-                            &self.compute_cache,
-                            rgba_id,
-                            tonemapped_id,
-                            tm_params,
-                        )));
-                        tonemapped_id
-                    } else {
-                        rgba_id
-                    };
-
-                    (final_rgba_id, clip.clip_width, clip.clip_height)
-                }
-            };
+                        (final_rgba_id, clip.clip_width, clip.clip_height)
+                    }
+                };
 
             let mut cur_id = initial_rgba_id;
 
@@ -1469,29 +1563,31 @@ impl NexirApp {
                     || eff.hue.abs() > 0.001)
             {
                 let cc_out = ResourceId::next(&mut id_counter);
-                let mut params = nexir::render::nodes::color_correction::ColorCorrectionParams::identity(
-                    clip_w,
-                    clip_h,
-                );
+                let mut params =
+                    nexir::render::nodes::color_correction::ColorCorrectionParams::identity(
+                        clip_w, clip_h,
+                    );
                 params.brightness = eff.brightness;
                 params.contrast = eff.contrast.max(0.0);
                 params.saturation = eff.saturation.max(0.0);
                 params.hue_shift = eff.hue.to_radians();
 
-                compiler.add_node(Box::new(nexir::render::nodes::color_correction::ColorCorrectionNode::new(
-                    device,
-                    &self.shaders,
-                    &self.compute_cache,
-                    cur_id,
-                    cc_out,
-                    params,
-                )));
+                compiler.add_node(Box::new(
+                    nexir::render::nodes::color_correction::ColorCorrectionNode::new(
+                        device,
+                        &self.shaders,
+                        &self.compute_cache,
+                        cur_id,
+                        cc_out,
+                        params,
+                    ),
+                ));
                 cur_id = cc_out;
             }
 
             // 2. Gaussian Blur
             if eff.blur_enabled && eff.blur_radius > 0.1 {
-                use nexir::render::nodes::gaussian_blur::{BlurPassNode, BlurParams};
+                use nexir::render::nodes::gaussian_blur::{BlurParams, BlurPassNode};
                 let h_out = ResourceId::next(&mut id_counter);
                 compiler.add_node(Box::new(BlurPassNode::new(
                     device,
@@ -1571,8 +1667,8 @@ impl NexirApp {
                 } else {
                     ((r - g) / delta + 4.0) * 60.0
                 };
-                let tol  = (eff.chroma_key_tolerance * 180.0).max(1.0);
-                let soft = (eff.chroma_key_softness  * 180.0).min(tol - 0.1).max(0.01);
+                let tol = (eff.chroma_key_tolerance * 180.0).max(1.0);
+                let soft = (eff.chroma_key_softness * 180.0).min(tol - 0.1).max(0.01);
                 let ck_params = nexir::render::nodes::chroma_key::ChromaKeyParams {
                     key_hue: hue,
                     tolerance: tol,
@@ -1584,14 +1680,16 @@ impl NexirApp {
                     height: clip_h,
                 };
                 let ck_out_id = ResourceId::next(&mut id_counter);
-                compiler.add_node(Box::new(nexir::render::nodes::chroma_key::ChromaKeyNode::new(
-                    device,
-                    &self.shaders,
-                    &self.compute_cache,
-                    cur_id,
-                    ck_out_id,
-                    ck_params,
-                )));
+                compiler.add_node(Box::new(
+                    nexir::render::nodes::chroma_key::ChromaKeyNode::new(
+                        device,
+                        &self.shaders,
+                        &self.compute_cache,
+                        cur_id,
+                        ck_out_id,
+                        ck_params,
+                    ),
+                ));
                 cur_id = ck_out_id;
             }
 
@@ -1685,9 +1783,8 @@ impl NexirApp {
                 "[export] HDR10 was requested but cannot be used for this job \
                  ({e:?}) — exporting SDR instead"
             );
-            self.export_status = Some(
-                "HDR10 is not supported for this codec — exported as SDR".to_string(),
-            );
+            self.export_status =
+                Some("HDR10 is not supported for this codec — exported as SDR".to_string());
         }
 
         // NOTE (Encode Interop): Prepare CudaContext if hardware interop is available and not forced to CPU.
@@ -1771,38 +1868,38 @@ impl NexirApp {
         let width = viewport_size.x as u32;
         let height = viewport_size.y as u32;
 
-        if width > 0 && height > 0
-            && (self.preview.width != width || self.preview.height != height) {
-                let texture = device.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Preview Texture"),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
-                });
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let tex_id = self.egui_renderer.register_native_texture(
-                    device.device.as_ref(),
-                    &view,
-                    wgpu::FilterMode::Linear,
-                );
-                if let Some(old_id) = self.preview.texture_id {
-                    self.egui_renderer.free_texture(&old_id);
-                }
-                self.preview.texture = Some(texture);
-                self.preview.texture_id = Some(tex_id);
-                self.preview.width = width;
-                self.preview.height = height;
+        if width > 0 && height > 0 && (self.preview.width != width || self.preview.height != height)
+        {
+            let texture = device.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Preview Texture"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let tex_id = self.egui_renderer.register_native_texture(
+                device.device.as_ref(),
+                &view,
+                wgpu::FilterMode::Linear,
+            );
+            if let Some(old_id) = self.preview.texture_id {
+                self.egui_renderer.free_texture(&old_id);
             }
+            self.preview.texture = Some(texture);
+            self.preview.texture_id = Some(tex_id);
+            self.preview.width = width;
+            self.preview.height = height;
+        }
 
         let output = self.egui_ctx.end_frame();
         let clipped_primitives = self
@@ -1839,47 +1936,48 @@ impl NexirApp {
                     &frame,
                     self.preview.width,
                     self.preview.height,
-                ) {
-                    graph.execute_with_callback(&mut encoder, device, &frame, |enc, ctx| {
-                        let final_res = ctx.get(rtt_id);
+                )
+            {
+                graph.execute_with_callback(&mut encoder, device, &frame, |enc, ctx| {
+                    let final_res = ctx.get(rtt_id);
 
-                        let preview_view =
-                            preview_texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    let preview_view =
+                        preview_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-                        let bg = device.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("blit_bg"),
-                            layout: &self.blit_bgl,
-                            entries: &[
-                                wgpu::BindGroupEntry {
-                                    binding: 0,
-                                    resource: wgpu::BindingResource::TextureView(final_res.view),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 1,
-                                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                                },
-                            ],
-                        });
-
-                        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("blit_pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: &preview_view,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                        });
-                        pass.set_pipeline(&self.blit_pipeline);
-                        pass.set_bind_group(0, &bg, &[]);
-                        pass.draw(0..3, 0..1);
+                    let bg = device.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("blit_bg"),
+                        layout: &self.blit_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(final_res.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                            },
+                        ],
                     });
-                }
+
+                    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("blit_pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &preview_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+                    pass.set_pipeline(&self.blit_pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.draw(0..3, 0..1);
+                });
+            }
         } else if let Some(ref preview_texture) = self.preview.texture {
             // Clear preview when no frame
             let preview_view = preview_texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1982,9 +2080,12 @@ impl NexirApp {
                         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                         mapped_at_creation: false,
                     });
-                    let mut copy_enc = device.device.create_command_encoder(
-                        &wgpu::CommandEncoderDescriptor { label: Some("preview_pixel_copy") }
-                    );
+                    let mut copy_enc =
+                        device
+                            .device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("preview_pixel_copy"),
+                            });
                     copy_enc.copy_texture_to_buffer(
                         preview_texture.as_image_copy(),
                         wgpu::ImageCopyBuffer {
@@ -1995,7 +2096,11 @@ impl NexirApp {
                                 rows_per_image: Some(ph),
                             },
                         },
-                        wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
+                        wgpu::Extent3d {
+                            width: pw,
+                            height: ph,
+                            depth_or_array_layers: 1,
+                        },
                     );
                     device.queue.submit([copy_enc.finish()]);
                     device.device.poll(wgpu::Maintain::Wait);

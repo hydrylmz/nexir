@@ -1,6 +1,6 @@
-use rusttype::{Font, Scale};
 use image::{Rgba, RgbaImage};
 use imageproc::drawing::draw_text_mut;
+use rusttype::{Font, Scale};
 
 const DEFAULT_FONT: &[u8] = include_bytes!("../../assets/Roboto-Regular.ttf");
 
@@ -24,7 +24,11 @@ pub fn measure_text(
         return (1, 1);
     }
 
-    let stroke_pad = if has_stroke { stroke_width.ceil() as i32 } else { 0 };
+    let stroke_pad = if has_stroke {
+        stroke_width.ceil() as i32
+    } else {
+        0
+    };
     let bg_pad = if background_active {
         let min_bg_pad = (font_size * 0.10).ceil();
         bg_padding.max(min_bg_pad).ceil() as i32
@@ -61,7 +65,11 @@ pub fn rasterize_text(
         return (1, 1, vec![0; 4]);
     }
 
-    let stroke_pad = if stroke_color.is_some() { stroke_width.ceil() as i32 } else { 0 };
+    let stroke_pad = if stroke_color.is_some() {
+        stroke_width.ceil() as i32
+    } else {
+        0
+    };
     let bg_pad = if background_color.is_some() {
         let min_bg_pad = (font_size * 0.10).ceil();
         bg_padding.max(min_bg_pad).ceil() as i32
@@ -78,7 +86,15 @@ pub fn rasterize_text(
     // 1. Draw glyph alpha mask
     let mut glyph_img = RgbaImage::new(width, height);
     let y_offset = (font_size * 0.10).ceil() as i32;
-    draw_text_mut(&mut glyph_img, Rgba([255, 255, 255, 255]), pad, pad - y_offset, scale, &font, text);
+    draw_text_mut(
+        &mut glyph_img,
+        Rgba([255, 255, 255, 255]),
+        pad,
+        pad - y_offset,
+        scale,
+        &font,
+        text,
+    );
 
     let mut alpha_in = vec![0u8; (width * height) as usize];
     for y in 0..height {

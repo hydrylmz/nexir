@@ -178,10 +178,7 @@ pub fn draw(
                 // Position popup above-right of cursor, flipping sides near edges
                 let popup_offset_x = 18.0;
                 let popup_offset_y = -(POPUP_SIZE + BORDER * 2.0 + 28.0);
-                let mut popup_min = pos2(
-                    pos.x + popup_offset_x,
-                    pos.y + popup_offset_y,
-                );
+                let mut popup_min = pos2(pos.x + popup_offset_x, pos.y + popup_offset_y);
                 // Flip horizontally if near right edge
                 if popup_min.x + POPUP_SIZE + BORDER * 2.0 > rect.max.x {
                     popup_min.x = pos.x - POPUP_SIZE - BORDER * 2.0 - popup_offset_x;
@@ -200,7 +197,11 @@ pub fn draw(
 
                 // Background + border
                 painter.rect_filled(popup_rect, 3.0, Color32::from_black_alpha(200));
-                painter.rect_stroke(popup_rect, 3.0, egui::Stroke::new(1.5, Color32::from_gray(120)));
+                painter.rect_stroke(
+                    popup_rect,
+                    3.0,
+                    egui::Stroke::new(1.5_f32, Color32::from_gray(120)),
+                );
 
                 // Sample and draw pixels
                 if let Some((pw, ph, pixels)) = preview_pixels {
@@ -231,14 +232,14 @@ pub fn draw(
                                 painter.rect_stroke(
                                     cell_rect,
                                     0.0,
-                                    egui::Stroke::new(2.0, Color32::WHITE),
+                                    egui::Stroke::new(2.0_f32, Color32::WHITE),
                                 );
                                 // Inner dark outline for contrast
                                 let inner = cell_rect.shrink(2.0);
                                 painter.rect_stroke(
                                     inner,
                                     0.0,
-                                    egui::Stroke::new(1.0, Color32::BLACK),
+                                    egui::Stroke::new(1.0_f32, Color32::BLACK),
                                 );
                             }
                         }
@@ -246,9 +247,15 @@ pub fn draw(
 
                     // Show the center pixel color below the grid
                     let center_idx = (center_px_y.clamp(0, *ph as i32 - 1) as u32 * pw
-                        + center_px_x.clamp(0, *pw as i32 - 1) as u32) as usize * 4;
+                        + center_px_x.clamp(0, *pw as i32 - 1) as u32)
+                        as usize
+                        * 4;
                     let (cr, cg, cb) = if center_idx + 2 < pixels.len() {
-                        (pixels[center_idx], pixels[center_idx + 1], pixels[center_idx + 2])
+                        (
+                            pixels[center_idx],
+                            pixels[center_idx + 1],
+                            pixels[center_idx + 2],
+                        )
                     } else {
                         (0, 0, 0)
                     };
@@ -259,7 +266,11 @@ pub fn draw(
                         Vec2::new(16.0, 16.0),
                     );
                     painter.rect_filled(swatch_rect, 2.0, Color32::from_rgb(cr, cg, cb));
-                    painter.rect_stroke(swatch_rect, 2.0, egui::Stroke::new(1.0, Color32::from_gray(100)));
+                    painter.rect_stroke(
+                        swatch_rect,
+                        2.0,
+                        egui::Stroke::new(1.0_f32, Color32::from_gray(100)),
+                    );
                     painter.text(
                         pos2(swatch_rect.max.x + 4.0, swatch_rect.center().y),
                         Align2::LEFT_CENTER,
@@ -287,13 +298,25 @@ pub fn draw(
 
                 // Draw a crosshair at the cursor position
                 let ch_len = 8.0;
-                let ch_stroke = egui::Stroke::new(1.5, Color32::WHITE);
-                let ch_stroke_dark = egui::Stroke::new(2.5, Color32::BLACK);
+                let ch_stroke = egui::Stroke::new(1.5_f32, Color32::WHITE);
+                let ch_stroke_dark = egui::Stroke::new(2.5_f32, Color32::BLACK);
                 // Draw dark outline first, then white on top
-                painter.line_segment([pos2(pos.x - ch_len, pos.y), pos2(pos.x + ch_len, pos.y)], ch_stroke_dark);
-                painter.line_segment([pos2(pos.x, pos.y - ch_len), pos2(pos.x, pos.y + ch_len)], ch_stroke_dark);
-                painter.line_segment([pos2(pos.x - ch_len, pos.y), pos2(pos.x + ch_len, pos.y)], ch_stroke);
-                painter.line_segment([pos2(pos.x, pos.y - ch_len), pos2(pos.x, pos.y + ch_len)], ch_stroke);
+                painter.line_segment(
+                    [pos2(pos.x - ch_len, pos.y), pos2(pos.x + ch_len, pos.y)],
+                    ch_stroke_dark,
+                );
+                painter.line_segment(
+                    [pos2(pos.x, pos.y - ch_len), pos2(pos.x, pos.y + ch_len)],
+                    ch_stroke_dark,
+                );
+                painter.line_segment(
+                    [pos2(pos.x - ch_len, pos.y), pos2(pos.x + ch_len, pos.y)],
+                    ch_stroke,
+                );
+                painter.line_segment(
+                    [pos2(pos.x, pos.y - ch_len), pos2(pos.x, pos.y + ch_len)],
+                    ch_stroke,
+                );
 
                 // Pick on click
                 let clicked = response.clicked()
@@ -312,365 +335,406 @@ pub fn draw(
     }
 
     // Hit-testing (only when eyedropper is not active and pointer is inside preview area)
-    if !eyedropper_active && response.clicked() && !state.is_interacting_with_clip()
+    if !eyedropper_active
+        && response.clicked()
+        && !state.is_interacting_with_clip()
         && let Some(pos) = ui.ctx().pointer_interact_pos()
-        && rect.contains(pos) {
-            let mut clicked_idx = None;
-            for clip in active_clips.iter().rev() {
-                let track_id = project.clips.track_id_at(clip.store_index);
-                let is_video_track = project.tracks.get(track_id).is_some_and(|t| {
-                    matches!(t.kind, nexir::timeline::track::TrackKind::Video)
-                });
-                if !is_video_track {
-                    continue;
-                }
-
-                let (clip_w, clip_h) = {
-                    let kind = project.clips.kind_at(clip.store_index);
-                    if let nexir::timeline::store::ClipKind::Text {
-                        text, font_size, stroke_color, stroke_width, background_color, bg_padding, ..
-                    } = kind {
-                        let (w, h) = nexir::render::text_renderer::measure_text(
-                            text,
-                            *font_size,
-                            *stroke_width,
-                            stroke_color.is_some(),
-                            background_color.is_some(),
-                            *bg_padding,
-                        );
-                        (w as f32, h as f32)
-                    } else {
-                        let source_id = project.clips.source_id_at(clip.store_index);
-                        if let Ok(info) = project.sources.read().unwrap().video_info(source_id) {
-                            (info.width as f32, info.height as f32)
-                        } else {
-                            continue;
-                        }
-                    }
-                };
-
-                let transform = project.clips.transform_at(clip.store_index);
-                let corners = clip_corners_ui(transform, clip_w, clip_h, draw_rect, canvas_w, canvas_h);
-                if is_point_in_quad(pos, &corners) {
-                    clicked_idx = Some(clip.store_index);
-                    break;
-                }
+        && rect.contains(pos)
+    {
+        let mut clicked_idx = None;
+        for clip in active_clips.iter().rev() {
+            let track_id = project.clips.track_id_at(clip.store_index);
+            let is_video_track = project
+                .tracks
+                .get(track_id)
+                .is_some_and(|t| matches!(t.kind, nexir::timeline::track::TrackKind::Video));
+            if !is_video_track {
+                continue;
             }
-            state.selected_clip = clicked_idx;
+
+            let (clip_w, clip_h) = {
+                let kind = project.clips.kind_at(clip.store_index);
+                if let nexir::timeline::store::ClipKind::Text {
+                    text,
+                    font_size,
+                    stroke_color,
+                    stroke_width,
+                    background_color,
+                    bg_padding,
+                    ..
+                } = kind
+                {
+                    let (w, h) = nexir::render::text_renderer::measure_text(
+                        text,
+                        *font_size,
+                        *stroke_width,
+                        stroke_color.is_some(),
+                        background_color.is_some(),
+                        *bg_padding,
+                    );
+                    (w as f32, h as f32)
+                } else {
+                    let source_id = project.clips.source_id_at(clip.store_index);
+                    if let Ok(info) = project.sources.read().unwrap().video_info(source_id) {
+                        (info.width as f32, info.height as f32)
+                    } else {
+                        continue;
+                    }
+                }
+            };
+
+            let transform = project.clips.transform_at(clip.store_index);
+            let corners = clip_corners_ui(transform, clip_w, clip_h, draw_rect, canvas_w, canvas_h);
+            if is_point_in_quad(pos, &corners) {
+                clicked_idx = Some(clip.store_index);
+                break;
+            }
         }
+        state.selected_clip = clicked_idx;
+    }
 
     // Selected clip overlay (only interactive when eyedropper is NOT active)
     if !eyedropper_active
         && let Some(idx) = state.selected_clip
-            && active_clips.iter().any(|c| c.store_index == idx) {
-                let track_id = project.clips.track_id_at(idx);
-                let is_video_track = project.tracks.get(track_id).is_some_and(|t| {
-                    matches!(t.kind, nexir::timeline::track::TrackKind::Video)
-                });
-                if is_video_track {
-                let (clip_w, clip_h) = {
-                    let kind = project.clips.kind_at(idx);
-                    if let nexir::timeline::store::ClipKind::Text {
-                        text, font_size, stroke_color, stroke_width, background_color, bg_padding, ..
-                    } = kind {
-                        let (w, h) = nexir::render::text_renderer::measure_text(
-                            text,
-                            *font_size,
-                            *stroke_width,
-                            stroke_color.is_some(),
-                            background_color.is_some(),
-                            *bg_padding,
-                        );
-                        (w as f32, h as f32)
-                    } else {
-                        let source_id = project.clips.source_id_at(idx);
-                        if let Ok(info) = project.sources.read().unwrap().video_info(source_id) {
-                            (info.width as f32, info.height as f32)
-                        } else {
-                            (1920.0, 1080.0) // Fallback should rarely happen
-                        }
-                    }
-                };
-
-                let transform = *project.clips.transform_at(idx);
-                let clip_id = project.clips.clip_id_at(idx);
-
-                let corners = clip_corners_ui(&transform, clip_w, clip_h, draw_rect, canvas_w, canvas_h);
-                let vp_painter = ui.painter().with_clip_rect(rect);
-
-                // Draw outline (clipped to viewport)
-                for i in 0..4 {
-                    vp_painter.line_segment(
-                        [corners[i], corners[(i + 1) % 4]],
-                        egui::Stroke::new(2.0, Color32::LIGHT_BLUE),
-                    );
-                }
-
-                let handle_radius = 6.0;
-                let delete_radius = 8.0;
-                let handle_rects = corners.map(|corner| {
-                    Rect::from_center_size(corner, Vec2::splat(handle_radius * 3.0)).intersect(rect)
-                });
-                
-                // Rotate handle (above top-center)
-                let top_center = corners[0].lerp(corners[1], 0.5);
-                let up_vector = (corners[0] - corners[3]).normalized(); 
-                let rotate_center = top_center + up_vector * 25.0; // Extend outward above the top edge
-                let rotate_rect = Rect::from_center_size(rotate_center, Vec2::splat(handle_radius * 3.0)).intersect(rect);
-
-                let tr = corners[1];
-                let del_center = tr + egui::vec2(12.0, -12.0);
-                let del_rect =
-                    Rect::from_center_size(del_center, Vec2::splat(delete_radius * 2.5)).intersect(rect);
-
-                let mut min = corners[0];
-                let mut max = corners[0];
-                for &corner in &corners[1..] {
-                    min.x = min.x.min(corner.x);
-                    min.y = min.y.min(corner.y);
-                    max.x = max.x.max(corner.x);
-                    max.y = max.y.max(corner.y);
-                }
-                let body_rect = Rect::from_min_max(min, max).intersect(rect);
-                let move_resp = ui.interact(
-                    body_rect,
-                    egui::Id::new(("viewport_move", idx)),
-                    egui::Sense::drag(),
-                );
-
-                if move_resp.drag_started() && state.viewport_resize().is_none() && state.viewport_rotate().is_none()
-                    && let Some(pointer) = ui.ctx().pointer_interact_pos() {
-                        let started_on_handle =
-                            handle_rects.iter().any(|rect| rect.contains(pointer));
-                        if !started_on_handle
-                            && !rotate_rect.contains(pointer)
-                            && !del_rect.contains(pointer)
-                            && is_point_in_quad(pointer, &corners)
-                        {
-                            history.record(project);
-                            state.start_viewport_move(clip_id, pointer, transform);
-                        }
-                    }
-
-                // Resize Handles
-                for (i, (&corner, handle_rect)) in
-                    corners.iter().zip(handle_rects.iter()).enumerate()
+        && active_clips.iter().any(|c| c.store_index == idx)
+    {
+        let track_id = project.clips.track_id_at(idx);
+        let is_video_track = project
+            .tracks
+            .get(track_id)
+            .is_some_and(|t| matches!(t.kind, nexir::timeline::track::TrackKind::Video));
+        if is_video_track {
+            let (clip_w, clip_h) = {
+                let kind = project.clips.kind_at(idx);
+                if let nexir::timeline::store::ClipKind::Text {
+                    text,
+                    font_size,
+                    stroke_color,
+                    stroke_width,
+                    background_color,
+                    bg_padding,
+                    ..
+                } = kind
                 {
-                    let resize_id = egui::Id::new(("viewport_resize", idx, i));
-                    let resp = ui.interact(*handle_rect, resize_id, egui::Sense::drag());
-
-                    if resp.drag_started()
-                        && let Some(pointer) = ui.ctx().pointer_interact_pos() {
-                            history.record(project);
-                            state.start_viewport_resize(clip_id, i, pointer, transform);
-                        }
-
-                    let color = if resp.hovered() {
-                        Color32::WHITE
-                    } else {
-                        Color32::from_rgb(200, 200, 255)
-                    };
-                    vp_painter.circle_filled(corner, handle_radius, color);
-                    vp_painter.circle_stroke(
-                        corner,
-                        handle_radius,
-                        egui::Stroke::new(1.0, Color32::BLACK),
+                    let (w, h) = nexir::render::text_renderer::measure_text(
+                        text,
+                        *font_size,
+                        *stroke_width,
+                        stroke_color.is_some(),
+                        background_color.is_some(),
+                        *bg_padding,
                     );
-                }
-
-                // Draw Rotate Handle
-                let rotate_resp = ui.interact(rotate_rect, egui::Id::new(("viewport_rotate", idx)), egui::Sense::drag());
-                if rotate_resp.drag_started()
-                    && let Some(pointer) = ui.ctx().pointer_interact_pos() {
-                        history.record(project);
-                        state.start_viewport_rotate(clip_id, pointer, transform);
-                    }
-                
-                // Draw connecting line to rotate handle
-                vp_painter.line_segment(
-                    [top_center, rotate_center],
-                    egui::Stroke::new(1.5, Color32::LIGHT_BLUE),
-                );
-                
-                let rot_color = if rotate_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(150, 255, 150) };
-                vp_painter.circle_filled(rotate_center, handle_radius, rot_color);
-                vp_painter.circle_stroke(
-                    rotate_center,
-                    handle_radius,
-                    egui::Stroke::new(1.0, Color32::BLACK),
-                );
-
-                if let Some(movement) = state.viewport_move()
-                    && movement.clip_id == clip_id && state.viewport_resize().is_none() {
-                        if let Some(pointer) = ui
-                            .ctx()
-                            .pointer_interact_pos()
-                            .or_else(|| ui.ctx().pointer_hover_pos())
-                        {
-                            let delta = pointer - movement.start_pointer;
-                            let mut new_transform = movement.start_transform;
-                            new_transform.position[0] += delta.x * canvas_w / draw_rect.width();
-                            new_transform.position[1] +=
-                                delta.y * canvas_h / draw_rect.height();
-
-                            if state.viewport_snap {
-                                // Snap if within 15 pixels screen distance
-                                let snap_w = 15.0 * canvas_w / draw_rect.width();
-                                let snap_h = 15.0 * canvas_h / draw_rect.height();
-                                let mut snapped_x = false;
-                                let mut snapped_y = false;
-
-                                if new_transform.position[0].abs() < snap_w {
-                                    new_transform.position[0] = 0.0;
-                                    snapped_x = true;
-                                }
-                                if new_transform.position[1].abs() < snap_h {
-                                    new_transform.position[1] = 0.0;
-                                    snapped_y = true;
-                                }
-
-                                if snapped_x {
-                                    let x_pos = draw_rect.center().x;
-                                    ui.painter().line_segment(
-                                        [egui::pos2(x_pos, draw_rect.top()), egui::pos2(x_pos, draw_rect.bottom())],
-                                        egui::Stroke::new(1.5, egui::Color32::from_rgb(0, 255, 128)),
-                                    );
-                                }
-                                if snapped_y {
-                                    let y_pos = draw_rect.center().y;
-                                    ui.painter().line_segment(
-                                        [egui::pos2(draw_rect.left(), y_pos), egui::pos2(draw_rect.right(), y_pos)],
-                                        egui::Stroke::new(1.5, egui::Color32::from_rgb(0, 255, 128)),
-                                    );
-                                }
-                            }
-
-                            project.clips.set_transform_at(idx, new_transform);
-                            ui.ctx().request_repaint();
-                        }
-
-                        if ui.input(|input| input.pointer.any_released()) {
-                            state.finish_viewport_move();
-                        }
-                    }
-
-                if let Some(resize) = state.viewport_resize()
-                    && resize.clip_id == clip_id
-                        && let Some(pointer) = ui
-                            .ctx()
-                            .pointer_interact_pos()
-                            .or_else(|| ui.ctx().pointer_hover_pos())
-                        {
-                            let delta = pointer - resize.start_pointer;
-                            let scale_dir = match resize.handle_index {
-                                0 => -delta.x - delta.y,
-                                1 => delta.x - delta.y,
-                                2 => delta.x + delta.y,
-                                3 => -delta.x + delta.y,
-                                _ => 0.0,
-                            };
-                            let scale_delta = scale_dir * 0.003;
-                            let mut new_transform = resize.start_transform;
-                            let sign_x = if resize.start_transform.scale[0] < 0.0 {
-                                -1.0
-                            } else {
-                                1.0
-                            };
-                            let sign_y = if resize.start_transform.scale[1] < 0.0 {
-                                -1.0
-                            } else {
-                                1.0
-                            };
-                            new_transform.scale[0] += scale_delta * sign_x;
-                            new_transform.scale[1] += scale_delta * sign_y;
-
-                            if new_transform.scale[0].abs() < 0.01 {
-                                new_transform.scale[0] = 0.01 * sign_x;
-                            }
-                            if new_transform.scale[1].abs() < 0.01 {
-                                new_transform.scale[1] = 0.01 * sign_y;
-                            }
-
-                            project.clips.set_transform_at(idx, new_transform);
-                            ui.ctx().request_repaint();
-                            if ui.input(|input| input.pointer.any_released()) {
-                                state.finish_viewport_resize();
-                            }
-                        }
-
-                if let Some(rotate) = state.viewport_rotate()
-                    && rotate.clip_id == clip_id {
-                        if let Some(pointer) = ui
-                            .ctx()
-                            .pointer_interact_pos()
-                            .or_else(|| ui.ctx().pointer_hover_pos())
-                        {
-                            let center_px = (corners[0] + corners[2].to_vec2()) * 0.5;
-                            
-                            // Angle from center to drag start
-                            let start_vec = rotate.start_pointer - center_px;
-                            let start_angle = start_vec.y.atan2(start_vec.x);
-                            
-                            // Angle from center to current pointer
-                            let curr_vec = pointer - center_px;
-                            let curr_angle = curr_vec.y.atan2(curr_vec.x);
-                            
-                            let delta_angle = curr_angle - start_angle;
-                            
-                            let mut new_transform = rotate.start_transform;
-                            // Add delta; rotation is counterclockwise in transform so we negate delta to match screen Y-down
-                            new_transform.rotation -= delta_angle;
-                            
-                            project.clips.set_transform_at(idx, new_transform);
-                            ui.ctx().request_repaint();
-                        }
-
-                        if ui.input(|input| input.pointer.any_released()) {
-                            state.finish_viewport_rotate();
-                        }
-                    }
-
-                // Delete Button
-                let del_resp = ui.interact(
-                    del_rect,
-                    egui::Id::new(("delete", idx)),
-                    egui::Sense::click(),
-                );
-
-                let del_color = if del_resp.hovered() {
-                    Color32::from_rgb(255, 50, 50)
+                    (w as f32, h as f32)
                 } else {
-                    Color32::RED
-                };
-                ui.painter()
-                    .circle_filled(del_center, delete_radius, del_color);
-                ui.painter().circle_stroke(
-                    del_center,
-                    delete_radius,
-                    egui::Stroke::new(1.0, Color32::WHITE),
-                );
-                ui.painter().line_segment(
-                    [
-                        del_center + egui::vec2(-3.0, -3.0),
-                        del_center + egui::vec2(3.0, 3.0),
-                    ],
-                    egui::Stroke::new(2.0, Color32::WHITE),
-                );
-                ui.painter().line_segment(
-                    [
-                        del_center + egui::vec2(3.0, -3.0),
-                        del_center + egui::vec2(-3.0, 3.0),
-                    ],
-                    egui::Stroke::new(2.0, Color32::WHITE),
-                );
+                    let source_id = project.clips.source_id_at(idx);
+                    if let Ok(info) = project.sources.read().unwrap().video_info(source_id) {
+                        (info.width as f32, info.height as f32)
+                    } else {
+                        (1920.0, 1080.0) // Fallback should rarely happen
+                    }
+                }
+            };
 
-                if del_resp.clicked() {
+            let transform = *project.clips.transform_at(idx);
+            let clip_id = project.clips.clip_id_at(idx);
+
+            let corners =
+                clip_corners_ui(&transform, clip_w, clip_h, draw_rect, canvas_w, canvas_h);
+            let vp_painter = ui.painter().with_clip_rect(rect);
+
+            // Draw outline (clipped to viewport)
+            for i in 0..4 {
+                vp_painter.line_segment(
+                    [corners[i], corners[(i + 1) % 4]],
+                    egui::Stroke::new(2.0_f32, Color32::LIGHT_BLUE),
+                );
+            }
+
+            let handle_radius = 6.0;
+            let delete_radius = 8.0;
+            let handle_rects = corners.map(|corner| {
+                Rect::from_center_size(corner, Vec2::splat(handle_radius * 3.0)).intersect(rect)
+            });
+
+            // Rotate handle (above top-center)
+            let top_center = corners[0].lerp(corners[1], 0.5);
+            let up_vector = (corners[0] - corners[3]).normalized();
+            let rotate_center = top_center + up_vector * 25.0; // Extend outward above the top edge
+            let rotate_rect =
+                Rect::from_center_size(rotate_center, Vec2::splat(handle_radius * 3.0))
+                    .intersect(rect);
+
+            let tr = corners[1];
+            let del_center = tr + egui::vec2(12.0, -12.0);
+            let del_rect = Rect::from_center_size(del_center, Vec2::splat(delete_radius * 2.5))
+                .intersect(rect);
+
+            let mut min = corners[0];
+            let mut max = corners[0];
+            for &corner in &corners[1..] {
+                min.x = min.x.min(corner.x);
+                min.y = min.y.min(corner.y);
+                max.x = max.x.max(corner.x);
+                max.y = max.y.max(corner.y);
+            }
+            let body_rect = Rect::from_min_max(min, max).intersect(rect);
+            let move_resp = ui.interact(
+                body_rect,
+                egui::Id::new(("viewport_move", idx)),
+                egui::Sense::drag(),
+            );
+
+            if move_resp.drag_started()
+                && state.viewport_resize().is_none()
+                && state.viewport_rotate().is_none()
+                && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            {
+                let started_on_handle = handle_rects.iter().any(|rect| rect.contains(pointer));
+                if !started_on_handle
+                    && !rotate_rect.contains(pointer)
+                    && !del_rect.contains(pointer)
+                    && is_point_in_quad(pointer, &corners)
+                {
                     history.record(project);
-                    let _ = nexir::timeline::mutation::remove_clip(&mut project.clips, clip_id);
-                    state.selected_clip = None;
+                    state.start_viewport_move(clip_id, pointer, transform);
                 }
             }
+
+            // Resize Handles
+            for (i, (&corner, handle_rect)) in corners.iter().zip(handle_rects.iter()).enumerate() {
+                let resize_id = egui::Id::new(("viewport_resize", idx, i));
+                let resp = ui.interact(*handle_rect, resize_id, egui::Sense::drag());
+
+                if resp.drag_started()
+                    && let Some(pointer) = ui.ctx().pointer_interact_pos()
+                {
+                    history.record(project);
+                    state.start_viewport_resize(clip_id, i, pointer, transform);
+                }
+
+                let color = if resp.hovered() {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(200, 200, 255)
+                };
+                vp_painter.circle_filled(corner, handle_radius, color);
+                vp_painter.circle_stroke(
+                    corner,
+                    handle_radius,
+                    egui::Stroke::new(1.0_f32, Color32::BLACK),
+                );
+            }
+
+            // Draw Rotate Handle
+            let rotate_resp = ui.interact(
+                rotate_rect,
+                egui::Id::new(("viewport_rotate", idx)),
+                egui::Sense::drag(),
+            );
+            if rotate_resp.drag_started()
+                && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            {
+                history.record(project);
+                state.start_viewport_rotate(clip_id, pointer, transform);
+            }
+
+            // Draw connecting line to rotate handle
+            vp_painter.line_segment(
+                [top_center, rotate_center],
+                egui::Stroke::new(1.5_f32, Color32::LIGHT_BLUE),
+            );
+
+            let rot_color = if rotate_resp.hovered() {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(150, 255, 150)
+            };
+            vp_painter.circle_filled(rotate_center, handle_radius, rot_color);
+            vp_painter.circle_stroke(
+                rotate_center,
+                handle_radius,
+                egui::Stroke::new(1.0_f32, Color32::BLACK),
+            );
+
+            if let Some(movement) = state.viewport_move()
+                && movement.clip_id == clip_id
+                && state.viewport_resize().is_none()
+            {
+                if let Some(pointer) = ui
+                    .ctx()
+                    .pointer_interact_pos()
+                    .or_else(|| ui.ctx().pointer_hover_pos())
+                {
+                    let delta = pointer - movement.start_pointer;
+                    let mut new_transform = movement.start_transform;
+                    new_transform.position[0] += delta.x * canvas_w / draw_rect.width();
+                    new_transform.position[1] += delta.y * canvas_h / draw_rect.height();
+
+                    if state.viewport_snap {
+                        // Snap if within 15 pixels screen distance
+                        let snap_w = 15.0 * canvas_w / draw_rect.width();
+                        let snap_h = 15.0 * canvas_h / draw_rect.height();
+                        let mut snapped_x = false;
+                        let mut snapped_y = false;
+
+                        if new_transform.position[0].abs() < snap_w {
+                            new_transform.position[0] = 0.0;
+                            snapped_x = true;
+                        }
+                        if new_transform.position[1].abs() < snap_h {
+                            new_transform.position[1] = 0.0;
+                            snapped_y = true;
+                        }
+
+                        if snapped_x {
+                            let x_pos = draw_rect.center().x;
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(x_pos, draw_rect.top()),
+                                    egui::pos2(x_pos, draw_rect.bottom()),
+                                ],
+                                egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(0, 255, 128)),
+                            );
+                        }
+                        if snapped_y {
+                            let y_pos = draw_rect.center().y;
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(draw_rect.left(), y_pos),
+                                    egui::pos2(draw_rect.right(), y_pos),
+                                ],
+                                egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(0, 255, 128)),
+                            );
+                        }
+                    }
+
+                    project.clips.set_transform_at(idx, new_transform);
+                    ui.ctx().request_repaint();
+                }
+
+                if ui.input(|input| input.pointer.any_released()) {
+                    state.finish_viewport_move();
+                }
+            }
+
+            if let Some(resize) = state.viewport_resize()
+                && resize.clip_id == clip_id
+                && let Some(pointer) = ui
+                    .ctx()
+                    .pointer_interact_pos()
+                    .or_else(|| ui.ctx().pointer_hover_pos())
+            {
+                let delta = pointer - resize.start_pointer;
+                let scale_dir = match resize.handle_index {
+                    0 => -delta.x - delta.y,
+                    1 => delta.x - delta.y,
+                    2 => delta.x + delta.y,
+                    3 => -delta.x + delta.y,
+                    _ => 0.0,
+                };
+                let scale_delta = scale_dir * 0.003;
+                let mut new_transform = resize.start_transform;
+                let sign_x = if resize.start_transform.scale[0] < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let sign_y = if resize.start_transform.scale[1] < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                new_transform.scale[0] += scale_delta * sign_x;
+                new_transform.scale[1] += scale_delta * sign_y;
+
+                if new_transform.scale[0].abs() < 0.01 {
+                    new_transform.scale[0] = 0.01 * sign_x;
+                }
+                if new_transform.scale[1].abs() < 0.01 {
+                    new_transform.scale[1] = 0.01 * sign_y;
+                }
+
+                project.clips.set_transform_at(idx, new_transform);
+                ui.ctx().request_repaint();
+                if ui.input(|input| input.pointer.any_released()) {
+                    state.finish_viewport_resize();
+                }
+            }
+
+            if let Some(rotate) = state.viewport_rotate()
+                && rotate.clip_id == clip_id
+            {
+                if let Some(pointer) = ui
+                    .ctx()
+                    .pointer_interact_pos()
+                    .or_else(|| ui.ctx().pointer_hover_pos())
+                {
+                    let center_px = (corners[0] + corners[2].to_vec2()) * 0.5;
+
+                    // Angle from center to drag start
+                    let start_vec = rotate.start_pointer - center_px;
+                    let start_angle = start_vec.y.atan2(start_vec.x);
+
+                    // Angle from center to current pointer
+                    let curr_vec = pointer - center_px;
+                    let curr_angle = curr_vec.y.atan2(curr_vec.x);
+
+                    let delta_angle = curr_angle - start_angle;
+
+                    let mut new_transform = rotate.start_transform;
+                    // Add delta; rotation is counterclockwise in transform so we negate delta to match screen Y-down
+                    new_transform.rotation -= delta_angle;
+
+                    project.clips.set_transform_at(idx, new_transform);
+                    ui.ctx().request_repaint();
+                }
+
+                if ui.input(|input| input.pointer.any_released()) {
+                    state.finish_viewport_rotate();
+                }
+            }
+
+            // Delete Button
+            let del_resp = ui.interact(
+                del_rect,
+                egui::Id::new(("delete", idx)),
+                egui::Sense::click(),
+            );
+
+            let del_color = if del_resp.hovered() {
+                Color32::from_rgb(255, 50, 50)
+            } else {
+                Color32::RED
+            };
+            ui.painter()
+                .circle_filled(del_center, delete_radius, del_color);
+            ui.painter().circle_stroke(
+                del_center,
+                delete_radius,
+                egui::Stroke::new(1.0_f32, Color32::WHITE),
+            );
+            ui.painter().line_segment(
+                [
+                    del_center + egui::vec2(-3.0, -3.0),
+                    del_center + egui::vec2(3.0, 3.0),
+                ],
+                egui::Stroke::new(2.0_f32, Color32::WHITE),
+            );
+            ui.painter().line_segment(
+                [
+                    del_center + egui::vec2(3.0, -3.0),
+                    del_center + egui::vec2(-3.0, 3.0),
+                ],
+                egui::Stroke::new(2.0_f32, Color32::WHITE),
+            );
+
+            if del_resp.clicked() {
+                history.record(project);
+                let _ = nexir::timeline::mutation::remove_clip(&mut project.clips, clip_id);
+                state.selected_clip = None;
+            }
         }
+    }
 
     if state.viewport_resize().is_some() && ui.input(|input| input.pointer.any_released()) {
         state.finish_viewport_resize();
@@ -720,5 +784,9 @@ pub fn draw(
         );
     });
 
-    ViewportDrawResult { size: viewport_size, eyedropper_pick, eyedropper_hover_uv }
+    ViewportDrawResult {
+        size: viewport_size,
+        eyedropper_pick,
+        eyedropper_hover_uv,
+    }
 }

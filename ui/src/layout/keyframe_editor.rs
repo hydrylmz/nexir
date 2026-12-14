@@ -1,10 +1,10 @@
-﻿// ui/src/layout/keyframe_editor.rs
+// ui/src/layout/keyframe_editor.rs
 
+use crate::history::HistoryState;
 use egui::{Color32, RichText, Ui};
 use nexir::project::Project;
 use nexir::timeline::ids::ClipId;
 use nexir::timeline::keyframe::{AnimParam, InterpMode};
-use crate::history::HistoryState;
 
 /// Draws a keyframe toggle button (◆ / ◇) for a specific parameter.
 /// Returns true if the keyframe state changed.
@@ -17,24 +17,41 @@ pub fn keyframe_toggle_button(
     current_val: f32,
     history: &mut HistoryState,
 ) -> bool {
-    let has_key_at_now = project.clips.keyframes().has_keyframe_at(clip_id, param, current_pts);
+    let has_key_at_now = project
+        .clips
+        .keyframes()
+        .has_keyframe_at(clip_id, param, current_pts);
     let has_any_keys = project.clips.keyframes().has_keyframes(clip_id, param);
 
     let (icon, color, tooltip) = if has_key_at_now {
-        ("◆", Color32::from_rgb(0, 200, 255), "Remove keyframe at playhead")
+        (
+            "◆",
+            Color32::from_rgb(0, 200, 255),
+            "Remove keyframe at playhead",
+        )
     } else if has_any_keys {
-        ("◇", Color32::from_rgb(0, 180, 230), "Add keyframe at playhead")
+        (
+            "◇",
+            Color32::from_rgb(0, 180, 230),
+            "Add keyframe at playhead",
+        )
     } else {
-        ("◇", Color32::from_rgb(120, 120, 120), "Enable keyframing (Add keyframe at playhead)")
+        (
+            "◇",
+            Color32::from_rgb(120, 120, 120),
+            "Enable keyframing (Add keyframe at playhead)",
+        )
     };
 
-    let btn = egui::Button::new(RichText::new(icon).color(color).size(14.0))
-        .frame(false);
+    let btn = egui::Button::new(RichText::new(icon).color(color).size(14.0)).frame(false);
 
     if ui.add(btn).on_hover_text(tooltip).clicked() {
         history.record(project);
         if has_key_at_now {
-            project.clips.keyframes_mut().remove_keyframe(clip_id, param, current_pts);
+            project
+                .clips
+                .keyframes_mut()
+                .remove_keyframe(clip_id, param, current_pts);
         } else {
             project.clips.keyframes_mut().set_keyframe(
                 clip_id,
@@ -58,14 +75,24 @@ pub fn draw_keyframe_track_editor(
     param: AnimParam,
     history: &mut HistoryState,
 ) {
-    let keys: Vec<(i64, f32, InterpMode)> = if let Some(track) = project.clips.keyframes().get_track(clip_id, param) {
-        track.keys.iter().map(|k| (k.pts, k.value, k.interp)).collect()
-    } else {
-        Vec::new()
-    };
+    let keys: Vec<(i64, f32, InterpMode)> =
+        if let Some(track) = project.clips.keyframes().get_track(clip_id, param) {
+            track
+                .keys
+                .iter()
+                .map(|k| (k.pts, k.value, k.interp))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
     if keys.is_empty() {
-        ui.label(RichText::new("No keyframes").color(Color32::GRAY).italics().small());
+        ui.label(
+            RichText::new("No keyframes")
+                .color(Color32::GRAY)
+                .italics()
+                .small(),
+        );
         return;
     }
 
@@ -87,23 +114,41 @@ pub fn draw_keyframe_track_editor(
                 ui.label(RichText::new(format!("{}", frame)).small().monospace());
 
                 let mut val_edit = *val;
-                if ui.add(egui::DragValue::new(&mut val_edit).speed(0.01)).changed() {
+                if ui
+                    .add(egui::DragValue::new(&mut val_edit).speed(0.01))
+                    .changed()
+                {
                     action_update = Some((*pts, val_edit, *interp));
                 }
 
                 let mut cur_interp = *interp;
-                egui::ComboBox::from_id_source(format!("kf_interp_{}_{}_{}", clip_id.index(), param as u32, pts))
-                    .selected_text(cur_interp.label())
-                    .width(60.0)
-                    .show_ui(ui, |ui| {
-                        for &mode in InterpMode::all() {
-                            if ui.selectable_value(&mut cur_interp, mode, mode.label()).clicked() {
-                                action_update = Some((*pts, val_edit, mode));
-                            }
+                egui::ComboBox::from_id_source(format!(
+                    "kf_interp_{}_{}_{}",
+                    clip_id.index(),
+                    param as u32,
+                    pts
+                ))
+                .selected_text(cur_interp.label())
+                .width(60.0)
+                .show_ui(ui, |ui| {
+                    for &mode in InterpMode::all() {
+                        if ui
+                            .selectable_value(&mut cur_interp, mode, mode.label())
+                            .clicked()
+                        {
+                            action_update = Some((*pts, val_edit, mode));
                         }
-                    });
+                    }
+                });
 
-                if ui.button(RichText::new("🗑").color(Color32::from_rgb(220, 80, 80)).small()).clicked() {
+                if ui
+                    .button(
+                        RichText::new("🗑")
+                            .color(Color32::from_rgb(220, 80, 80))
+                            .small(),
+                    )
+                    .clicked()
+                {
                     action_remove = Some(*pts);
                 }
                 ui.end_row();
@@ -112,11 +157,17 @@ pub fn draw_keyframe_track_editor(
 
     if let Some(pts) = action_remove {
         history.record(project);
-        project.clips.keyframes_mut().remove_keyframe(clip_id, param, pts);
+        project
+            .clips
+            .keyframes_mut()
+            .remove_keyframe(clip_id, param, pts);
     }
 
     if let Some((pts, val, interp)) = action_update {
         history.record(project);
-        project.clips.keyframes_mut().set_keyframe(clip_id, param, pts, val, interp);
+        project
+            .clips
+            .keyframes_mut()
+            .set_keyframe(clip_id, param, pts, val, interp);
     }
 }

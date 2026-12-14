@@ -6,7 +6,7 @@ pub mod output_stream;
 pub mod ring_buffer;
 
 pub use audio_mixer::{
-    AudioMixer, PlanarAudioBuffer, compute_fade_multiplier, constant_power_pan, soft_limit_buffer,
-    soft_limiter,
+    compute_fade_multiplier, constant_power_pan, soft_limit_buffer, soft_limiter, AudioMixer,
+    PlanarAudioBuffer,
 };
 pub use output_stream::{MasterAudioRenderer, MixerBusList};

@@ -1,91 +1,97 @@
 // src/render/nodes/composite.rs
 
-use std::sync::Arc;
+use crate::render::context::RenderContext;
+use crate::render::device::GpuDevice;
+use crate::render::frame_state::FrameState;
 use crate::render::graph::RenderNode;
 use crate::render::resource::{ResourceBuilder, ResourceId, ViewId};
-use crate::render::context::RenderContext;
+use crate::render::shader::registry::{BuiltinShader, ShaderRegistry};
+use std::sync::Arc;
 use std::sync::Mutex;
-use crate::render::frame_state::FrameState;
-use crate::render::device::GpuDevice;
-use crate::render::shader::registry::{ShaderRegistry, BuiltinShader};
 
 /// Per-instance GPU data for one clip. 80 bytes (5 × vec4), Pod.
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct ClipInstance {
-    pub col0:         [f32; 4],
-    pub col1:         [f32; 4],
-    pub col2:         [f32; 4],
-    pub crop:         [f32; 4],
-    pub opacity:      f32,
-    pub tex_index:    u32,
-    pub blend_mode:   u32,
+    pub col0: [f32; 4],
+    pub col1: [f32; 4],
+    pub col2: [f32; 4],
+    pub crop: [f32; 4],
+    pub opacity: f32,
+    pub tex_index: u32,
+    pub blend_mode: u32,
     pub crop_feather: f32,
 }
 
 #[derive(Clone)]
 pub struct CompositePipelines {
-    pub pipeline:            Arc<wgpu::RenderPipeline>,
-    pub pipeline_add:        Arc<wgpu::RenderPipeline>,
-    pub pipeline_multiply:   Arc<wgpu::RenderPipeline>,
-    pub pipeline_screen:     Arc<wgpu::RenderPipeline>,
-    pub pipeline_darken:     Arc<wgpu::RenderPipeline>,
-    pub pipeline_lighten:    Arc<wgpu::RenderPipeline>,
+    pub pipeline: Arc<wgpu::RenderPipeline>,
+    pub pipeline_add: Arc<wgpu::RenderPipeline>,
+    pub pipeline_multiply: Arc<wgpu::RenderPipeline>,
+    pub pipeline_screen: Arc<wgpu::RenderPipeline>,
+    pub pipeline_darken: Arc<wgpu::RenderPipeline>,
+    pub pipeline_lighten: Arc<wgpu::RenderPipeline>,
     pub pipeline_difference: Arc<wgpu::RenderPipeline>,
-    pub bind_group_layout:   Arc<wgpu::BindGroupLayout>,
-    pub sampler:             Arc<wgpu::Sampler>,
-    pub out_format:          wgpu::TextureFormat,
-    pub has_binding_arrays:  bool,
+    pub bind_group_layout: Arc<wgpu::BindGroupLayout>,
+    pub sampler: Arc<wgpu::Sampler>,
+    pub out_format: wgpu::TextureFormat,
+    pub has_binding_arrays: bool,
 }
 
 impl CompositePipelines {
     pub fn new(
-        device:        &GpuDevice,
-        shaders:       &ShaderRegistry,
+        device: &GpuDevice,
+        shaders: &ShaderRegistry,
         max_instances: u32,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
-        let bind_group_layout = device.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("composite_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: if device.has_binding_arrays {
-                        std::num::NonZeroU32::new(max_instances)
-                    } else {
-                        None
-                    },
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+        let bind_group_layout =
+            device
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("composite_bgl"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::VERTEX,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: if device.has_binding_arrays {
+                                std::num::NonZeroU32::new(max_instances)
+                            } else {
+                                None
+                            },
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                });
 
-        let pipeline_layout = device.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("composite_pipeline_layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
-        });
+        let pipeline_layout =
+            device
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("composite_pipeline_layout"),
+                    bind_group_layouts: &[&bind_group_layout],
+                    push_constant_ranges: &[],
+                });
 
         let shader_id = if device.has_binding_arrays {
             BuiltinShader::Composite
@@ -95,34 +101,39 @@ impl CompositePipelines {
         let shader = shaders.get(shader_id);
 
         let make_pipeline = |blend: wgpu::BlendState, label: &'static str| {
-            device.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: "vs_main",
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: "fs_main",
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: surface_format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview: None,
-            })
+            device
+                .device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: "vs_main",
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: "fs_main",
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: surface_format,
+                            blend: Some(blend),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        ..Default::default()
+                    },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview: None,
+                })
         };
 
-        let pipeline = Arc::new(make_pipeline(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, "composite_pipeline_normal"));
+        let pipeline = Arc::new(make_pipeline(
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            "composite_pipeline_normal",
+        ));
 
         let pipeline_add = Arc::new(make_pipeline(
             wgpu::BlendState {
@@ -245,33 +256,38 @@ impl CompositePipelines {
 }
 
 pub struct CompositeNode {
-    pub out_color:       ResourceId,
-    pub input_textures:  Vec<ResourceId>,
-    instance_buffer:     wgpu::Buffer,
-    max_instances:       u32,
-    pub pipelines:       Arc<CompositePipelines>,
-    device:              Arc<wgpu::Device>,
-    queue:               Arc<wgpu::Queue>,
-    bg_array_cache:      Mutex<Option<(Vec<ViewId>, wgpu::BindGroup)>>,
-    bg_single_cache:     Mutex<Vec<Option<(ViewId, wgpu::BindGroup)>>>,
+    pub out_color: ResourceId,
+    pub input_textures: Vec<ResourceId>,
+    instance_buffer: wgpu::Buffer,
+    max_instances: u32,
+    pub pipelines: Arc<CompositePipelines>,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    bg_array_cache: Mutex<Option<(Vec<ViewId>, wgpu::BindGroup)>>,
+    bg_single_cache: Mutex<Vec<Option<(ViewId, wgpu::BindGroup)>>>,
 }
 
 impl CompositeNode {
     pub fn new(
-        device:        &GpuDevice,
-        shaders:       &ShaderRegistry,
-        out_color:     ResourceId,
+        device: &GpuDevice,
+        shaders: &ShaderRegistry,
+        out_color: ResourceId,
         max_instances: u32,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
-        let pipelines = Arc::new(CompositePipelines::new(device, shaders, max_instances, surface_format));
+        let pipelines = Arc::new(CompositePipelines::new(
+            device,
+            shaders,
+            max_instances,
+            surface_format,
+        ));
         Self::with_pipelines(device, pipelines, out_color, max_instances)
     }
 
     pub fn with_pipelines(
-        device:        &GpuDevice,
-        pipelines:     Arc<CompositePipelines>,
-        out_color:     ResourceId,
+        device: &GpuDevice,
+        pipelines: Arc<CompositePipelines>,
+        out_color: ResourceId,
         max_instances: u32,
     ) -> Self {
         let instance_buffer = device.device.create_buffer(&wgpu::BufferDescriptor {
@@ -294,7 +310,10 @@ impl CompositeNode {
         }
     }
 
-    pub fn pipeline_for_blend_mode(&self, mode: crate::timeline::transform::BlendMode) -> &wgpu::RenderPipeline {
+    pub fn pipeline_for_blend_mode(
+        &self,
+        mode: crate::timeline::transform::BlendMode,
+    ) -> &wgpu::RenderPipeline {
         use crate::timeline::transform::BlendMode;
         match mode {
             BlendMode::Add => &self.pipelines.pipeline_add,
@@ -303,7 +322,10 @@ impl CompositeNode {
             BlendMode::Darken | BlendMode::ColorBurn => &self.pipelines.pipeline_darken,
             BlendMode::Lighten => &self.pipelines.pipeline_lighten,
             BlendMode::Difference | BlendMode::Exclusion => &self.pipelines.pipeline_difference,
-            BlendMode::Normal | BlendMode::Overlay | BlendMode::HardLight | BlendMode::SoftLight => &self.pipelines.pipeline,
+            BlendMode::Normal
+            | BlendMode::Overlay
+            | BlendMode::HardLight
+            | BlendMode::SoftLight => &self.pipelines.pipeline,
         }
     }
 
@@ -311,10 +333,10 @@ impl CompositeNode {
         let mut instances = Vec::with_capacity(frame.clips.len());
         for (i, entry) in frame.clips.iter().enumerate() {
             let m = entry.transform.to_matrix(
-                entry.clip_width as f32, 
+                entry.clip_width as f32,
                 entry.clip_height as f32,
                 frame.canvas_width as f32,
-                frame.canvas_height as f32
+                frame.canvas_height as f32,
             );
             instances.push(ClipInstance {
                 col0: [m[0], m[1], m[2], 0.0],
@@ -340,16 +362,22 @@ impl RenderNode for CompositeNode {
     }
 
     fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        use crate::render::resource::{ResourceDescriptor, ResolutionSource, TextureAccess};
-        builder.creates.push((self.out_color, ResourceDescriptor {
-            label: Some("FinalColor".into()),
-            size: ResolutionSource::Canvas,
-            format: self.pipelines.out_format,
-        }));
+        use crate::render::resource::{ResolutionSource, ResourceDescriptor, TextureAccess};
+        builder.creates.push((
+            self.out_color,
+            ResourceDescriptor {
+                label: Some("FinalColor".into()),
+                size: ResolutionSource::Canvas,
+                format: self.pipelines.out_format,
+            },
+        ));
         for &id in &self.input_textures {
             builder.read(id, TextureAccess::Sampled);
         }
-        builder.write(self.out_color, crate::render::resource::TextureAccess::ColorAttachment);
+        builder.write(
+            self.out_color,
+            crate::render::resource::TextureAccess::ColorAttachment,
+        );
 
         // Explicitly inject usages required by external consumers of the graph's final output:
         // - UI preview uses it as a TextureBinding (Sampled)
@@ -361,17 +389,21 @@ impl RenderNode for CompositeNode {
         //   usage TextureUsages(STORAGE_BINDING)" — and because the graph is
         //   compiled per-frame inside the dispatch thread, that surfaces as a
         //   wgpu-fatal panic rather than a clean error.
-        builder.read(self.out_color, crate::render::resource::TextureAccess::Sampled);
-        builder.read(self.out_color, crate::render::resource::TextureAccess::CopySrc);
-        builder.read(self.out_color, crate::render::resource::TextureAccess::StorageRead);
+        builder.read(
+            self.out_color,
+            crate::render::resource::TextureAccess::Sampled,
+        );
+        builder.read(
+            self.out_color,
+            crate::render::resource::TextureAccess::CopySrc,
+        );
+        builder.read(
+            self.out_color,
+            crate::render::resource::TextureAccess::StorageRead,
+        );
     }
 
-    fn record(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        ctx:     &RenderContext,
-        frame:   &FrameState,
-    ) {
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, ctx: &RenderContext, frame: &FrameState) {
         let count = self.upload_instances(frame);
         if count == 0 {
             return; // Nothing to draw
@@ -379,7 +411,7 @@ impl RenderNode for CompositeNode {
 
         let mut views = Vec::with_capacity(self.max_instances as usize);
         let mut view_ids = Vec::with_capacity(self.max_instances as usize);
-        
+
         for id in &self.input_textures {
             let res = ctx.get(*id);
             views.push(res.view);
@@ -400,9 +432,18 @@ impl RenderNode for CompositeNode {
                     label: Some("composite_bg"),
                     layout: &self.pipelines.bind_group_layout,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: self.instance_buffer.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureViewArray(&views) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.pipelines.sampler) },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.instance_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureViewArray(&views),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.pipelines.sampler),
+                        },
                     ],
                 });
                 *cache = Some((view_ids.clone(), bg));
@@ -418,9 +459,18 @@ impl RenderNode for CompositeNode {
                         label: Some("composite_bg_single"),
                         layout: &self.pipelines.bind_group_layout,
                         entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: self.instance_buffer.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views[idx]) },
-                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.pipelines.sampler) },
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: self.instance_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(views[idx]),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Sampler(&self.pipelines.sampler),
+                            },
                         ],
                     });
                     cache[idx] = Some((v_id, bg));
@@ -428,8 +478,12 @@ impl RenderNode for CompositeNode {
             }
         }
 
-        let cache_array = self.pipelines.has_binding_arrays.then(|| self.bg_array_cache.lock().unwrap());
-        let cache_single = (!self.pipelines.has_binding_arrays).then(|| self.bg_single_cache.lock().unwrap());
+        let cache_array = self
+            .pipelines
+            .has_binding_arrays
+            .then(|| self.bg_array_cache.lock().unwrap());
+        let cache_single =
+            (!self.pipelines.has_binding_arrays).then(|| self.bg_single_cache.lock().unwrap());
 
         let out = ctx.get(self.out_color);
 

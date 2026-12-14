@@ -57,13 +57,14 @@ impl StillImageCache {
                 return None;
             }
         };
-        let reader: image::io::Reader<std::io::BufReader<std::fs::File>> = match reader.with_guessed_format() {
-            Ok(r) => r,
-            Err(e) => {
-                log::warn!("[still_image] failed to guess format {:?}: {:?}", path, e);
-                return None;
-            }
-        };
+        let reader: image::io::Reader<std::io::BufReader<std::fs::File>> =
+            match reader.with_guessed_format() {
+                Ok(r) => r,
+                Err(e) => {
+                    log::warn!("[still_image] failed to guess format {:?}: {:?}", path, e);
+                    return None;
+                }
+            };
         let decoded: image::DynamicImage = match reader.decode() {
             Ok(d) => d,
             Err(e) => {
@@ -83,12 +84,20 @@ impl StillImageCache {
         let mut max_a = 0u8;
         for p in rgba.pixels() {
             let a = p.0[3];
-            if a < min_a { min_a = a; }
-            if a > max_a { max_a = a; }
+            if a < min_a {
+                min_a = a;
+            }
+            if a > max_a {
+                max_a = a;
+            }
         }
         log::debug!(
             "[still_image] load {:?} {}x{} alpha min={} max={}",
-            path, width, height, min_a, max_a
+            path,
+            width,
+            height,
+            min_a,
+            max_a
         );
         let force_opaque = max_a == 0;
 
@@ -110,12 +119,16 @@ impl StillImageCache {
                 let sr = pixel[0] as f32 / 255.0;
                 let sg = pixel[1] as f32 / 255.0;
                 let sb = pixel[2] as f32 / 255.0;
-                let sa = if force_opaque { 1.0 } else { pixel[3] as f32 / 255.0 };
+                let sa = if force_opaque {
+                    1.0
+                } else {
+                    pixel[3] as f32 / 255.0
+                };
 
                 let comps = [sr, sg, sb, sa];
                 for c in 0..4 {
                     let value = f16::from_f32(comps[c]).to_le_bytes();
-                    upload[dst + c * 2]     = value[0];
+                    upload[dst + c * 2] = value[0];
                     upload[dst + c * 2 + 1] = value[1];
                 }
             }
@@ -169,7 +182,7 @@ impl RenderNode for StillImageUploadNode {
     }
 
     fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        use crate::render::resource::{ResourceDescriptor, ResolutionSource, TextureAccess};
+        use crate::render::resource::{ResolutionSource, ResourceDescriptor, TextureAccess};
         builder.creates.push((
             self.out_rgba,
             ResourceDescriptor {
@@ -181,12 +194,7 @@ impl RenderNode for StillImageUploadNode {
         builder.write(self.out_rgba, TextureAccess::CopyDst);
     }
 
-    fn record(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        ctx: &RenderContext,
-        _frame: &FrameState,
-    ) {
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, ctx: &RenderContext, _frame: &FrameState) {
         let rgba = ctx.get(self.out_rgba);
         encoder.copy_buffer_to_texture(
             wgpu::ImageCopyBuffer {

@@ -129,12 +129,7 @@ impl FusedGradeParams {
             gamma: cc.gamma,
             gain: cc.gain,
             grade: [cc.saturation, cc.brightness, cc.contrast, cc.hue_shift],
-            key_a: [
-                key.key_hue,
-                key.tolerance,
-                key.softness,
-                key.min_saturation,
-            ],
+            key_a: [key.key_hue, key.tolerance, key.softness, key.min_saturation],
             key_b: [key.min_value, key.spill_suppress, lut_strength, 0.0],
             width: cc.width,
             height: cc.height,
@@ -390,30 +385,28 @@ impl RenderNode for FusedGradeNode {
         let cache_key = [in_res.view_id, out_res.view_id];
 
         if cache.is_none() || cache.as_ref().unwrap().0 != cache_key {
-            let bind_group = self
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("fused_grade_bg"),
-                    layout: &self.bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(in_res.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(out_res.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(&self.lut_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::Sampler(&self.lut_sampler),
-                        },
-                    ],
-                });
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("fused_grade_bg"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(in_res.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(out_res.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.lut_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.lut_sampler),
+                    },
+                ],
+            });
             *cache = Some((cache_key, bind_group));
         }
 
@@ -508,12 +501,7 @@ mod tests {
         );
         assert_eq!(
             p.key_a,
-            [
-                key.key_hue,
-                key.tolerance,
-                key.softness,
-                key.min_saturation
-            ]
+            [key.key_hue, key.tolerance, key.softness, key.min_saturation]
         );
         assert_eq!(
             p.key_b,

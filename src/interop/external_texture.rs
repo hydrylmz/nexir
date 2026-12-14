@@ -20,10 +20,10 @@
 // [`ExternalTexture::import`] remains available for the case where the caller
 // already holds an export-compatible resource handle.
 
-use crate::interop::cuda_context::{CudaContext, CudaError};
-use crate::interop::ffi::cuda_gl_vk_interop::*;
-use crate::interop::ffi::cuda_driver::{CUarray, CUmipmappedArray, CUexternalMemory, CUDA_SUCCESS};
 use crate::interop::capability::InteropTransport;
+use crate::interop::cuda_context::{CudaContext, CudaError};
+use crate::interop::ffi::cuda_driver::{CUarray, CUexternalMemory, CUmipmappedArray, CUDA_SUCCESS};
+use crate::interop::ffi::cuda_gl_vk_interop::*;
 use crate::render::device::GpuDevice;
 use std::sync::Arc;
 
@@ -35,7 +35,7 @@ use std::sync::Arc;
 #[derive(Copy, Clone, Debug)]
 pub struct CudaArrayFormat {
     /// `CU_AD_FORMAT_*`.
-    pub format:       u32,
+    pub format: u32,
     /// Channels per element (1..=4).
     pub num_channels: u32,
     /// Bytes per pixel, used to size the import.
@@ -53,21 +53,31 @@ impl CudaArrayFormat {
         Some(match format {
             // ABGR10 packed by Abgr10RepackNode: one 32-bit word per pixel.
             F::R32Uint => Self {
-                format: CU_AD_FORMAT_UNSIGNED_INT32, num_channels: 1, bytes_per_px: 4,
+                format: CU_AD_FORMAT_UNSIGNED_INT32,
+                num_channels: 1,
+                bytes_per_px: 4,
             },
             // NV12 luma plane.
             F::R8Unorm => Self {
-                format: CU_AD_FORMAT_UNSIGNED_INT8, num_channels: 1, bytes_per_px: 1,
+                format: CU_AD_FORMAT_UNSIGNED_INT8,
+                num_channels: 1,
+                bytes_per_px: 1,
             },
             // NV12 interleaved chroma plane.
             F::Rg8Unorm => Self {
-                format: CU_AD_FORMAT_UNSIGNED_INT8, num_channels: 2, bytes_per_px: 2,
+                format: CU_AD_FORMAT_UNSIGNED_INT8,
+                num_channels: 2,
+                bytes_per_px: 2,
             },
             F::Rgba8Unorm => Self {
-                format: CU_AD_FORMAT_UNSIGNED_INT8, num_channels: 4, bytes_per_px: 4,
+                format: CU_AD_FORMAT_UNSIGNED_INT8,
+                num_channels: 4,
+                bytes_per_px: 4,
             },
             F::Rgba16Float => Self {
-                format: CU_AD_FORMAT_HALF, num_channels: 4, bytes_per_px: 8,
+                format: CU_AD_FORMAT_HALF,
+                num_channels: 4,
+                bytes_per_px: 8,
             },
             _ => return None,
         })
@@ -78,9 +88,9 @@ impl CudaArrayFormat {
 /// Owns the CUDA-side import; the texture itself is owned elsewhere.
 pub struct ExternalTexture {
     cuda_array: CUarray,
-    mipmap:     CUmipmappedArray,
-    ext_mem:    CUexternalMemory,
-    pub width:  u32,
+    mipmap: CUmipmappedArray,
+    ext_mem: CUexternalMemory,
+    pub width: u32,
     pub height: u32,
     /// A share of the CUDA primary context the import was made against.
     ///
@@ -93,7 +103,7 @@ pub struct ExternalTexture {
     /// previously it depended on struct field declaration order in
     /// `EncodeInterop`, which is exactly the kind of accident that produced a
     /// STATUS_ACCESS_VIOLATION at end-of-export.
-    cuda_ctx:   Arc<CudaContext>,
+    cuda_ctx: Arc<CudaContext>,
 }
 
 unsafe impl Send for ExternalTexture {}
@@ -111,7 +121,7 @@ pub struct SharedTexture {
     /// `Arc<wgpu::Texture>` so a frame's binding can be cloned without moving the
     /// texture away from the decoder that keeps writing into it. Deref makes every
     /// existing `&self.texture` use unchanged.
-    pub texture:  Arc<wgpu::Texture>,
+    pub texture: Arc<wgpu::Texture>,
     /// The CUDA view of the same allocation.  Carries its own
     /// `Arc<CudaContext>`, so this struct needs no ordering discipline of its own.
     pub external: ExternalTexture,
@@ -135,14 +145,14 @@ impl SharedTexture {
     /// it was made against, and a borrow would let the caller arrange exactly
     /// that.
     pub fn new(
-        cuda_ctx:  Arc<CudaContext>,
-        device:    &GpuDevice,
+        cuda_ctx: Arc<CudaContext>,
+        device: &GpuDevice,
         transport: InteropTransport,
-        label:     &'static str,
-        width:     u32,
-        height:    u32,
-        format:    wgpu::TextureFormat,
-        usage:     wgpu::TextureUsages,
+        label: &'static str,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        usage: wgpu::TextureUsages,
     ) -> Result<Self, CudaError> {
         let array_fmt = CudaArrayFormat::for_wgpu(format).ok_or_else(|| {
             CudaError::Import(format!(
@@ -154,11 +164,17 @@ impl SharedTexture {
         match transport {
             #[cfg(target_os = "windows")]
             InteropTransport::D3D12Win32Handle => {
-                let (texture, shared_handle, alloc_size) =
-                    d3d12_shared::create_shared_texture(device, label, width, height, format, usage)?;
+                let (texture, shared_handle, alloc_size) = d3d12_shared::create_shared_texture(
+                    device, label, width, height, format, usage,
+                )?;
 
                 let external = match ExternalTexture::import_win32_d3d12(
-                    cuda_ctx, shared_handle, alloc_size, width, height, array_fmt,
+                    cuda_ctx,
+                    shared_handle,
+                    alloc_size,
+                    width,
+                    height,
+                    array_fmt,
                 ) {
                     Ok(e) => e,
                     Err(e) => {
@@ -167,7 +183,11 @@ impl SharedTexture {
                     }
                 };
 
-                Ok(Self { texture: Arc::new(texture), external, shared_handle })
+                Ok(Self {
+                    texture: Arc::new(texture),
+                    external,
+                    shared_handle,
+                })
             }
             #[cfg(not(target_os = "windows"))]
             InteropTransport::D3D12Win32Handle => Err(CudaError::Import(
@@ -220,12 +240,12 @@ impl ExternalTexture {
     /// on Vulkan) and must stay valid for the duration of this call.
     #[cfg(target_os = "windows")]
     pub fn import_win32_d3d12(
-        cuda_ctx:   Arc<CudaContext>,
-        handle:     *mut std::ffi::c_void,
+        cuda_ctx: Arc<CudaContext>,
+        handle: *mut std::ffi::c_void,
         alloc_size: u64,
-        width:      u32,
-        height:     u32,
-        array_fmt:  CudaArrayFormat,
+        width: u32,
+        height: u32,
+        array_fmt: CudaArrayFormat,
     ) -> Result<Self, CudaError> {
         if handle.is_null() {
             return Err(CudaError::Import(
@@ -243,9 +263,12 @@ impl ExternalTexture {
             CudaExternalMemoryHandleDesc {
                 r#type: CU_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE,
                 handle: HandleUnion {
-                    win32: HandleWin32 { handle, name: std::ptr::null() },
+                    win32: HandleWin32 {
+                        handle,
+                        name: std::ptr::null(),
+                    },
                 },
-                size:  alloc_size,
+                size: alloc_size,
                 flags: CUDA_EXTERNAL_MEMORY_DEDICATED,
                 reserved: [0; 16],
             },
@@ -258,16 +281,15 @@ impl ExternalTexture {
     /// Shared tail of every import path: `cuImportExternalMemory` followed by
     /// mapping level 0 of a mipmapped array over the imported memory.
     fn import_desc(
-        cuda_ctx:  Arc<CudaContext>,
-        desc:      CudaExternalMemoryHandleDesc,
-        width:     u32,
-        height:    u32,
+        cuda_ctx: Arc<CudaContext>,
+        desc: CudaExternalMemoryHandleDesc,
+        width: u32,
+        height: u32,
         array_fmt: CudaArrayFormat,
     ) -> Result<Self, CudaError> {
         let mut ext_mem: CUexternalMemory = std::ptr::null_mut();
-        let ret = cuda_ctx.with_context(|_stream| unsafe {
-            cuImportExternalMemory(&mut ext_mem, &desc)
-        });
+        let ret =
+            cuda_ctx.with_context(|_stream| unsafe { cuImportExternalMemory(&mut ext_mem, &desc) });
         if ret != CUDA_SUCCESS {
             return Err(CudaError::Import(format!(
                 "cuImportExternalMemory failed: {}",
@@ -276,12 +298,12 @@ impl ExternalTexture {
         }
 
         let array_desc = CudaArray3DDescriptor {
-            width:        width as usize,
-            height:       height as usize,
-            depth:        0, // 2D
-            format:       array_fmt.format,
+            width: width as usize,
+            height: height as usize,
+            depth: 0, // 2D
+            format: array_fmt.format,
             num_channels: array_fmt.num_channels,
-            flags:        CUDA_ARRAY3D_SURFACE_LDST,
+            flags: CUDA_ARRAY3D_SURFACE_LDST,
         };
         let mipmap_desc = CudaExternalMemoryMipmappedArrayDesc {
             offset: 0,
@@ -294,7 +316,9 @@ impl ExternalTexture {
         let mut cuda_array: CUarray = std::ptr::null_mut();
         let ret = cuda_ctx.with_context(|_stream| unsafe {
             let r = cuExternalMemoryGetMappedMipmappedArray(&mut mipmap, ext_mem, &mipmap_desc);
-            if r != CUDA_SUCCESS { return r; }
+            if r != CUDA_SUCCESS {
+                return r;
+            }
             cuMipmappedArrayGetLevel(&mut cuda_array, mipmap, 0)
         });
         if ret != CUDA_SUCCESS {
@@ -302,12 +326,22 @@ impl ExternalTexture {
             return Err(CudaError::MapArray(format!(
                 "mapping the imported memory as a {}x{} CUDA array \
                  (format=0x{:x}, {} channel(s)) failed: {}",
-                width, height, array_fmt.format, array_fmt.num_channels,
+                width,
+                height,
+                array_fmt.format,
+                array_fmt.num_channels,
                 crate::interop::ffi::cuda_driver::cu_err_to_string(ret)
             )));
         }
 
-        Ok(Self { cuda_array, mipmap, ext_mem, width, height, cuda_ctx })
+        Ok(Self {
+            cuda_array,
+            mipmap,
+            ext_mem,
+            width,
+            height,
+            cuda_ctx,
+        })
     }
 
     pub fn cuda_array(&self) -> CUarray {
@@ -326,7 +360,7 @@ impl ExternalTexture {
     /// # Safety
     /// No CUDA work referencing `cuda_array()` may still be in flight.
     unsafe fn release(&mut self) {
-        let mipmap  = std::mem::replace(&mut self.mipmap, std::ptr::null_mut());
+        let mipmap = std::mem::replace(&mut self.mipmap, std::ptr::null_mut());
         let ext_mem = std::mem::replace(&mut self.ext_mem, std::ptr::null_mut());
         self.cuda_array = std::ptr::null_mut();
         if mipmap.is_null() && ext_mem.is_null() {
@@ -378,10 +412,10 @@ pub(crate) mod d3d12_shared {
     fn dxgi_format(format: wgpu::TextureFormat) -> Option<dxgiformat::DXGI_FORMAT> {
         use wgpu::TextureFormat as F;
         Some(match format {
-            F::R32Uint     => dxgiformat::DXGI_FORMAT_R32_UINT,
-            F::R8Unorm     => dxgiformat::DXGI_FORMAT_R8_UNORM,
-            F::Rg8Unorm    => dxgiformat::DXGI_FORMAT_R8G8_UNORM,
-            F::Rgba8Unorm  => dxgiformat::DXGI_FORMAT_R8G8B8A8_UNORM,
+            F::R32Uint => dxgiformat::DXGI_FORMAT_R32_UINT,
+            F::R8Unorm => dxgiformat::DXGI_FORMAT_R8_UNORM,
+            F::Rg8Unorm => dxgiformat::DXGI_FORMAT_R8G8_UNORM,
+            F::Rgba8Unorm => dxgiformat::DXGI_FORMAT_R8G8B8A8_UNORM,
             F::Rgba16Float => dxgiformat::DXGI_FORMAT_R16G16B16A16_FLOAT,
             _ => return None,
         })
@@ -420,11 +454,11 @@ pub(crate) mod d3d12_shared {
     /// caller owns the handle and must `close_handle` it once CUDA is finished.
     pub fn create_shared_texture(
         device: &GpuDevice,
-        label:  &'static str,
-        width:  u32,
+        label: &'static str,
+        width: u32,
         height: u32,
         format: wgpu::TextureFormat,
-        usage:  wgpu::TextureUsages,
+        usage: wgpu::TextureUsages,
     ) -> Result<(wgpu::Texture, *mut std::ffi::c_void, u64), CudaError> {
         let dxgi = dxgi_format(format).ok_or_else(|| {
             CudaError::Import(format!(
@@ -436,22 +470,25 @@ pub(crate) mod d3d12_shared {
         let raw_desc = d3d12_ty::D3D12_RESOURCE_DESC {
             Dimension: d3d12_ty::D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Alignment: 0,
-            Width:     width as u64,
-            Height:    height,
+            Width: width as u64,
+            Height: height,
             DepthOrArraySize: 1,
             MipLevels: 1,
-            Format:    dxgi,
-            SampleDesc: dxgitype::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Layout:    d3d12_ty::D3D12_TEXTURE_LAYOUT_UNKNOWN,
-            Flags:     resource_flags(usage),
+            Format: dxgi,
+            SampleDesc: dxgitype::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Layout: d3d12_ty::D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: resource_flags(usage),
         };
 
         let heap_props = d3d12_ty::D3D12_HEAP_PROPERTIES {
-            Type:                 d3d12_ty::D3D12_HEAP_TYPE_DEFAULT,
-            CPUPageProperty:      d3d12_ty::D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+            Type: d3d12_ty::D3D12_HEAP_TYPE_DEFAULT,
+            CPUPageProperty: d3d12_ty::D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
             MemoryPoolPreference: d3d12_ty::D3D12_MEMORY_POOL_UNKNOWN,
-            CreationNodeMask:     1,
-            VisibleNodeMask:      1,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
         };
 
         // Reach the raw ID3D12Device through wgpu's hal escape hatch, allocate the
@@ -529,7 +566,11 @@ pub(crate) mod d3d12_shared {
         // lifetime.  The descriptor must describe the resource we just made.
         let desc = wgpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -542,7 +583,11 @@ pub(crate) mod d3d12_shared {
                 resource,
                 format,
                 wgpu::TextureDimension::D2,
-                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
                 1, // mip_level_count
                 1, // sample_count
             );

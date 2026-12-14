@@ -40,15 +40,13 @@ use std::time::{Duration, Instant};
 
 use nexir::bench_media::{self, MediaClass};
 use nexir::colour::lut_parser::Lut3D;
-use nexir::io::decoder::Decoder;
-use nexir::io::demuxer::Demuxer;
-use nexir::export::job::{
-    AudioCodec, Container, CpuPreset, ExportJob, VideoCodec, VideoQuality,
-};
+use nexir::export::job::{AudioCodec, Container, CpuPreset, ExportJob, VideoCodec, VideoQuality};
 use nexir::interop::capability::InteropCapability;
 use nexir::interop::cuda_context::CudaContext;
 use nexir::interop::encode_interop::EncodeInterop;
 use nexir::interop::nv12_encode::Nv12EncodeNode;
+use nexir::io::decoder::Decoder;
+use nexir::io::demuxer::Demuxer;
 use nexir::profiling::{FrameProfile, PipelineStage, ProfilingSession, SystemMetrics};
 use nexir::render::compute::ComputePipelineCache;
 use nexir::render::device::GpuDevice;
@@ -57,8 +55,8 @@ use nexir::render::graph::RenderGraphCompiler;
 use nexir::render::nodes::chroma_key::ChromaKeyNode;
 use nexir::render::nodes::color_correction::{ColorCorrectionNode, ColorCorrectionParams};
 use nexir::render::nodes::composite::CompositeNode;
-use nexir::render::nodes::lut::LutNode;
 use nexir::render::nodes::fused_grade::{FusedGradeNode, FusedGradeParams};
+use nexir::render::nodes::lut::LutNode;
 use nexir::render::nodes::tonemap::{
     GamutConversion, InputTransferFn, ToneMapMode, ToneMapNode, ToneMapPushConstants,
 };
@@ -178,7 +176,8 @@ struct BenchmarkConfig {
 impl BenchmarkConfig {
     /// Distinct sources, clamped to something buildable.
     fn source_count(&self) -> usize {
-        self.distinct_sources.clamp(1, self.complexity.layer_count())
+        self.distinct_sources
+            .clamp(1, self.complexity.layer_count())
     }
 }
 
@@ -778,7 +777,9 @@ fn retire_frame(
         if let [begin, end, ..] = ticks[..] {
             profile.record_gpu(
                 PipelineStage::Composite,
-                std::time::Duration::from_nanos((end.saturating_sub(begin) as f64 * period_ns) as u64),
+                std::time::Duration::from_nanos(
+                    (end.saturating_sub(begin) as f64 * period_ns) as u64,
+                ),
             );
             if let Some(prev_end) = *last_graph_end_tick {
                 // `saturating_sub` guards the one case that would otherwise print
@@ -886,7 +887,11 @@ fn print_pool_stats(pool: nexir::render::resource::PoolStats) {
 /// frame removes residency rather than allocations: nothing in the frame's recording
 /// gets shorter. Quoting it as a speed-up would be the mistake gotcha 9 exists to
 /// prevent.
-fn print_lifetime_bounds(graph: &nexir::render::graph::CompiledGraph, canvas_w: u32, canvas_h: u32) {
+fn print_lifetime_bounds(
+    graph: &nexir::render::graph::CompiledGraph,
+    canvas_w: u32,
+    canvas_h: u32,
+) {
     let (held, ideal) = graph.lifetime_bounds();
     let save = held.saturating_sub(ideal);
     // One canvas-sized RGBA16Float texture, which is what the Heavy graph's buckets
@@ -970,9 +975,7 @@ fn gpu_lookahead_for(pipeline_depth: usize) -> usize {
         .map(|n| n.min(derived))
         .unwrap_or(derived);
     if chosen != derived {
-        println!(
-            "    Pipeline: {chosen} frame(s) outstanding (overridden from {derived})"
-        );
+        println!("    Pipeline: {chosen} frame(s) outstanding (overridden from {derived})");
     }
     chosen
 }
@@ -985,10 +988,7 @@ fn gpu_lookahead_for(pipeline_depth: usize) -> usize {
 /// rather than a fabricated number, which is if anything harder to catch than the
 /// hardcoded `gpu_utilization: 88.5` gotcha 9 was written for. A row must measure
 /// the workload it names or not exist.
-fn run_benchmark(
-    device: &Arc<GpuDevice>,
-    config: &BenchmarkConfig,
-) -> Result<BenchRun, Skipped> {
+fn run_benchmark(device: &Arc<GpuDevice>, config: &BenchmarkConfig) -> Result<BenchRun, Skipped> {
     match config.source {
         WorkloadSource::Synthetic => run_synthetic_benchmark(device, config),
         WorkloadSource::RealMedia4K60(decode_path) => {
@@ -1105,12 +1105,7 @@ fn run_synthetic_benchmark(
                 params.saturation = 1.05 + 0.02 * (i as f32);
 
                 compiler.add_node(Box::new(ColorCorrectionNode::new(
-                    device,
-                    &shaders,
-                    &compute,
-                    rgb_id,
-                    cc_id,
-                    params,
+                    device, &shaders, &compute, rgb_id, cc_id, params,
                 )));
 
                 final_composite_inputs.push(cc_id);
@@ -1543,8 +1538,7 @@ fn run_synthetic_benchmark(
             // mutably while `uploaders` is borrowed.
             #[allow(clippy::needless_range_loop)]
             for up_i in 0..uploaders.len() {
-                let (node_idx, source_idx) =
-                    (uploaders[up_i].node_idx, uploaders[up_i].source_idx);
+                let (node_idx, source_idx) = (uploaders[up_i].node_idx, uploaders[up_i].source_idx);
                 let frame_bytes =
                     &nv12_frames[(f + source_phase_offset(source_idx)) % PATTERN_FRAMES];
                 if let Some(u) = graph.nodes_mut()[node_idx]
@@ -1582,18 +1576,16 @@ fn run_synthetic_benchmark(
                  {} distinct source(s))",
                 match upload_mechanism {
                     nexir::render::nodes::yuv_upload::UploadPath::WriteTexture =>
-                        "write_texture direct to texture (wgpu re-strides internally)"
-                            .to_string(),
-                    nexir::render::nodes::yuv_upload::UploadPath::StagingBuffer =>
-                        format!(
-                            "write_buffer staging, {}",
-                            if upload_cost.contiguous {
-                                "contiguous — source rows already at the staging stride, \
+                        "write_texture direct to texture (wgpu re-strides internally)".to_string(),
+                    nexir::render::nodes::yuv_upload::UploadPath::StagingBuffer => format!(
+                        "write_buffer staging, {}",
+                        if upload_cost.contiguous {
+                            "contiguous — source rows already at the staging stride, \
                                  no repack"
-                            } else {
-                                "re-strided — rows repacked into reused scratch"
-                            }
-                        ),
+                        } else {
+                            "re-strided — rows repacked into reused scratch"
+                        }
+                    ),
                     // Unreachable in practice: `YuvUploadNode::new_with_layout`
                     // resolves `Auto` from its own dimensions, so a live node never
                     // reports it. Printed rather than `unreachable!()` because a
@@ -1636,18 +1628,13 @@ fn run_synthetic_benchmark(
                     // a stride disagreement is a silent hue shift.
                     let pitch = interop.pitch();
                     let nv12_buffer = interop.nv12_buffer_for_slot(slot);
-                    graph.execute_with_callback(
-                        &mut encoder,
-                        device,
-                        &frame_state,
-                        |enc, ctx| {
-                            let in_view = ctx
-                                .get(ResourceId::FINAL_COLOR)
-                                .texture
-                                .create_view(&wgpu::TextureViewDescriptor::default());
-                            nv12.record(enc, device, &in_view, nv12_buffer, pitch);
-                        },
-                    );
+                    graph.execute_with_callback(&mut encoder, device, &frame_state, |enc, ctx| {
+                        let in_view = ctx
+                            .get(ResourceId::FINAL_COLOR)
+                            .texture
+                            .create_view(&wgpu::TextureViewDescriptor::default());
+                        nv12.record(enc, device, &in_view, nv12_buffer, pitch);
+                    });
                 }
                 (None, Some(buf)) => {
                     graph.execute_with_callback(&mut encoder, device, &frame_state, |enc, ctx| {
@@ -2097,18 +2084,14 @@ fn run_real_media_benchmark(
                     // computation here — gotcha 6.
                     let pitch = enc_session.pitch();
                     let nv12_buffer = enc_session.nv12_buffer_for_slot(slot);
-                    g.graph.execute_with_callback(
-                        &mut encoder,
-                        device,
-                        &frame,
-                        |enc, ctx| {
+                    g.graph
+                        .execute_with_callback(&mut encoder, device, &frame, |enc, ctx| {
                             let in_view = ctx
                                 .get(ResourceId::FINAL_COLOR)
                                 .texture
                                 .create_view(&wgpu::TextureViewDescriptor::default());
                             nv12.record(enc, device, &in_view, nv12_buffer, pitch);
-                        },
-                    );
+                        });
                 }
                 None => g.graph.execute(&mut encoder, device, &frame),
             }
@@ -2119,18 +2102,14 @@ fn run_real_media_benchmark(
                 Some((enc_session, nv12, slot)) => {
                     let pitch = enc_session.pitch();
                     let nv12_buffer = enc_session.nv12_buffer_for_slot(slot);
-                    g.graph.execute_with_callback(
-                        &mut encoder,
-                        device,
-                        &frame,
-                        |enc, ctx| {
+                    g.graph
+                        .execute_with_callback(&mut encoder, device, &frame, |enc, ctx| {
                             let in_view = ctx
                                 .get(ResourceId::FINAL_COLOR)
                                 .texture
                                 .create_view(&wgpu::TextureViewDescriptor::default());
                             nv12.record(enc, device, &in_view, nv12_buffer, pitch);
-                        },
-                    );
+                        });
                 }
                 None => g.graph.execute(&mut encoder, device, &frame),
             }
@@ -2634,7 +2613,9 @@ fn print_real_media_provenance(p: &RealMediaProvenance) {
                  ms, transfer sync {sync:.3} ms",
                 s.copy.calls
             ),
-            None => println!("             copies 0: no device→array copy ran, so its phases are n/a"),
+            None => {
+                println!("             copies 0: no device→array copy ran, so its phases are n/a")
+            }
         }
         // Per source, for the same reason `--interop` prints it: a registry-wide
         // decode mean of 6 ms is equally consistent with four sources at 1.5 ms and
@@ -2750,7 +2731,10 @@ impl PassReading {
 /// frame is then transferred to host memory, which is precisely the CPU
 /// round-trip Task G2 is about. Forcing `open_sw` here would report a cost no
 /// user pays.
-fn media_decode_pass(path: &Path, max_frames: usize) -> Result<(PassReading, DecodedCache), String> {
+fn media_decode_pass(
+    path: &Path,
+    max_frames: usize,
+) -> Result<(PassReading, DecodedCache), String> {
     let mut demuxer = Demuxer::open(path).map_err(|e| format!("Demuxer::open failed: {e:?}"))?;
     let stream = demuxer
         .video_stream
@@ -3698,7 +3682,10 @@ fn print_node_timings(
                 _ => "",
             },
         );
-        if spread.map(|s| s > NODE_INSTANCE_SPREAD_WARN).unwrap_or(false) {
+        if spread
+            .map(|s| s > NODE_INSTANCE_SPREAD_WARN)
+            .unwrap_or(false)
+        {
             uneven.push(r);
         }
         debug_assert!(r.samples >= r.per_frame);
@@ -4516,7 +4503,10 @@ fn run_export_profile(device: &Arc<GpuDevice>) -> bool {
     }
 
     if !skipped.is_empty() {
-        println!("{} class(es) did NOT produce a verified export:", skipped.len());
+        println!(
+            "{} class(es) did NOT produce a verified export:",
+            skipped.len()
+        );
         for (label, why) in &skipped {
             println!("  - {label}\n      {why}");
         }
@@ -4657,7 +4647,9 @@ fn align_samples(
             let Some((_, other)) = cpu.iter().find(|(i, _)| *i as i64 == want) else {
                 continue;
             };
-            let Some(d) = sample.max_delta(other) else { continue };
+            let Some(d) = sample.max_delta(other) else {
+                continue;
+            };
             worst = Some(worst.map_or(d, |w: u8| w.max(d)));
         }
         let Some(worst) = worst else { continue };
@@ -4665,7 +4657,11 @@ fn align_samples(
             aligned = Some(worst);
         }
         if best.as_ref().is_none_or(|b| worst < b.delta) {
-            best = Some(SampleAlignment { offset, delta: worst, delta_aligned: worst });
+            best = Some(SampleAlignment {
+                offset,
+                delta: worst,
+                delta_aligned: worst,
+            });
         }
     }
     let mut best = best?;
@@ -4924,7 +4920,12 @@ impl SampleReadbackNode {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         }));
-        Self { buf, width, height, stride }
+        Self {
+            buf,
+            width,
+            height,
+            stride,
+        }
     }
 
     /// A second node writing into the SAME buffer, for handing to a graph.
@@ -5060,19 +5061,19 @@ fn read_frame_sample(
     }
     node.buf.unmap();
     if let Some(path) = dump {
-        match image::save_buffer(
-            path,
-            &rgb8,
-            node.width,
-            node.height,
-            image::ColorType::Rgb8,
-        ) {
+        match image::save_buffer(path, &rgb8, node.width, node.height, image::ColorType::Rgb8) {
             Ok(()) => println!("               dumped {}", path.display()),
-            Err(e) => println!("               WARNING: could not write {}: {e}", path.display()),
+            Err(e) => println!(
+                "               WARNING: could not write {}: {e}",
+                path.display()
+            ),
         }
     }
     let n = grid.len().max(1) as f64;
-    Some(FrameSample { grid, mean_luma: luma_sum / n })
+    Some(FrameSample {
+        grid,
+        mean_luma: luma_sum / n,
+    })
 }
 
 /// What one arm of one class measured. Every field timed or counted.
@@ -5155,8 +5156,7 @@ impl InteropReading {
     }
 
     fn schedule_ms(&self) -> Option<f64> {
-        (self.frames > 0)
-            .then(|| self.schedule_total.as_secs_f64() * 1000.0 / self.frames as f64)
+        (self.frames > 0).then(|| self.schedule_total.as_secs_f64() * 1000.0 / self.frames as f64)
     }
 
     /// Mean upload time per frame, or `None` before any frame.
@@ -5253,8 +5253,8 @@ fn run_interop_pass(
     // The pts of frame `i`, in the project timebase. Quantised by the scheduler
     // itself, so this only has to be monotonic and on the frame grid.
     let pts_of = |i: usize| -> i64 { nexir::timeline::rational::frame_to_pts(i as i64, fps, tb) };
-    let available = (nexir::timeline::rational::pts_to_frame(duration_pts, fps, tb) as usize)
-        .saturating_sub(1);
+    let available =
+        (nexir::timeline::rational::pts_to_frame(duration_pts, fps, tb) as usize).saturating_sub(1);
     if available == 0 {
         return Err("the input decodes to no frames".to_string());
     }
@@ -5674,9 +5674,9 @@ fn print_interop_detail(r: &InteropReading) {
                  {issue:.3} ms, transfer sync {sync:.3} ms",
                 s.copy.calls,
             ),
-            None => println!(
-                "               copies 0: no device→array copy ran, so its phases are n/a"
-            ),
+            None => {
+                println!("               copies 0: no device→array copy ran, so its phases are n/a")
+            }
         }
         // AND WHAT IS LEFT, which is the figure the grain row turns on: everything in
         // `decode_into_target` that is NOT our three copy phases and not the
@@ -5849,9 +5849,16 @@ fn run_interop_class(
         // construction; the check in the caller is the backstop.
         let mut cap = frames;
         for path in [DecodePath::Interop, DecodePath::Cpu] {
-            let reading =
-                run_interop_pass(device, inputs, label, path, GraphChain::Simple, capability, cap)
-                    .map_err(|why| format!("{} arm: {why}", path.label()))?;
+            let reading = run_interop_pass(
+                device,
+                inputs,
+                label,
+                path,
+                GraphChain::Simple,
+                capability,
+                cap,
+            )
+            .map_err(|why| format!("{} arm: {why}", path.label()))?;
             print_interop_detail(&reading);
             match path {
                 DecodePath::Interop => {
@@ -5916,7 +5923,11 @@ fn run_interop_profile(device: &Arc<GpuDevice>) -> bool {
     let capability = InteropCapability::probe(device);
     println!(
         "CUDA interop   : {} (transport={:?}, driver {})",
-        if capability.is_available() { "available" } else { "UNAVAILABLE" },
+        if capability.is_available() {
+            "available"
+        } else {
+            "UNAVAILABLE"
+        },
         capability.transport,
         if capability.driver_version.is_empty() {
             "n/a"
@@ -5942,7 +5953,10 @@ fn run_interop_profile(device: &Arc<GpuDevice>) -> bool {
             return false;
         }
     };
-    println!("Fixture dir    : {}\n", bench_media::fixture_dir().display());
+    println!(
+        "Fixture dir    : {}\n",
+        bench_media::fixture_dir().display()
+    );
 
     let repeats: usize = std::env::var("NEXIR_BENCH_REPEATS")
         .ok()
@@ -6078,7 +6092,10 @@ fn interop_dump_dir() -> Option<std::path::PathBuf> {
     match std::fs::create_dir_all(&dir) {
         Ok(()) => Some(dir),
         Err(e) => {
-            println!("    WARNING: could not create {} ({e}); no frames dumped", dir.display());
+            println!(
+                "    WARNING: could not create {} ({e}); no frames dumped",
+                dir.display()
+            );
             None
         }
     }
@@ -6124,8 +6141,18 @@ fn print_interop_summary(rows: &[InteropRow], repeats: usize, frames: usize) {
     println!("------------------------------------------------------------------------");
     println!(
         "{:<16} {:>11} {:>2} {:>4} {:>10} {:>7} {:>10} {:>7} {:>7} {:>4} {:>9} {:>6}",
-        "Class", "Geometry", "S", "f", "interop", "spread", "cpu", "spread", "gain", "tgt",
-        "VRAM", "Δpx"
+        "Class",
+        "Geometry",
+        "S",
+        "f",
+        "interop",
+        "spread",
+        "cpu",
+        "spread",
+        "gain",
+        "tgt",
+        "VRAM",
+        "Δpx"
     );
     for row in rows {
         let (i_ms, i_spread) = median_spread(&row.interop);
@@ -6148,11 +6175,18 @@ fn print_interop_summary(rows: &[InteropRow], repeats: usize, frames: usize) {
             format!("{}x{}", row.width, row.height),
             row.sources,
             row.interop.last().map(|r| r.frames).unwrap_or(0),
-            i_ms.map(|v| format!("{v:.2}")).unwrap_or_else(|| "n/a".into()),
-            i_spread.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "n/a".into()),
-            c_ms.map(|v| format!("{v:.2}")).unwrap_or_else(|| "n/a".into()),
-            c_spread.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "n/a".into()),
-            gain.map(|v| format!("{v:.2}x")).unwrap_or_else(|| "n/a".into()),
+            i_ms.map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "n/a".into()),
+            i_spread
+                .map(|v| format!("{v:.0}%"))
+                .unwrap_or_else(|| "n/a".into()),
+            c_ms.map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "n/a".into()),
+            c_spread
+                .map(|v| format!("{v:.0}%"))
+                .unwrap_or_else(|| "n/a".into()),
+            gain.map(|v| format!("{v:.2}x"))
+                .unwrap_or_else(|| "n/a".into()),
             row.interop.last().map(|r| r.live_targets).unwrap_or(0),
             // Counted from the targets, not `tgt * a constant` — G2f.2.
             row.interop
@@ -6196,7 +6230,9 @@ fn print_interop_verdicts(rows: &[InteropRow]) {
     const PIXEL_TOLERANCE: u8 = 8;
 
     for row in rows {
-        let Some(last) = row.interop.last() else { continue };
+        let Some(last) = row.interop.last() else {
+            continue;
+        };
         let bytes = last.upload_bytes_per_frame().unwrap_or(f64::NAN);
 
         // 1. Upload bytes gone, and a target actually allocated.
@@ -6814,7 +6850,11 @@ fn main() {
     let capability = InteropCapability::probe(&device);
     println!(
         "CUDA interop   : {} (transport={:?})",
-        if capability.is_available() { "available" } else { "UNAVAILABLE" },
+        if capability.is_available() {
+            "available"
+        } else {
+            "UNAVAILABLE"
+        },
         capability.transport
     );
     println!(
@@ -6938,10 +6978,7 @@ fn main() {
                     if frame_dump_rows().is_some() || frame_csv_path(number, r + 1).is_some() {
                         let frames = session.frames_snapshot();
                         if let Some(worst) = frame_dump_rows() {
-                            println!(
-                                "{}",
-                                nexir::profiling::format_frame_dump(&frames, worst)
-                            );
+                            println!("{}", nexir::profiling::format_frame_dump(&frames, worst));
                         }
                         if let Some(path) = frame_csv_path(number, r + 1) {
                             write_frame_csv(&path, &frames);
@@ -7040,7 +7077,11 @@ fn main() {
     if skipped.is_empty() {
         println!("All benchmarks ran.\n");
     } else {
-        println!("{} of {} benchmarks did NOT run:", skipped.len(), BENCHMARKS.len());
+        println!(
+            "{} of {} benchmarks did NOT run:",
+            skipped.len(),
+            BENCHMARKS.len()
+        );
         for (name, reason) in &skipped {
             println!("  - {name}\n      {reason}");
         }

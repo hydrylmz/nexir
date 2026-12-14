@@ -303,9 +303,7 @@ mod tests {
         sample_rate: f64,
     ) -> (Vec<f32>, Vec<f32>) {
         let samples = (0..frames)
-            .map(|n| {
-                (amplitude * (2.0 * PI * frequency_hz * n as f64 / sample_rate).sin()) as f32
-            })
+            .map(|n| (amplitude * (2.0 * PI * frequency_hz * n as f64 / sample_rate).sin()) as f32)
             .collect::<Vec<_>>();
         (samples.clone(), samples)
     }
@@ -331,7 +329,10 @@ mod tests {
             assert!((taps.phase_sum(phase) - 1.0).abs() < 1e-6);
         }
         let (left, right) = near_nyquist_sine(17_000.0, 0.93, 257, 48_000.0);
-        let sample_peak = left.iter().chain(&right).fold(0.0_f32, |p, s| p.max(s.abs()));
+        let sample_peak = left
+            .iter()
+            .chain(&right)
+            .fold(0.0_f32, |p, s| p.max(s.abs()));
         let true_peak = measure_true_peak_4x(&left, &right);
         assert!(true_peak > sample_peak + 1e-3);
     }
@@ -350,8 +351,10 @@ mod tests {
         for frequency in [10_000.0, 14_000.0, 17_000.0, 20_000.0, 22_000.0] {
             for phase in [0.0, 0.37, 1.13] {
                 let (left, right) = sine_with_phase(frequency, phase, 0.9, 257);
-                let sample_peak =
-                    left.iter().chain(&right).fold(0.0_f32, |p, s| p.max(s.abs()));
+                let sample_peak = left
+                    .iter()
+                    .chain(&right)
+                    .fold(0.0_f32, |p, s| p.max(s.abs()));
                 let true_peak = measure_true_peak_4x(&left, &right);
                 assert!(true_peak.is_finite());
                 assert!(
@@ -483,7 +486,10 @@ mod tests {
             let mut silence_right = [0.0_f32];
             limiter.process(&mut silence_left, &mut silence_right);
             let now = limiter.gain_reduction_db();
-            assert!(now >= previous - 1e-6, "release moved backwards: {now} < {previous}");
+            assert!(
+                now >= previous - 1e-6,
+                "release moved backwards: {now} < {previous}"
+            );
             previous = now;
         }
         assert!(previous > attacked + 1.0);
@@ -531,7 +537,12 @@ mod tests {
         let mut whole_right = source_right.clone();
         let mut split_left = source_left;
         let mut split_right = source_right;
-        process_repeated(&mut prepared_default(), &mut whole_left, &mut whole_right, &[2_048]);
+        process_repeated(
+            &mut prepared_default(),
+            &mut whole_left,
+            &mut whole_right,
+            &[2_048],
+        );
         process_repeated(
             &mut prepared_default(),
             &mut split_left,

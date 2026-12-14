@@ -50,7 +50,7 @@ mod shared_buffer {
     /// the device are gone would let the next test push the context while this
     /// one's teardown is still calling into the driver.
     struct Harness {
-        device:   GpuDevice,
+        device: GpuDevice,
         cuda_ctx: Arc<CudaContext>,
         transport: InteropTransport,
         _cuda_guard: std::sync::MutexGuard<'static, ()>,
@@ -111,7 +111,12 @@ mod shared_buffer {
             None => return bail("a CUDA context could not be created".into()),
         };
 
-        Some(Harness { device, cuda_ctx, transport: capability.transport, _cuda_guard: cuda_guard })
+        Some(Harness {
+            device,
+            cuda_ctx,
+            transport: capability.transport,
+            _cuda_guard: cuda_guard,
+        })
     }
 
     fn info(matrix: MatrixCoefficients, range: ColorRange) -> ColorInfo {
@@ -172,11 +177,12 @@ mod shared_buffer {
     /// no `Debug` (printing a raw device pointer and an NT handle in a log is not
     /// useful and invites treating them as stable identifiers).  So unwrap the
     /// error side by hand.
-    fn expect_err(result: Result<SharedBuffer, crate::interop::cuda_context::CudaError>, what: &str)
-        -> crate::interop::cuda_context::CudaError
-    {
+    fn expect_err(
+        result: Result<SharedBuffer, crate::interop::cuda_context::CudaError>,
+        what: &str,
+    ) -> crate::interop::cuda_context::CudaError {
         match result {
-            Ok(_)  => panic!("{what}"),
+            Ok(_) => panic!("{what}"),
             Err(e) => e,
         }
     }
@@ -192,13 +198,21 @@ mod shared_buffer {
     /// Report the first mismatch rather than just the count: "differ at 40960" is
     /// a plane offset and names the bug, where "8192 bytes differ" does not.
     fn assert_bytes_eq(got: &[u8], want: &[u8], what: &str) {
-        assert_eq!(got.len(), want.len(), "{what}: length {} != {}", got.len(), want.len());
+        assert_eq!(
+            got.len(),
+            want.len(),
+            "{what}: length {} != {}",
+            got.len(),
+            want.len()
+        );
         if let Some(i) = (0..got.len()).find(|&i| got[i] != want[i]) {
             let differing = (0..got.len()).filter(|&i| got[i] != want[i]).count();
             panic!(
                 "{what}: {differing}/{} bytes differ; first at offset {i} \
                  (got 0x{:02X}, expected 0x{:02X})",
-                got.len(), got[i], want[i]
+                got.len(),
+                got[i],
+                want[i]
             );
         }
     }
@@ -228,13 +242,18 @@ mod shared_buffer {
         .expect("SharedBuffer::new failed on a host that reported D3D12 CUDA interop");
 
         assert_eq!(
-            shared.buffer.size(), PROBE_SIZE,
+            shared.buffer.size(),
+            PROBE_SIZE,
             "the wgpu buffer must report the LOGICAL size, not D3D12's padded \
              allocation — anything larger lets a shader write bytes CUDA never mapped"
         );
-        assert_eq!(shared.external.size, PROBE_SIZE, "the CUDA mapping covers the logical size");
+        assert_eq!(
+            shared.external.size, PROBE_SIZE,
+            "the CUDA mapping covers the logical size"
+        );
         assert_ne!(
-            shared.external.device_ptr(), 0,
+            shared.external.device_ptr(),
+            0,
             "cuExternalMemoryGetMappedBuffer returned a null device pointer"
         );
     }
@@ -321,7 +340,8 @@ mod shared_buffer {
         let b = make("shared_buffer distinct b");
 
         assert_ne!(
-            a.external.device_ptr(), b.external.device_ptr(),
+            a.external.device_ptr(),
+            b.external.device_ptr(),
             "two live shared buffers were mapped to the same device pointer"
         );
 
@@ -330,8 +350,16 @@ mod shared_buffer {
         write_via_wgpu(&h.device, &a.buffer, &pa);
         write_via_wgpu(&h.device, &b.buffer, &pb);
 
-        assert_bytes_eq(&a.external.read_to_host().unwrap(), &pa, "buffer a's own bytes");
-        assert_bytes_eq(&b.external.read_to_host().unwrap(), &pb, "buffer b's own bytes");
+        assert_bytes_eq(
+            &a.external.read_to_host().unwrap(),
+            &pa,
+            "buffer a's own bytes",
+        );
+        assert_bytes_eq(
+            &b.external.read_to_host().unwrap(),
+            &pb,
+            "buffer b's own bytes",
+        );
     }
 
     /// The real thing: `Nv12EncodeNode` writes NV12 into a shared buffer, and CUDA
@@ -353,27 +381,43 @@ mod shared_buffer {
         // C probe used against NVENC.
         const PITCH: u32 = 320;
         let size = Nv12EncodeNode::buffer_size(H, PITCH);
-        assert_eq!(size, PROBE_SIZE, "test bug: 320x128x1.5 should be {PROBE_SIZE}");
+        assert_eq!(
+            size, PROBE_SIZE,
+            "test bug: 320x128x1.5 should be {PROBE_SIZE}"
+        );
 
         let color = info(MatrixCoefficients::Bt709, ColorRange::Limited);
 
         // Four vertical bars, matching nvchk/nv12_probe.c's pattern.
-        let bars: [(f32, f32, f32); 4] =
-            [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 1.0)];
-        let expected: [[u8; 3]; 4] =
-            [[63, 102, 240], [173, 42, 26], [32, 240, 118], [235, 128, 128]];
+        let bars: [(f32, f32, f32); 4] = [
+            (1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (1.0, 1.0, 1.0),
+        ];
+        let expected: [[u8; 3]; 4] = [
+            [63, 102, 240],
+            [173, 42, 26],
+            [32, 240, 118],
+            [235, 128, 128],
+        ];
 
         let reference = RgbToYuv::new(color, W, H);
         for (i, rgb) in bars.iter().enumerate() {
             assert_eq!(
-                reference.apply_u8(rgb.0, rgb.1, rgb.2), expected[i],
+                reference.apply_u8(rgb.0, rgb.1, rgb.2),
+                expected[i],
                 "bar {i}: the CPU reference disagrees with the hardware-verified codes"
             );
         }
 
         let in_texture = h.device.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shared_buffer nv12 input"),
-            size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: W,
+                height: H,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -404,7 +448,11 @@ mod shared_buffer {
                 bytes_per_row: Some(W * 8),
                 rows_per_image: Some(H),
             },
-            wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: W,
+                height: H,
+                depth_or_array_layers: 1,
+            },
         );
 
         let shared = SharedBuffer::new(
@@ -469,11 +517,14 @@ mod shared_buffer {
             let off = chroma_base + (cy * PITCH + cx * 2) as usize;
             let (cb, cr) = (nv12[off], nv12[off + 1]);
             assert_eq!(
-                (cb, cr), (want[1], want[2]),
+                (cb, cr),
+                (want[1], want[2]),
                 "bar {i} chroma at ({cx},{cy}) read through CUDA is ({cb},{cr}), \
                  expected ({},{}) — a chroma plane at width*height instead of \
                  pitch*height lands {} bytes early",
-                want[1], want[2], (PITCH - W) * H
+                want[1],
+                want[2],
+                (PITCH - W) * H
             );
         }
 
@@ -577,7 +628,10 @@ mod shared_buffer {
         let Some(h) = harness() else { return };
 
         for (transport, expect) in [
-            (InteropTransport::VulkanOpaqueFd, "VK_KHR_external_memory_fd"),
+            (
+                InteropTransport::VulkanOpaqueFd,
+                "VK_KHR_external_memory_fd",
+            ),
             (InteropTransport::None, "No interop transport"),
         ] {
             let err = expect_err(

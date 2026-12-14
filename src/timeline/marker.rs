@@ -32,7 +32,13 @@ impl MarkerList {
         }
     }
 
-    pub fn add(&mut self, pts: i64, name: String, color: [f32; 4], duration_pts: Option<i64>) -> u32 {
+    pub fn add(
+        &mut self,
+        pts: i64,
+        name: String,
+        color: [f32; 4],
+        duration_pts: Option<i64>,
+    ) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
         self.markers.push(TimelineMarker {

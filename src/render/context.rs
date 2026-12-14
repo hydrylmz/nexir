@@ -39,12 +39,15 @@ impl RenderContext {
     /// Panics if `id` was not declared by any node's declare_resources(), or was
     /// declared as an import and the frame bound nothing to it.
     pub fn get(&self, id: ResourceId) -> ResolvedResource<'_> {
-        self.try_get(id).unwrap_or_else(|| panic!("Resource {:?} not found in context", id))
+        self.try_get(id)
+            .unwrap_or_else(|| panic!("Resource {:?} not found in context", id))
     }
 
     /// Check if a resource was allocated (safe alternative to get()).
     pub fn contains(&self, id: ResourceId) -> bool {
-        self.resources.get(id.0 as usize).is_some_and(|opt| opt.is_some())
+        self.resources
+            .get(id.0 as usize)
+            .is_some_and(|opt| opt.is_some())
     }
 
     /// Try to get a resolved resource
@@ -113,11 +116,7 @@ pub fn empty_slots(len: usize) -> Vec<Option<GraphResource>> {
 /// [`crate::render::resource::ResourceBuilder::import`] records a read — so a short
 /// vector means the caller built the slots by hand and the alternative is an import
 /// that silently never binds.
-pub fn bind_import(
-    slots: &mut [Option<GraphResource>],
-    id: ResourceId,
-    texture: &ImportedTexture,
-) {
+pub fn bind_import(slots: &mut [Option<GraphResource>], id: ResourceId, texture: &ImportedTexture) {
     let len = slots.len();
     let slot = slots.get_mut(id.0 as usize).unwrap_or_else(|| {
         panic!("no slot for imported resource {id:?}: the context has {len} slot(s)")

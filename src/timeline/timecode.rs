@@ -41,7 +41,8 @@ impl Timecode {
         let fps_f64 = frame_rate.as_f64();
         let fps_nominal = fps_f64.round() as u64;
 
-        let is_drop_frame = (frame_rate == Rational::FPS_29_97) || (frame_rate == Rational::FPS_59_94);
+        let is_drop_frame =
+            (frame_rate == Rational::FPS_29_97) || (frame_rate == Rational::FPS_59_94);
 
         if is_drop_frame && fps_nominal == 30 {
             // NTSC 29.97 Drop-Frame: Drop 2 frames every minute except every 10th minute
@@ -53,7 +54,8 @@ impl Timecode {
             let m = frame_number % frames_per_10min;
 
             if m > drop_frames {
-                frame_number += drop_frames * 9 * d + drop_frames * ((m - drop_frames) / frames_per_min);
+                frame_number +=
+                    drop_frames * 9 * d + drop_frames * ((m - drop_frames) / frames_per_min);
             } else {
                 frame_number += drop_frames * 9 * d;
             }
@@ -89,9 +91,10 @@ impl Timecode {
         if self.is_drop_frame && fps_nominal == 30 {
             let total_minutes = self.hours as u64 * 60 + self.minutes as u64;
             let drop_frames = 2u64;
-            let frame_number = (self.hours as u64 * 3600 + self.minutes as u64 * 60 + self.seconds as u64) * 30
-                + self.frames as u64
-                - drop_frames * (total_minutes - total_minutes / 10);
+            let frame_number =
+                (self.hours as u64 * 3600 + self.minutes as u64 * 60 + self.seconds as u64) * 30
+                    + self.frames as u64
+                    - drop_frames * (total_minutes - total_minutes / 10);
             return frame_number;
         }
 
@@ -120,10 +123,18 @@ impl Timecode {
             return Err(TimecodeError::InvalidFormat);
         }
 
-        let hours: u32 = s[0..2].parse().map_err(|_| TimecodeError::InvalidComponents)?;
-        let minutes: u32 = s[3..5].parse().map_err(|_| TimecodeError::InvalidComponents)?;
-        let seconds: u32 = s[6..8].parse().map_err(|_| TimecodeError::InvalidComponents)?;
-        let frames: u32 = s[9..11].parse().map_err(|_| TimecodeError::InvalidComponents)?;
+        let hours: u32 = s[0..2]
+            .parse()
+            .map_err(|_| TimecodeError::InvalidComponents)?;
+        let minutes: u32 = s[3..5]
+            .parse()
+            .map_err(|_| TimecodeError::InvalidComponents)?;
+        let seconds: u32 = s[6..8]
+            .parse()
+            .map_err(|_| TimecodeError::InvalidComponents)?;
+        let frames: u32 = s[9..11]
+            .parse()
+            .map_err(|_| TimecodeError::InvalidComponents)?;
 
         if minutes >= 60 || seconds >= 60 {
             return Err(TimecodeError::InvalidComponents);
@@ -166,7 +177,10 @@ mod tests {
     #[test]
     fn test_timecode_pts_roundtrip() {
         let fps = Rational::FPS_30;
-        let tb = Rational { num: 1, den: 90_000 };
+        let tb = Rational {
+            num: 1,
+            den: 90_000,
+        };
 
         // 1 hour 0 seconds at 30 FPS = 108,000 frames = 324,000,000 PTS
         let pts = 324_000_000i64;

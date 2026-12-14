@@ -52,7 +52,10 @@ mod media_compat {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    const TB: Rational = Rational { num: 1, den: 90_000 };
+    const TB: Rational = Rational {
+        num: 1,
+        den: 90_000,
+    };
 
     /// Fixture geometry. Small and even so 4:2:0 chroma is legal and every
     /// encode finishes in well under a second.
@@ -90,57 +93,89 @@ mod media_compat {
     const FIXTURES: &[Fixture] = &[
         Fixture {
             label: "h264_mp4",
-            ext:   "mp4",
-            args:  &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20"],
-            why:   "the baseline: 4:2:0 8-bit in the commonest container",
+            ext: "mp4",
+            args: &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20"],
+            why: "the baseline: 4:2:0 8-bit in the commonest container",
         },
         Fixture {
             label: "h264_mov",
-            ext:   "mov",
-            args:  &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20"],
-            why:   "same bitstream, QuickTime container — a different demuxer",
+            ext: "mov",
+            args: &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20"],
+            why: "same bitstream, QuickTime container — a different demuxer",
         },
         Fixture {
             label: "h264_mkv",
-            ext:   "mkv",
-            args:  &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20"],
-            why:   "same bitstream, Matroska — timestamps in ms, not 90 kHz",
+            ext: "mkv",
+            args: &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20"],
+            why: "same bitstream, Matroska — timestamps in ms, not 90 kHz",
         },
         Fixture {
             label: "h265_mp4",
-            ext:   "mp4",
-            args:  &["-c:v", "libx265", "-pix_fmt", "yuv420p", "-crf", "20"],
-            why:   "HEVC, whose extradata (hvcC) differs from H.264's avcC",
+            ext: "mp4",
+            args: &["-c:v", "libx265", "-pix_fmt", "yuv420p", "-crf", "20"],
+            why: "HEVC, whose extradata (hvcC) differs from H.264's avcC",
         },
         Fixture {
             label: "vp9_webm",
-            ext:   "webm",
-            args:  &["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "30", "-b:v", "0"],
-            why:   "VP9 in WebM — no extradata at all, and an alt-ref frame model",
+            ext: "webm",
+            args: &[
+                "-c:v",
+                "libvpx-vp9",
+                "-pix_fmt",
+                "yuv420p",
+                "-crf",
+                "30",
+                "-b:v",
+                "0",
+            ],
+            why: "VP9 in WebM — no extradata at all, and an alt-ref frame model",
         },
         Fixture {
             label: "vp9_mkv",
-            ext:   "mkv",
-            args:  &["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "30", "-b:v", "0"],
-            why:   "VP9 in full Matroska rather than the WebM subset",
+            ext: "mkv",
+            args: &[
+                "-c:v",
+                "libvpx-vp9",
+                "-pix_fmt",
+                "yuv420p",
+                "-crf",
+                "30",
+                "-b:v",
+                "0",
+            ],
+            why: "VP9 in full Matroska rather than the WebM subset",
         },
         Fixture {
             label: "av1_mkv",
-            ext:   "mkv",
-            args:  &["-c:v", "libsvtav1", "-pix_fmt", "yuv420p", "-crf", "40"],
-            why:   "AV1, the newest codec the decoder must not choke on",
+            ext: "mkv",
+            args: &["-c:v", "libsvtav1", "-pix_fmt", "yuv420p", "-crf", "40"],
+            why: "AV1, the newest codec the decoder must not choke on",
         },
         Fixture {
             label: "prores_mov",
-            ext:   "mov",
-            args:  &["-c:v", "prores_aw", "-profile:v", "2", "-pix_fmt", "yuv422p10le"],
-            why:   "4:2:2 TEN-BIT — takes the swscale conversion path, not passthrough",
+            ext: "mov",
+            args: &[
+                "-c:v",
+                "prores_aw",
+                "-profile:v",
+                "2",
+                "-pix_fmt",
+                "yuv422p10le",
+            ],
+            why: "4:2:2 TEN-BIT — takes the swscale conversion path, not passthrough",
         },
         Fixture {
             label: "dnxhr_mov",
-            ext:   "mov",
-            args:  &["-c:v", "dnxhd", "-profile:v", "dnxhr_lb", "-pix_fmt", "yuv422p"],
-            why:   "4:2:2 8-bit intra — also a conversion, at a different depth",
+            ext: "mov",
+            args: &[
+                "-c:v",
+                "dnxhd",
+                "-profile:v",
+                "dnxhr_lb",
+                "-pix_fmt",
+                "yuv422p",
+            ],
+            why: "4:2:2 8-bit intra — also a conversion, at a different depth",
         },
     ];
 
@@ -189,10 +224,18 @@ mod media_compat {
         let source = format!("testsrc2=size={W}x{H}:rate={FPS}:duration={SECONDS}");
 
         let mut cmd = Command::new(ffmpeg);
-        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
-            .arg(&source)
-            .args(f.args)
-            .arg(&out);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg(&source)
+        .args(f.args)
+        .arg(&out);
 
         let output = cmd
             .output()
@@ -262,17 +305,22 @@ mod media_compat {
         let mut buf = vec![0u8; (cw as usize * ch as usize) * 6 + 256];
 
         let mut pts = Vec::new();
-        let mut last: Option<(crate::timeline::source::FrameLayout,
-                             crate::timeline::source::ColorInfo,
-                             (u32, u32))> = None;
+        let mut last: Option<(
+            crate::timeline::source::FrameLayout,
+            crate::timeline::source::ColorInfo,
+            (u32, u32),
+        )> = None;
 
         while pts.len() < max {
             match demuxer.next_video_packet() {
                 Ok(Some(pkt)) => match decoder.decode_into(&pkt, &mut buf, None) {
                     Ok(Some(frame)) => {
                         pts.push(frame.pts);
-                        last = Some((frame.meta.layout, frame.meta.color,
-                                     (frame.width, frame.height)));
+                        last = Some((
+                            frame.meta.layout,
+                            frame.meta.color,
+                            (frame.width, frame.height),
+                        ));
                     }
                     Ok(None) => continue,
                     Err(e) => return Err(format!("decode_into failed: {e:?}")),
@@ -285,16 +333,18 @@ mod media_compat {
             match decoder.drain_into(&mut buf) {
                 Ok(Some(frame)) => {
                     pts.push(frame.pts);
-                    last = Some((frame.meta.layout, frame.meta.color,
-                                 (frame.width, frame.height)));
+                    last = Some((
+                        frame.meta.layout,
+                        frame.meta.color,
+                        (frame.width, frame.height),
+                    ));
                 }
                 Ok(None) => break,
                 Err(e) => return Err(format!("drain_into failed: {e:?}")),
             }
         }
 
-        let (layout, color, decoded_size) =
-            last.ok_or("the file produced no decodable frames")?;
+        let (layout, color, decoded_size) = last.ok_or("the file produced no decodable frames")?;
 
         Ok(Probed {
             frames: pts.len(),
@@ -386,10 +436,7 @@ mod media_compat {
                 let reason = "no `ffmpeg` binary on PATH (set NEXIR_FFMPEG to \
                               point at one). The linked FFmpeg DLLs do not imply \
                               the CLI is installed.";
-                assert!(
-                    !require(),
-                    "NEXIR_REQUIRE_COMPAT is set but {reason}"
-                );
+                assert!(!require(), "NEXIR_REQUIRE_COMPAT is set but {reason}");
                 eprintln!(
                     "[media_compat] SKIP the whole matrix: {reason} No codec or \
                      container was exercised."
@@ -427,27 +474,32 @@ mod media_compat {
             // ── Import + decode ─────────────────────────────────────────────────
             // `expected_frames + 8` so a decoder that emits MORE frames than the
             // file holds is visible as an over-count rather than silently capped.
-            let probed = probe_decode(&path, expected_frames + 8)
-                .unwrap_or_else(|e| {
-                    panic!(
-                        "{}: {} — this crate could not read a file its own \
+            let probed = probe_decode(&path, expected_frames + 8).unwrap_or_else(|e| {
+                panic!(
+                    "{}: {} — this crate could not read a file its own \
                          linked FFmpeg just wrote, so the format is genuinely \
                          unsupported on the import path. Fixture kept at {}",
-                        f.label, e, path.display()
-                    )
-                });
+                    f.label,
+                    e,
+                    path.display()
+                )
+            });
 
             assert_eq!(
-                probed.container_size, (W, H),
+                probed.container_size,
+                (W, H),
                 "{}: the container reports {:?} but the fixture was written at \
                  {W}x{H}",
-                f.label, probed.container_size
+                f.label,
+                probed.container_size
             );
             assert_eq!(
-                probed.decoded_size, (W, H),
+                probed.decoded_size,
+                (W, H),
                 "{}: the decoder produced {:?} frames from a {W}x{H} file — the \
                  upload path would read the wrong stride",
-                f.label, probed.decoded_size
+                f.label,
+                probed.decoded_size
             );
             assert!(
                 probed.frame_rate.is_some(),
@@ -464,7 +516,8 @@ mod media_compat {
                 "{}: decoded {} frame(s) from a {SECONDS}s {FPS} fps file, \
                  expected {expected_frames} — frames are being lost or duplicated \
                  on import",
-                f.label, probed.frames
+                f.label,
+                probed.frames
             );
 
             // Layout the upload path can actually consume.  This is the assertion
@@ -477,7 +530,8 @@ mod media_compat {
                 matches!(l.bit_depth, 8 | 10 | 12),
                 "{}: the decoder reported a {}-bit layout, which no upload path \
                  handles",
-                f.label, l.bit_depth
+                f.label,
+                l.bit_depth
             );
             assert!(
                 l.bit_depth > 8 || !l.msb_aligned,
@@ -497,7 +551,10 @@ mod media_compat {
                     "{}: PTS went backwards between decoded frames {i} and {}: \
                      {} then {}. The decoder emits frames in PRESENTATION order, \
                      so this is not B-frame reordering — it is a timestamp bug.",
-                    f.label, i + 1, w[0], w[1]
+                    f.label,
+                    i + 1,
+                    w[0],
+                    w[1]
                 );
             }
             let distinct = {
@@ -507,17 +564,20 @@ mod media_compat {
                 v.len()
             };
             assert_eq!(
-                distinct, probed.pts.len(),
+                distinct,
+                probed.pts.len(),
                 "{}: {} of {} decoded frames share a timestamp — the timeline \
                  would collapse them onto the same instant",
-                f.label, probed.pts.len() - distinct, probed.pts.len()
+                f.label,
+                probed.pts.len() - distinct,
+                probed.pts.len()
             );
 
             // ── Seek ────────────────────────────────────────────────────────────
             // Target the middle of the file in project ticks.
             let mid_pts = (SECONDS as i64 * TB.den) / 2;
-            let (landed, target, stream_tb) = probe_seek(&path, mid_pts)
-                .unwrap_or_else(|e| panic!("{}: {}", f.label, e));
+            let (landed, target, stream_tb) =
+                probe_seek(&path, mid_pts).unwrap_or_else(|e| panic!("{}: {}", f.label, e));
             assert!(
                 landed >= target,
                 "{}: seek_to returned {landed} for a target of {target} — it is \
@@ -545,19 +605,19 @@ mod media_compat {
             let id = reg.register(
                 path.clone(),
                 Some(VideoStreamInfo {
-                    width:        probed.container_size.0,
-                    height:       probed.container_size.1,
-                    frame_rate:   probed.frame_rate.unwrap(),
-                    pixel_fmt:    if l.bit_depth > 8 {
+                    width: probed.container_size.0,
+                    height: probed.container_size.1,
+                    frame_rate: probed.frame_rate.unwrap(),
+                    pixel_fmt: if l.bit_depth > 8 {
                         PixelFormat::Yuv420p10
                     } else {
                         PixelFormat::Yuv420p
                     },
-                    color_info:   probed.color,
+                    color_info: probed.color,
                     duration_pts: SECONDS as i64 * TB.den,
-                    is_vfr:       false,
-                    time_base:    TB,
-                    rotation:     VideoRotation::None,
+                    is_vfr: false,
+                    time_base: TB,
+                    rotation: VideoRotation::None,
                 }),
                 None,
             );
@@ -565,7 +625,8 @@ mod media_compat {
                 .video_info(id)
                 .unwrap_or_else(|e| panic!("{}: video_info failed: {e:?}", f.label));
             assert_eq!(
-                (info.width, info.height), (W, H),
+                (info.width, info.height),
+                (W, H),
                 "{}: the registry round-tripped the wrong dimensions",
                 f.label
             );
@@ -587,10 +648,18 @@ mod media_compat {
             eprintln!(
                 "[media_compat] PASS {:<11} {:>4}  {} frame(s), {}x{}, {:?}, \
                  {}-bit{}, matrix {:?}, seek {:.3}s→{:.3}s   [{}]",
-                f.label, f.ext, probed.frames, W, H,
+                f.label,
+                f.ext,
+                probed.frames,
+                W,
+                H,
                 probed.frame_rate.unwrap(),
                 l.bit_depth,
-                if l.semi_planar { " semi-planar" } else { " planar" },
+                if l.semi_planar {
+                    " semi-planar"
+                } else {
+                    " planar"
+                },
                 info.color_info.effective_matrix(W, H),
                 mid_pts as f64 / TB.den as f64,
                 landed_project as f64 / TB.den as f64,
@@ -658,11 +727,21 @@ mod media_compat {
         let _ = std::fs::remove_file(&out);
         let source = format!("testsrc2=size={W}x{H}:rate={fps}");
         let status = Command::new(ffmpeg)
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-t"])
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-t",
+            ])
             .arg(seconds.to_string())
             .arg("-i")
             .arg(&source)
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p"])
+            .args([
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
+            ])
             .arg(&out)
             .output()
             .map_err(|e| format!("could not run ffmpeg: {e}"))?;
@@ -752,12 +831,18 @@ mod media_compat {
         use crate::timeline::rational::frame_to_pts;
 
         let Some(ffmpeg) = ffmpeg_binary() else {
-            assert!(!require(), "NEXIR_REQUIRE_COMPAT is set but there is no ffmpeg");
+            assert!(
+                !require(),
+                "NEXIR_REQUIRE_COMPAT is set but there is no ffmpeg"
+            );
             eprintln!("[media_compat] SKIP the G3 drain test: no `ffmpeg` binary.");
             return;
         };
         let dir = scratch_dir();
-        let fps = Rational { num: FPS as i64, den: 1 };
+        let fps = Rational {
+            num: FPS as i64,
+            den: 1,
+        };
         let frames = (FPS * SECONDS) as usize;
         let path = match write_timed_fixture(&ffmpeg, &dir, "g3_tail", FPS, SECONDS) {
             Ok(p) => p,
@@ -811,7 +896,8 @@ mod media_compat {
         );
 
         assert_eq!(
-            served, frames,
+            served,
+            frames,
             "the engine returned nothing at all for {} of {frames} frame(s)",
             frames - served
         );
@@ -834,7 +920,8 @@ mod media_compat {
         // Freshness is sampled immediately after each decode, so `FrameCache`'s
         // 32-slot capacity cannot make this flaky on a longer fixture.
         assert_eq!(
-            fresh, frames,
+            fresh,
+            frames,
             "{} frame(s) of a sequential walk were served from the previous position \
              (first at {first_stale:?}) — every frame here is reachable by reading \
              forward or by draining",
@@ -879,12 +966,18 @@ mod media_compat {
         use crate::timeline::rational::frame_to_pts;
 
         let Some(ffmpeg) = ffmpeg_binary() else {
-            assert!(!require(), "NEXIR_REQUIRE_COMPAT is set but there is no ffmpeg");
+            assert!(
+                !require(),
+                "NEXIR_REQUIRE_COMPAT is set but there is no ffmpeg"
+            );
             eprintln!("[media_compat] SKIP the G3 cold-seek test: no `ffmpeg` binary.");
             return;
         };
         let dir = scratch_dir();
-        let fps = Rational { num: FPS as i64, den: 1 };
+        let fps = Rational {
+            num: FPS as i64,
+            den: 1,
+        };
         let frames = (FPS * SECONDS) as usize;
         let path = match write_timed_fixture(&ffmpeg, &dir, "g3_cold_seek", FPS, SECONDS) {
             Ok(p) => p,
@@ -901,8 +994,7 @@ mod media_compat {
         let reference: Vec<Vec<u8>> = {
             let mut demuxer = Demuxer::open(&path).expect("Demuxer::open");
             let stream = demuxer.video_stream.clone().expect("no video stream");
-            let mut decoder = Decoder::open(&stream, stream.codecpar, true)
-                .expect("Decoder::open");
+            let mut decoder = Decoder::open(&stream, stream.codecpar, true).expect("Decoder::open");
             let mut buf = vec![0u8; LUMA * 6 + 256];
             let mut out: Vec<Vec<u8>> = Vec::new();
             while let Ok(Some(pkt)) = demuxer.next_video_packet() {
@@ -920,7 +1012,8 @@ mod media_compat {
             out
         };
         assert_eq!(
-            reference.len(), frames,
+            reference.len(),
+            frames,
             "the reference decode produced {} frame(s) of a {frames}-frame fixture, so \
              it cannot be a reference for the frames it is missing",
             reference.len()
@@ -928,11 +1021,7 @@ mod media_compat {
 
         /// Mean absolute difference between two luma planes, in code values.
         fn mad(a: &[u8], b: &[u8]) -> f64 {
-            let total: u64 = a
-                .iter()
-                .zip(b)
-                .map(|(x, y)| x.abs_diff(*y) as u64)
-                .sum();
+            let total: u64 = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as u64).sum();
             total as f64 / a.len() as f64
         }
 
@@ -945,11 +1034,9 @@ mod media_compat {
             &path,
             fps,
             frames as i64 * (TB.den / FPS as i64),
-            std::sync::Arc::new(
-                crate::io::interop_decode::InteropDecodeTargets::disabled(
-                    std::sync::Arc::clone(&device),
-                ),
-            ),
+            std::sync::Arc::new(crate::io::interop_decode::InteropDecodeTargets::disabled(
+                std::sync::Arc::clone(&device),
+            )),
         );
 
         // Frame 0 (the seek lands exactly on it), two interior frames the seek has to
@@ -1044,7 +1131,10 @@ mod media_compat {
         use crate::timeline::rational::frame_to_pts;
 
         let Some(ffmpeg) = ffmpeg_binary() else {
-            assert!(!require(), "NEXIR_REQUIRE_COMPAT is set but there is no ffmpeg");
+            assert!(
+                !require(),
+                "NEXIR_REQUIRE_COMPAT is set but there is no ffmpeg"
+            );
             eprintln!("[media_compat] SKIP the G3 bound test: no `ffmpeg` binary.");
             return;
         };
@@ -1053,7 +1143,10 @@ mod media_compat {
         // — inside the five-second no-seek window and past the 600-packet bound.
         const HZ: u32 = 240;
         const SECS: u32 = 4;
-        let fps = Rational { num: HZ as i64, den: 1 };
+        let fps = Rational {
+            num: HZ as i64,
+            den: 1,
+        };
         let path = match write_timed_fixture(&ffmpeg, &dir, "g3_bound", HZ, SECS) {
             Ok(p) => p,
             Err(why) => {
@@ -1147,12 +1240,18 @@ mod media_compat {
         let _guard = crate::tests::cuda_lock();
 
         let Some(ffmpeg) = ffmpeg_binary() else {
-            assert!(!require(), "NEXIR_REQUIRE_COMPAT is set but there is no ffmpeg");
+            assert!(
+                !require(),
+                "NEXIR_REQUIRE_COMPAT is set but there is no ffmpeg"
+            );
             eprintln!("[media_compat] SKIP the G3 interop-tail test: no `ffmpeg` binary.");
             return;
         };
         let dir = scratch_dir();
-        let fps = Rational { num: FPS as i64, den: 1 };
+        let fps = Rational {
+            num: FPS as i64,
+            den: 1,
+        };
         let frames = (FPS * SECONDS) as usize;
         let path = match write_timed_fixture(&ffmpeg, &dir, "g3_interop_tail", FPS, SECONDS) {
             Ok(p) => p,
@@ -1280,7 +1379,8 @@ mod media_compat {
         // path cannot reach must come back FRESHLY DECODED from the CPU path, never
         // out of `FrameCache` at the previous position.
         assert_eq!(
-            tail_cpu_fresh, tail_by_cpu,
+            tail_cpu_fresh,
+            tail_by_cpu,
             "{} of the {tail_by_cpu} tail frame(s) the CPU path served came from the \
              previous position rather than being decoded — the interop arm's tail is \
              served by that fallback, so the drain has to work there too",

@@ -1,22 +1,22 @@
-use std::sync::Mutex;
-use std::ffi::CString;
-use crate::export::job::ExportJob;
 use crate::export::ffi::muxer_ffi::*;
+use crate::export::job::ExportJob;
 use crate::export::video_encoder::VideoEncoderBackend;
-use crate::io::ffi::avutil::{AVPacket, AVRational, av_packet_set_stream_index};
-use crate::io::ffi::avformat::{AVFormatContext, avformat_get_stream, avstream_get_time_base};
+use crate::io::ffi::avformat::{avformat_get_stream, avstream_get_time_base, AVFormatContext};
+use crate::io::ffi::avutil::{av_packet_set_stream_index, AVPacket, AVRational};
+use std::ffi::CString;
+use std::sync::Mutex;
 
 pub struct Muxer {
     inner: Mutex<MuxerInner>,
 }
 
 struct MuxerInner {
-    ctx:                   *mut AVFormatContext,
-    video_stream_idx:      i32,
-    audio_stream_idx:      i32,
-    video_tb:              AVRational,
-    audio_tb:              AVRational,
-    finalised:             bool,
+    ctx: *mut AVFormatContext,
+    video_stream_idx: i32,
+    audio_stream_idx: i32,
+    video_tb: AVRational,
+    audio_tb: AVRational,
+    finalised: bool,
     video_packets_written: usize,
     audio_packets_written: usize,
 }
@@ -26,17 +26,17 @@ unsafe impl Sync for Muxer {}
 
 impl Muxer {
     pub fn open(
-        job:           &ExportJob,
+        job: &ExportJob,
         video_encoder: &VideoEncoderBackend,
         audio_encoder: &crate::export::audio_encoder::AudioMuxEncoder,
-        video_tb:      AVRational,
-        audio_tb:      AVRational,
+        video_tb: AVRational,
+        audio_tb: AVRational,
     ) -> Result<Self, MuxError> {
         unsafe {
             let mut ctx: *mut AVFormatContext = std::ptr::null_mut();
             let format_name = CString::new(job.container.format_name()).unwrap();
             let output_path = CString::new(job.output_path.to_str().unwrap()).unwrap();
-            
+
             let ret = avformat_alloc_output_context2(
                 &mut ctx,
                 std::ptr::null(),
@@ -102,7 +102,10 @@ impl Muxer {
             if a_stream.is_null() {
                 return Err(MuxError::AddStream);
             }
-            avcodec_parameters_from_context(avstream_get_codecpar_mut(a_stream), audio_encoder.codec_ctx());
+            avcodec_parameters_from_context(
+                avstream_get_codecpar_mut(a_stream),
+                audio_encoder.codec_ctx(),
+            );
             avstream_set_time_base(a_stream, audio_tb);
             let audio_stream_idx = av_stream_get_index(a_stream);
 
@@ -111,9 +114,15 @@ impl Muxer {
                 return Err(MuxError::OpenFile("Failed to open avio".into()));
             }
 
-            let ret = crate::export::ffi::muxer_ffi::avformat_write_header_shim(ctx, std::ptr::null_mut());
+            let ret = crate::export::ffi::muxer_ffi::avformat_write_header_shim(
+                ctx,
+                std::ptr::null_mut(),
+            );
             if ret < 0 {
-                return Err(MuxError::WriteHeader(format!("Failed to write header: error {}", ret)));
+                return Err(MuxError::WriteHeader(format!(
+                    "Failed to write header: error {}",
+                    ret
+                )));
             }
 
             if job.container == crate::export::job::Container::Mp4 {
@@ -139,11 +148,7 @@ impl Muxer {
     }
 
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
-    pub fn write_packet(
-        &self,
-        pkt:      *mut AVPacket,
-        is_video: bool,
-    ) -> Result<(), MuxError> {
+    pub fn write_packet(&self, pkt: *mut AVPacket, is_video: bool) -> Result<(), MuxError> {
         // SAFETY: callers pass AVPacket pointers produced by the active encoder.
         // This wrapper only stamps stream/timebase metadata before handing the
         // packet back to FFmpeg's muxer.
@@ -159,7 +164,11 @@ impl Muxer {
             };
             av_packet_set_stream_index(pkt, stream_idx);
 
-            let src_tb = if is_video { inner.video_tb } else { inner.audio_tb };
+            let src_tb = if is_video {
+                inner.video_tb
+            } else {
+                inner.audio_tb
+            };
             let stream = avformat_get_stream(inner.ctx, stream_idx as std::ffi::c_uint);
             let dst_tb = avstream_get_time_base(stream);
             av_packet_rescale_ts(pkt, src_tb, dst_tb);

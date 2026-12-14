@@ -1,40 +1,43 @@
-
-use crate::export::job::{ExportJob, VideoQuality, Container, VideoCodec};
-use crate::export::renderer::RawFrame;
 use crate::export::ffi::encoder_ffi::*;
-use crate::io::ffi::avcodec::{
-    avcodec_alloc_context3, avcodec_free_context,
-    avcodec_open2,
-};
+use crate::export::job::{Container, ExportJob, VideoCodec, VideoQuality};
+use crate::export::renderer::RawFrame;
+use crate::io::ffi::avcodec::{avcodec_alloc_context3, avcodec_free_context, avcodec_open2};
 use crate::io::ffi::avutil::{
-    av_packet_alloc, av_packet_free, av_packet_unref, AVRational,
-    av_frame_get_width, av_frame_get_height, av_frame_get_data, av_frame_get_linesize,
-    av_frame_set_width, av_frame_set_height, av_frame_set_format,
+    av_frame_get_data, av_frame_get_height, av_frame_get_linesize, av_frame_get_width,
+    av_frame_set_format, av_frame_set_height, av_frame_set_width, av_packet_alloc, av_packet_free,
+    av_packet_unref, AVRational,
 };
 
 pub mod swscale_ffi {
-    #[repr(C)] pub struct SwsContext { _opaque: [u8; 0] }
+    #[repr(C)]
+    pub struct SwsContext {
+        _opaque: [u8; 0],
+    }
 
     extern "C" {
         pub fn get_av_pix_fmt_rgbaf16le() -> std::ffi::c_int;
 
         pub fn sws_getContext(
-            srcW: std::ffi::c_int, srcH: std::ffi::c_int, srcFormat: std::ffi::c_int,
-            dstW: std::ffi::c_int, dstH: std::ffi::c_int, dstFormat: std::ffi::c_int,
+            srcW: std::ffi::c_int,
+            srcH: std::ffi::c_int,
+            srcFormat: std::ffi::c_int,
+            dstW: std::ffi::c_int,
+            dstH: std::ffi::c_int,
+            dstFormat: std::ffi::c_int,
             flags: std::ffi::c_int,
             srcFilter: *const std::ffi::c_void,
             dstFilter: *const std::ffi::c_void,
-            param:     *const f64,
+            param: *const f64,
         ) -> *mut SwsContext;
 
         pub fn sws_scale(
-            c:          *mut SwsContext,
-            srcSlice:   *const *const u8,
-            srcStride:  *const std::ffi::c_int,
-            srcSliceY:  std::ffi::c_int,
-            srcSliceH:  std::ffi::c_int,
-            dst:        *const *mut u8,
-            dstStride:  *const std::ffi::c_int,
+            c: *mut SwsContext,
+            srcSlice: *const *const u8,
+            srcStride: *const std::ffi::c_int,
+            srcSliceY: std::ffi::c_int,
+            srcSliceH: std::ffi::c_int,
+            dst: *const *mut u8,
+            dstStride: *const std::ffi::c_int,
         ) -> std::ffi::c_int;
 
         pub fn sws_freeContext(swsCtx: *mut SwsContext);
@@ -48,27 +51,27 @@ pub mod swscale_ffi {
         /// matter what the stream is tagged as, so a BT.2020 export would carry
         /// BT.601-converted samples: a real hue shift, not just wrong metadata.
         pub fn sws_setColorspaceDetails(
-            c:          *mut SwsContext,
-            inv_table:  *const std::ffi::c_int,
-            srcRange:   std::ffi::c_int,
-            table:      *const std::ffi::c_int,
-            dstRange:   std::ffi::c_int,
+            c: *mut SwsContext,
+            inv_table: *const std::ffi::c_int,
+            srcRange: std::ffi::c_int,
+            table: *const std::ffi::c_int,
+            dstRange: std::ffi::c_int,
             brightness: std::ffi::c_int,
-            contrast:   std::ffi::c_int,
+            contrast: std::ffi::c_int,
             saturation: std::ffi::c_int,
         ) -> std::ffi::c_int;
     }
 
-    pub const AV_PIX_FMT_YUV420P:   i32 = 0;
-    pub const AV_PIX_FMT_YUV422P:   i32 = 5;
-    pub const AV_PIX_FMT_NV12:      i32 = 23;
-    pub const AV_PIX_FMT_RGBA:      i32 = 26;
+    pub const AV_PIX_FMT_YUV420P: i32 = 0;
+    pub const AV_PIX_FMT_YUV422P: i32 = 5;
+    pub const AV_PIX_FMT_NV12: i32 = 23;
+    pub const AV_PIX_FMT_RGBA: i32 = 26;
     /// Packed 16-bit-per-channel RGBA, little-endian — the swscale input for a
     /// 10-bit encode, where RGBA8 would throw away the precision the whole HDR
     /// path exists to keep.
-    pub const AV_PIX_FMT_RGBA64:    i32 = 105;
-    pub const SWS_BILINEAR:         i32 = 4;
-    pub const SWS_POINT:             i32 = 0x10;
+    pub const AV_PIX_FMT_RGBA64: i32 = 105;
+    pub const SWS_BILINEAR: i32 = 4;
+    pub const SWS_POINT: i32 = 0x10;
 
     /// swscale's 16.16 fixed-point identity for brightness/contrast/saturation.
     pub const SWS_ONE_16_16: i32 = 1 << 16;
@@ -85,22 +88,22 @@ pub mod swscale_ffi {
 }
 
 pub struct VideoEncoder {
-    ctx:         *mut crate::io::ffi::avcodec::AVCodecContext,
-    sws:         *mut swscale_ffi::SwsContext,
-    yuv_frame:   *mut crate::io::ffi::avutil::AVFrame,
-    packet:      *mut crate::io::ffi::avutil::AVPacket,
+    ctx: *mut crate::io::ffi::avcodec::AVCodecContext,
+    sws: *mut swscale_ffi::SwsContext,
+    yuv_frame: *mut crate::io::ffi::avutil::AVFrame,
+    packet: *mut crate::io::ffi::avutil::AVPacket,
     frame_count: i64,
-    yuv_buffer:  *mut u8,
+    yuv_buffer: *mut u8,
     /// Scratch buffer holding the swscale input for one frame.
     ///
     /// 8-bit jobs pack RGBA8 here (4 bytes/px); 10-bit jobs pack RGBA64LE
     /// (8 bytes/px), because narrowing to 8 bits first would discard exactly the
     /// precision a 10-bit encode exists to carry.
-    rgb_buf:     Vec<u8>,
+    rgb_buf: Vec<u8>,
     /// True when the encoder is fed 10-bit-or-higher pixels — i.e. an HDR job or
     /// ProRes.  Selects which packer `encode_frame` runs and which swscale input
     /// format `open` configured.
-    high_depth:  bool,
+    high_depth: bool,
 }
 
 unsafe impl Send for VideoEncoder {}
@@ -114,8 +117,8 @@ impl VideoEncoder {
             // failure that would just log noise before falling back.
             let hw_candidates = match (job.video_codec, job.encode_bit_depth() >= 10) {
                 (VideoCodec::H264, false) => vec!["h264_nvenc", "h264_amf", "h264_qsv"],
-                (VideoCodec::H264, true)  => vec![],
-                (VideoCodec::H265, _)     => vec!["hevc_nvenc", "hevc_amf", "hevc_qsv"],
+                (VideoCodec::H264, true) => vec![],
+                (VideoCodec::H265, _) => vec!["hevc_nvenc", "hevc_amf", "hevc_qsv"],
                 _ => vec![],
             };
 
@@ -146,13 +149,19 @@ impl VideoEncoder {
                 if codec.is_null() {
                     return Err(EncodeError::CodecNotFound);
                 }
-                log::info!("[encoder] Using software encoder for codec ID {}", job.video_codec.ffmpeg_id());
+                log::info!(
+                    "[encoder] Using software encoder for codec ID {}",
+                    job.video_codec.ffmpeg_id()
+                );
                 match Self::open_codec_context(codec, job, false) {
                     Ok(res) => {
                         opened = Some(res);
                     }
                     Err(err_code) => {
-                        return Err(EncodeError::Open(format!("Failed to open video codec context: error {}", err_code)));
+                        return Err(EncodeError::Open(format!(
+                            "Failed to open video codec context: error {}",
+                            err_code
+                        )));
                     }
                 }
             }
@@ -165,8 +174,11 @@ impl VideoEncoder {
                 return Err(EncodeError::Alloc);
             }
 
-            let buf_size = av_image_get_buffer_size(out_pix_fmt, job.width as i32, job.height as i32, 1);
-            extern "C" { pub fn av_malloc(size: usize) -> *mut u8; }
+            let buf_size =
+                av_image_get_buffer_size(out_pix_fmt, job.width as i32, job.height as i32, 1);
+            extern "C" {
+                pub fn av_malloc(size: usize) -> *mut u8;
+            }
             let yuv_buffer = av_malloc(buf_size as usize);
 
             let ret = av_image_fill_arrays(
@@ -176,7 +188,7 @@ impl VideoEncoder {
                 out_pix_fmt,
                 job.width as i32,
                 job.height as i32,
-                1
+                1,
             );
             if ret < 0 {
                 avcodec_free_context(&mut (ctx as *mut _));
@@ -205,10 +217,16 @@ impl VideoEncoder {
             };
 
             let sws = swscale_ffi::sws_getContext(
-                job.width as i32, job.height as i32, src_pix_fmt,
-                job.width as i32, job.height as i32, out_pix_fmt,
+                job.width as i32,
+                job.height as i32,
+                src_pix_fmt,
+                job.width as i32,
+                job.height as i32,
+                out_pix_fmt,
                 swscale_ffi::SWS_POINT,
-                std::ptr::null(), std::ptr::null(), std::ptr::null()
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
             );
             if sws.is_null() {
                 avcodec_free_context(&mut (ctx as *mut _));
@@ -223,8 +241,10 @@ impl VideoEncoder {
             let src_coeffs = swscale_ffi::sws_getCoefficients(1); // SWS_CS_ITU709
             let cs_ret = swscale_ffi::sws_setColorspaceDetails(
                 sws,
-                src_coeffs, 1,                    // RGB input is always full range
-                dst_coeffs, job.sws_dst_range(),
+                src_coeffs,
+                1, // RGB input is always full range
+                dst_coeffs,
+                job.sws_dst_range(),
                 0,
                 swscale_ffi::SWS_ONE_16_16,
                 swscale_ffi::SWS_ONE_16_16,
@@ -261,7 +281,7 @@ impl VideoEncoder {
                 packet,
                 frame_count: 0,
                 yuv_buffer,
-                rgb_buf:    Vec::with_capacity(
+                rgb_buf: Vec::with_capacity(
                     job.width as usize * job.height as usize * bytes_per_px,
                 ),
                 high_depth,
@@ -290,7 +310,10 @@ impl VideoEncoder {
         let out_pix_fmt = job.encoder_pix_fmt(is_hw);
         avcodec_ctx_set_pix_fmt(ctx, out_pix_fmt);
 
-        let enc_tb = AVRational { num: job.frame_rate.den as i32, den: job.frame_rate.num as i32 };
+        let enc_tb = AVRational {
+            num: job.frame_rate.den as i32,
+            den: job.frame_rate.num as i32,
+        };
         avcodec_ctx_set_time_base(ctx, enc_tb);
         avcodec_ctx_set_gop_size(ctx, 12);
 
@@ -299,7 +322,8 @@ impl VideoEncoder {
         crate::io::ffi::avcodec::avcodec_set_thread_count(ctx, 0);
 
         if is_hw {
-            let codec_name_ptr = unsafe { crate::export::ffi::encoder_ffi::avcodec_get_name_shim(codec) };
+            let codec_name_ptr =
+                unsafe { crate::export::ffi::encoder_ffi::avcodec_get_name_shim(codec) };
             let codec_name = if !codec_name_ptr.is_null() {
                 unsafe { std::ffi::CStr::from_ptr(codec_name_ptr).to_string_lossy() }
             } else {
@@ -345,7 +369,12 @@ impl VideoEncoder {
                     VideoQuality::Crf(crf) => {
                         let global_quality_key = std::ffi::CString::new("global_quality").unwrap();
                         let global_quality_val = std::ffi::CString::new(crf.to_string()).unwrap();
-                        av_opt_set(ctx as *mut _, global_quality_key.as_ptr(), global_quality_val.as_ptr(), 1);
+                        av_opt_set(
+                            ctx as *mut _,
+                            global_quality_key.as_ptr(),
+                            global_quality_val.as_ptr(),
+                            1,
+                        );
                     }
                     VideoQuality::TargetBitrate(bps) => {
                         avcodec_ctx_set_bit_rate(ctx, bps as i64);
@@ -358,8 +387,13 @@ impl VideoEncoder {
                     let preset_str = job.cpu_preset.as_str();
                     let preset_val = std::ffi::CString::new(preset_str).unwrap();
                     let preset_key = std::ffi::CString::new("preset").unwrap();
-                    let preset_ret = av_opt_set(ctx as *mut _, preset_key.as_ptr(), preset_val.as_ptr(), 1);
-                    log::info!("[encoder] x264 preset='{}' av_opt_set returned {}", preset_str, preset_ret);
+                    let preset_ret =
+                        av_opt_set(ctx as *mut _, preset_key.as_ptr(), preset_val.as_ptr(), 1);
+                    log::info!(
+                        "[encoder] x264 preset='{}' av_opt_set returned {}",
+                        preset_str,
+                        preset_ret
+                    );
 
                     let crf_str = std::ffi::CString::new(crf.to_string()).unwrap();
                     let crf_key = std::ffi::CString::new("crf").unwrap();
@@ -415,7 +449,9 @@ impl VideoEncoder {
             } else {
                 log::info!(
                     "[encoder] HDR10 metadata: max_luminance={} cd/m², MaxCLL={}, MaxFALL={}",
-                    hdr.peak_nits(), hdr.max_cll, hdr.max_fall
+                    hdr.peak_nits(),
+                    hdr.max_cll,
+                    hdr.max_fall
                 );
             }
         }
@@ -431,10 +467,10 @@ impl VideoEncoder {
 
     pub fn encode_frame(
         &mut self,
-        frame:       &RawFrame,
+        frame: &RawFrame,
         packet_sink: &mut dyn FnMut(*mut crate::io::ffi::avutil::AVPacket),
     ) -> Result<(), EncodeError> {
-        let width  = unsafe { av_frame_get_width(self.yuv_frame)  as u32 };
+        let width = unsafe { av_frame_get_width(self.yuv_frame) as u32 };
         let height = unsafe { av_frame_get_height(self.yuv_frame) as u32 };
 
         // Pack the RGBA16Float render target into whichever integer RGB format
@@ -475,13 +511,17 @@ impl VideoEncoder {
             self.frame_count += 1;
 
             let mut ret = avcodec_send_frame(self.ctx, self.yuv_frame);
-            if ret < 0 && ret != -541478725 { // Not EOF. Could be EAGAIN.
+            if ret < 0 && ret != -541478725 {
+                // Not EOF. Could be EAGAIN.
                 // Let's just drain first
                 self.drain(packet_sink)?;
                 ret = avcodec_send_frame(self.ctx, self.yuv_frame);
             }
             if ret < 0 {
-                return Err(EncodeError::Send(format!("avcodec_send_frame failed: {}", ret)));
+                return Err(EncodeError::Send(format!(
+                    "avcodec_send_frame failed: {}",
+                    ret
+                )));
             }
 
             self.drain(packet_sink)?;
@@ -489,7 +529,10 @@ impl VideoEncoder {
         Ok(())
     }
 
-    pub fn flush(&mut self, packet_sink: &mut dyn FnMut(*mut crate::io::ffi::avutil::AVPacket)) -> Result<(), EncodeError> {
+    pub fn flush(
+        &mut self,
+        packet_sink: &mut dyn FnMut(*mut crate::io::ffi::avutil::AVPacket),
+    ) -> Result<(), EncodeError> {
         unsafe {
             avcodec_send_frame(self.ctx, std::ptr::null());
             self.drain(packet_sink)?;
@@ -497,7 +540,10 @@ impl VideoEncoder {
         Ok(())
     }
 
-    unsafe fn drain(&mut self, packet_sink: &mut dyn FnMut(*mut crate::io::ffi::avutil::AVPacket)) -> Result<(), EncodeError> {
+    unsafe fn drain(
+        &mut self,
+        packet_sink: &mut dyn FnMut(*mut crate::io::ffi::avutil::AVPacket),
+    ) -> Result<(), EncodeError> {
         loop {
             let ret = avcodec_receive_packet(self.ctx, self.packet);
             if ret < 0 {
@@ -566,7 +612,7 @@ impl VideoEncoder {
                 let v = half::f16::from_le_bytes([src[c * 2], src[c * 2 + 1]]).to_f32();
                 let scaled = (v * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
                 let bytes = scaled.to_le_bytes();
-                dst[c * 2]     = bytes[0];
+                dst[c * 2] = bytes[0];
                 dst[c * 2 + 1] = bytes[1];
             }
         }
@@ -584,7 +630,9 @@ impl Drop for VideoEncoder {
             av_frame_free(&mut self.yuv_frame);
             swscale_ffi::sws_freeContext(self.sws);
             avcodec_free_context(&mut self.ctx);
-            extern "C" { pub fn av_freep(ptr: *mut *mut std::ffi::c_void); }
+            extern "C" {
+                pub fn av_freep(ptr: *mut *mut std::ffi::c_void);
+            }
             let mut ptr = self.yuv_buffer as *mut std::ffi::c_void;
             av_freep(&mut ptr);
         }
@@ -616,7 +664,7 @@ pub enum EncodeError {
 /// `AV_PKT_FLAG_KEY` is set from the picture type NVENC reported so the muxer
 /// can build a correct sync-sample table.
 pub(crate) fn write_nvenc_packet(
-    packet:      &crate::interop::encode_interop::EncodedPacket,
+    packet: &crate::interop::encode_interop::EncodedPacket,
     packet_sink: &mut dyn FnMut(*mut crate::io::ffi::avutil::AVPacket),
 ) -> Result<(), EncodeError> {
     use crate::io::ffi::avutil::{av_packet_alloc, av_packet_free, AV_PKT_FLAG_KEY};
@@ -626,17 +674,21 @@ pub(crate) fn write_nvenc_packet(
         if pkt.is_null() {
             return Err(EncodeError::Alloc);
         }
-        (*pkt).data     = packet.bytes.as_ptr() as *mut u8;
-        (*pkt).size     = packet.bytes.len() as i32;
-        (*pkt).pts      = packet.pts;
-        (*pkt).dts      = packet.dts;
+        (*pkt).data = packet.bytes.as_ptr() as *mut u8;
+        (*pkt).size = packet.bytes.len() as i32;
+        (*pkt).pts = packet.pts;
+        (*pkt).dts = packet.dts;
         // One tick in the muxer's video timebase (1/frame_rate).  libavcodec sets
         // this itself on the CPU path; here the packet is built by hand, and a
         // zero duration on the LAST packet makes the mp4 track's `mdhd` duration
         // stop at that frame's PTS — decoders then flag it AV_PKT_FLAG_DISCARD
         // and the final frame silently vanishes.
         (*pkt).duration = 1;
-        (*pkt).flags    = if packet.is_keyframe { AV_PKT_FLAG_KEY } else { 0 };
+        (*pkt).flags = if packet.is_keyframe {
+            AV_PKT_FLAG_KEY
+        } else {
+            0
+        };
 
         packet_sink(pkt);
 
@@ -670,7 +722,7 @@ pub enum VideoEncoderBackend {
     /// `AVCodecContext` parameters for `Muxer::open` stream header setup.
     /// It performs no actual encoding.
     CudaNvenc {
-        enc:       crate::interop::encode_interop::EncodeInterop,
+        enc: crate::interop::encode_interop::EncodeInterop,
         param_enc: VideoEncoder,
     },
 }
@@ -681,15 +733,12 @@ impl VideoEncoderBackend {
     /// Tries zero-copy GPU NVENC encoding first if available, falling back
     /// to FFmpeg hardware/software encoding.
     pub fn select(
-        job:        &ExportJob,
+        job: &ExportJob,
         capability: &crate::interop::capability::InteropCapability,
-        cuda_ctx:   Option<&std::sync::Arc<crate::interop::cuda_context::CudaContext>>,
-        device:     &crate::render::device::GpuDevice,
+        cuda_ctx: Option<&std::sync::Arc<crate::interop::cuda_context::CudaContext>>,
+        device: &crate::render::device::GpuDevice,
     ) -> Result<Self, EncodeError> {
-        let nvenc_eligible = matches!(
-            job.video_codec,
-            VideoCodec::H264 | VideoCodec::H265,
-        );
+        let nvenc_eligible = matches!(job.video_codec, VideoCodec::H264 | VideoCodec::H265,);
 
         // P1.7 — an HDR job never takes the zero-copy NVENC path.
         //
@@ -771,7 +820,7 @@ impl VideoEncoderBackend {
     /// For `FfmpegEncoder`, this is an exact delegate to `VideoEncoder::encode_frame`.
     pub fn encode_frame(
         &mut self,
-        frame:       &RawFrame,
+        frame: &RawFrame,
         packet_sink: &mut dyn FnMut(*mut crate::io::ffi::avutil::AVPacket),
     ) -> Result<(), EncodeError> {
         match self {
@@ -783,7 +832,8 @@ impl VideoEncoderBackend {
                 // correct pipeline slot explicitly. This arm is a fallback for any
                 // non-pipelined callers; slot 0 is safe because `encode_frame`
                 // reclaims the slot itself before reusing it.
-                let packets = enc.encode_frame(frame.pts, 0)
+                let packets = enc
+                    .encode_frame(frame.pts, 0)
                     .map_err(|e| EncodeError::Interop(format!("{:?}", e)))?;
 
                 // An empty Vec means the encoder accepted the picture and is still
@@ -835,7 +885,7 @@ impl VideoEncoderBackend {
     /// and never stores the raw pointer beyond `Muxer::open`.
     pub fn codec_ctx(&self) -> *const crate::io::ffi::avcodec::AVCodecContext {
         match self {
-            Self::FfmpegEncoder(enc)              => enc.codec_ctx(),
+            Self::FfmpegEncoder(enc) => enc.codec_ctx(),
             Self::CudaNvenc { param_enc, .. } => param_enc.codec_ctx(),
         }
     }
@@ -847,7 +897,9 @@ impl VideoEncoderBackend {
         }
     }
 
-    pub fn nvenc_interop_mut(&mut self) -> Option<&mut crate::interop::encode_interop::EncodeInterop> {
+    pub fn nvenc_interop_mut(
+        &mut self,
+    ) -> Option<&mut crate::interop::encode_interop::EncodeInterop> {
         match self {
             Self::CudaNvenc { enc, .. } => Some(enc),
             _ => None,

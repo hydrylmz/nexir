@@ -30,8 +30,7 @@ const ESTIMATOR_HOPS: usize = 19;
 fn sqrt_hann() -> Vec<f32> {
     (0..FFT_SIZE)
         .map(|n| {
-            let hann =
-                0.5 * (1.0 - (std::f64::consts::TAU * n as f64 / FFT_SIZE as f64).cos());
+            let hann = 0.5 * (1.0 - (std::f64::consts::TAU * n as f64 / FFT_SIZE as f64).cos());
             hann.max(0.0).sqrt() as f32
         })
         .collect()
@@ -195,8 +194,16 @@ impl WolaStereo {
         // down, zeroing the exposed tail.
         for n in 0..HOP {
             let norm = self.norm[n];
-            let out_l = if norm > 0.0 { self.acc_l[n] / norm } else { 0.0 };
-            let out_r = if norm > 0.0 { self.acc_r[n] / norm } else { 0.0 };
+            let out_l = if norm > 0.0 {
+                self.acc_l[n] / norm
+            } else {
+                0.0
+            };
+            let out_r = if norm > 0.0 {
+                self.acc_r[n] / norm
+            } else {
+                0.0
+            };
             self.out_l.push_back(out_l);
             self.out_r.push_back(out_r);
         }
@@ -359,7 +366,6 @@ fn validate_config(config: &NoiseReductionConfig) -> Result<(), AudioProcessErro
         ))
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -542,7 +548,8 @@ mod tests {
         };
 
         let mut left_only = prepared_with(config.clone());
-        let (left_only_output, _) = render_and_flush(&mut left_only, &input, &vec![0.0; input.len()]);
+        let (left_only_output, _) =
+            render_and_flush(&mut left_only, &input, &vec![0.0; input.len()]);
 
         let mut linked = prepared_with(config);
         let (linked_output, _) = render_and_flush(&mut linked, &input, &input);
@@ -699,4 +706,3 @@ impl SpectralGate {
 fn smoothing_coefficient(time_ms: f32) -> f32 {
     (-(HOP as f32) / (time_ms * 48.0)).exp()
 }
-

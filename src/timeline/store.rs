@@ -1,9 +1,11 @@
 #![allow(dead_code)]
 // src/timeline/store.rs
 
-use crate::timeline::ids::{ClipId, TrackId, SourceId};
-use crate::timeline::transform::{ClipTransform, BlendMode, CropRect, CornerPin, MatteMode, ClipEffects};
+use crate::timeline::ids::{ClipId, SourceId, TrackId};
 use crate::timeline::keyframe::KeyframeStore;
+use crate::timeline::transform::{
+    BlendMode, ClipEffects, ClipTransform, CornerPin, CropRect, MatteMode,
+};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ClipKind {
@@ -37,48 +39,48 @@ pub enum ClipKind {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TimelineStore {
     // --- identity (rarely touched after insert) ---
-    pub(crate) ids:          Vec<ClipId>,
-    pub(crate) track_ids:    Vec<TrackId>,
-    pub(crate) source_ids:   Vec<SourceId>,
+    pub(crate) ids: Vec<ClipId>,
+    pub(crate) track_ids: Vec<TrackId>,
+    pub(crate) source_ids: Vec<SourceId>,
 
     // --- hot path: time bounds (read every frame during query_active) ---
-    pub(crate) pts_in:       Vec<i64>,
-    pub(crate) pts_out:      Vec<i64>,
-    pub(crate) source_in:    Vec<i64>,
+    pub(crate) pts_in: Vec<i64>,
+    pub(crate) pts_out: Vec<i64>,
+    pub(crate) source_in: Vec<i64>,
 
     // --- identity / kind ---
     #[serde(default)] // for backward compatibility
-    pub(crate) kind:         Vec<ClipKind>,
+    pub(crate) kind: Vec<ClipKind>,
 
     // --- compositing (read every frame for active clips, but less hot than time) ---
-    pub(crate) layer_order:  Vec<u16>,
-    pub(crate) opacity:      Vec<f32>,
-    pub(crate) transform:    Vec<ClipTransform>,
+    pub(crate) layer_order: Vec<u16>,
+    pub(crate) opacity: Vec<f32>,
+    pub(crate) transform: Vec<ClipTransform>,
     #[serde(default)]
-    pub(crate) blend_mode:   Vec<BlendMode>,
+    pub(crate) blend_mode: Vec<BlendMode>,
     #[serde(default)]
-    pub(crate) crop:         Vec<CropRect>,
+    pub(crate) crop: Vec<CropRect>,
     #[serde(default)]
-    pub(crate) corner_pin:   Vec<CornerPin>,
+    pub(crate) corner_pin: Vec<CornerPin>,
     #[serde(default)]
-    pub(crate) matte_mode:   Vec<MatteMode>,
+    pub(crate) matte_mode: Vec<MatteMode>,
     #[serde(default)]
-    pub(crate) effects:      Vec<ClipEffects>,
-    pub(crate) volume:       Vec<f32>,
-    pub(crate) pan:          Vec<f32>,
-    pub(crate) audio_muted:  Vec<bool>,
+    pub(crate) effects: Vec<ClipEffects>,
+    pub(crate) volume: Vec<f32>,
+    pub(crate) pan: Vec<f32>,
+    pub(crate) audio_muted: Vec<bool>,
     /// Audio fade-in duration in timeline PTS ticks (0 = no fade).
     #[serde(default)]
-    pub(crate) fade_in_pts:  Vec<i64>,
+    pub(crate) fade_in_pts: Vec<i64>,
     /// Audio fade-out duration in timeline PTS ticks (0 = no fade).
     #[serde(default)]
     pub(crate) fade_out_pts: Vec<i64>,
 
     // --- speed / pitch (cold path — set by inspector) ---
     /// Playback speed multiplier (1.0 = normal, 2.0 = double speed, 0.5 = half speed).
-    pub(crate) speed:        Vec<f32>,
+    pub(crate) speed: Vec<f32>,
     /// Pitch shift in semitones (0.0 = no shift). Independent of speed.
-    pub(crate) pitch:        Vec<f32>,
+    pub(crate) pitch: Vec<f32>,
 
     // --- effect linkage (cold path) ---
     pub(crate) effect_start: Vec<u32>,
@@ -88,7 +90,7 @@ pub struct TimelineStore {
     #[serde(default)]
     pub(crate) keyframes: KeyframeStore,
 
-    pub(crate) next_id:      u32,
+    pub(crate) next_id: u32,
 }
 
 impl Default for TimelineStore {
@@ -329,8 +331,11 @@ impl TimelineStore {
                 let numer = duration as i128 * old_speed_scaled as i128;
                 let den = new_speed_scaled as i128;
                 let scaled = numer;
-                if scaled >= 0 { ((scaled + den / 2) / den) as i64 }
-                else           { ((scaled - den / 2) / den) as i64 }
+                if scaled >= 0 {
+                    ((scaled + den / 2) / den) as i64
+                } else {
+                    ((scaled - den / 2) / den) as i64
+                }
             } else {
                 duration
             };
@@ -358,7 +363,13 @@ impl TimelineStore {
     }
 
     pub fn crop_at(&self, idx: usize) -> &CropRect {
-        static DEFAULT_CROP: CropRect = CropRect { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0, feather: 0.0 };
+        static DEFAULT_CROP: CropRect = CropRect {
+            left: 0.0,
+            top: 0.0,
+            right: 1.0,
+            bottom: 1.0,
+            feather: 0.0,
+        };
         self.crop.get(idx).unwrap_or(&DEFAULT_CROP)
     }
 

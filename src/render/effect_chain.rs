@@ -1,36 +1,42 @@
 // src/render/effect_chain.rs
 
-use std::collections::HashMap;
+use crate::render::compute::ComputePipelineCache;
 use crate::render::device::GpuDevice;
 use crate::render::graph::RenderNode;
-use crate::render::resource::{ResourceId, ResourceDescriptor, ResolutionSource};
-use crate::render::compute::ComputePipelineCache;
-use crate::render::shader::registry::ShaderRegistry;
-use crate::render::nodes::color_correction::{ColorCorrectionNode, ColorCorrectionParams};
 use crate::render::nodes::chroma_key::{ChromaKeyNode, ChromaKeyParams};
-use crate::render::nodes::gaussian_blur::{BlurPassNode, BlurParams};
+use crate::render::nodes::color_correction::{ColorCorrectionNode, ColorCorrectionParams};
+use crate::render::nodes::gaussian_blur::{BlurParams, BlurPassNode};
 use crate::render::nodes::sharpen::{SharpenNode, SharpenParams};
 use crate::render::nodes::vignette::{VignetteNode, VignetteParams};
+use crate::render::resource::{ResolutionSource, ResourceDescriptor, ResourceId};
+use crate::render::shader::registry::ShaderRegistry;
 use crate::timeline::effect::{EffectKind, EffectStore};
 use crate::timeline::transform::EffectParams;
+use std::collections::HashMap;
 
 pub struct EffectChainBuilder<'a> {
-    device:         &'a GpuDevice,
-    shaders:        &'a ShaderRegistry,
+    device: &'a GpuDevice,
+    shaders: &'a ShaderRegistry,
     pipeline_cache: &'a ComputePipelineCache,
-    canvas_width:   u32,
-    canvas_height:  u32,
+    canvas_width: u32,
+    canvas_height: u32,
 }
 
 impl<'a> EffectChainBuilder<'a> {
     pub fn new(
-        device:         &'a GpuDevice,
-        shaders:        &'a ShaderRegistry,
+        device: &'a GpuDevice,
+        shaders: &'a ShaderRegistry,
         pipeline_cache: &'a ComputePipelineCache,
-        canvas_width:   u32,
-        canvas_height:  u32,
+        canvas_width: u32,
+        canvas_height: u32,
     ) -> Self {
-        Self { device, shaders, pipeline_cache, canvas_width, canvas_height }
+        Self {
+            device,
+            shaders,
+            pipeline_cache,
+            canvas_width,
+            canvas_height,
+        }
     }
 
     /// Build a chain of nodes for a clip's effect list.
@@ -38,11 +44,11 @@ impl<'a> EffectChainBuilder<'a> {
     /// Returns the node list, the final output ResourceId, and descriptors for transient textures.
     pub fn build(
         &self,
-        store:        &EffectStore,
+        store: &EffectStore,
         effect_start: u32,
         effect_count: u16,
-        in_rgba:      ResourceId,
-        id_counter:   &mut u32,
+        in_rgba: ResourceId,
+        id_counter: &mut u32,
     ) -> EffectChainOutput {
         let mut nodes: Vec<Box<dyn RenderNode>> = Vec::new();
         let mut descriptors: HashMap<ResourceId, ResourceDescriptor> = HashMap::new();
@@ -60,7 +66,11 @@ impl<'a> EffectChainBuilder<'a> {
                     let transient_out = ResourceId::next(id_counter);
                     descriptors.insert(transient_out, rgba16_desc());
 
-                    let cc_params = Self::decode_color_correction(params, self.canvas_width, self.canvas_height);
+                    let cc_params = Self::decode_color_correction(
+                        params,
+                        self.canvas_width,
+                        self.canvas_height,
+                    );
                     let node = ColorCorrectionNode::new(
                         self.device,
                         self.shaders,
@@ -74,8 +84,16 @@ impl<'a> EffectChainBuilder<'a> {
                 }
 
                 EffectKind::GaussianBlur => {
-                    let radius = if params.data[0].is_finite() && params.data[0] > 0.0 { params.data[0] } else { 10.0 };
-                    let sigma = if params.data[1].is_finite() && params.data[1] > 0.0 { params.data[1] } else { radius * 0.5 };
+                    let radius = if params.data[0].is_finite() && params.data[0] > 0.0 {
+                        params.data[0]
+                    } else {
+                        10.0
+                    };
+                    let sigma = if params.data[1].is_finite() && params.data[1] > 0.0 {
+                        params.data[1]
+                    } else {
+                        radius * 0.5
+                    };
 
                     let h_out = ResourceId::next(id_counter);
                     descriptors.insert(h_out, rgba16_desc());
@@ -85,7 +103,12 @@ impl<'a> EffectChainBuilder<'a> {
                         self.pipeline_cache,
                         current_input,
                         h_out,
-                        BlurParams::horizontal(radius, sigma, self.canvas_width, self.canvas_height),
+                        BlurParams::horizontal(
+                            radius,
+                            sigma,
+                            self.canvas_width,
+                            self.canvas_height,
+                        ),
                         "BlurH",
                     );
                     nodes.push(Box::new(h_node));
@@ -106,7 +129,11 @@ impl<'a> EffectChainBuilder<'a> {
                 }
 
                 EffectKind::Sharpen => {
-                    let amount = if params.data[0].is_finite() { params.data[0] } else { 0.5 };
+                    let amount = if params.data[0].is_finite() {
+                        params.data[0]
+                    } else {
+                        0.5
+                    };
                     let transient_out = ResourceId::next(id_counter);
                     descriptors.insert(transient_out, rgba16_desc());
 
@@ -123,12 +150,36 @@ impl<'a> EffectChainBuilder<'a> {
                 }
 
                 EffectKind::Vignette => {
-                    let intensity = if params.data[0].is_finite() { params.data[0] } else { 0.5 };
-                    let radius = if params.data[1].is_finite() && params.data[1] > 0.0 { params.data[1] } else { 0.75 };
-                    let softness = if params.data[2].is_finite() && params.data[2] > 0.0 { params.data[2] } else { 0.45 };
-                    let roundness = if params.data[3].is_finite() { params.data[3] } else { 1.0 };
-                    let center_x = if params.data[4].is_finite() { params.data[4] } else { 0.5 };
-                    let center_y = if params.data[5].is_finite() { params.data[5] } else { 0.5 };
+                    let intensity = if params.data[0].is_finite() {
+                        params.data[0]
+                    } else {
+                        0.5
+                    };
+                    let radius = if params.data[1].is_finite() && params.data[1] > 0.0 {
+                        params.data[1]
+                    } else {
+                        0.75
+                    };
+                    let softness = if params.data[2].is_finite() && params.data[2] > 0.0 {
+                        params.data[2]
+                    } else {
+                        0.45
+                    };
+                    let roundness = if params.data[3].is_finite() {
+                        params.data[3]
+                    } else {
+                        1.0
+                    };
+                    let center_x = if params.data[4].is_finite() {
+                        params.data[4]
+                    } else {
+                        0.5
+                    };
+                    let center_y = if params.data[5].is_finite() {
+                        params.data[5]
+                    } else {
+                        0.5
+                    };
 
                     let transient_out = ResourceId::next(id_counter);
                     descriptors.insert(transient_out, rgba16_desc());
@@ -158,7 +209,8 @@ impl<'a> EffectChainBuilder<'a> {
                     let transient_out = ResourceId::next(id_counter);
                     descriptors.insert(transient_out, rgba16_desc());
 
-                    let ck_params = Self::decode_chroma_key(params, self.canvas_width, self.canvas_height);
+                    let ck_params =
+                        Self::decode_chroma_key(params, self.canvas_width, self.canvas_height);
                     let node = ChromaKeyNode::new(
                         self.device,
                         self.shaders,
@@ -194,7 +246,7 @@ impl<'a> EffectChainBuilder<'a> {
     ///   data[15]:    hue_shift
     fn decode_color_correction(
         params: &EffectParams,
-        width:  u32,
+        width: u32,
         height: u32,
     ) -> ColorCorrectionParams {
         let d = &params.data;
@@ -202,19 +254,29 @@ impl<'a> EffectChainBuilder<'a> {
         let mut gamma_r = d[4];
         let mut gamma_g = d[5];
         let mut gamma_b = d[6];
-        if !gamma_r.is_finite() || gamma_r <= 0.0 { gamma_r = 1.0; }
-        if !gamma_g.is_finite() || gamma_g <= 0.0 { gamma_g = 1.0; }
-        if !gamma_b.is_finite() || gamma_b <= 0.0 { gamma_b = 1.0; }
+        if !gamma_r.is_finite() || gamma_r <= 0.0 {
+            gamma_r = 1.0;
+        }
+        if !gamma_g.is_finite() || gamma_g <= 0.0 {
+            gamma_g = 1.0;
+        }
+        if !gamma_b.is_finite() || gamma_b <= 0.0 {
+            gamma_b = 1.0;
+        }
 
         let saturation = if d[12].is_finite() { d[12] } else { 1.0 };
         let brightness = if d[13].is_finite() { d[13] } else { 0.0 };
-        let contrast   = if d[14].is_finite() && d[14] >= 0.0 { d[14] } else { 1.0 };
-        let hue_shift  = if d[15].is_finite() { d[15] } else { 0.0 };
+        let contrast = if d[14].is_finite() && d[14] >= 0.0 {
+            d[14]
+        } else {
+            1.0
+        };
+        let hue_shift = if d[15].is_finite() { d[15] } else { 0.0 };
 
         ColorCorrectionParams {
-            lift:       [d[0],   d[1],   d[2],   0.0],
-            gamma:      [gamma_r, gamma_g, gamma_b, 1.0],
-            gain:       [d[8],   d[9],   d[10],  1.0],
+            lift: [d[0], d[1], d[2], 0.0],
+            gamma: [gamma_r, gamma_g, gamma_b, 1.0],
+            gain: [d[8], d[9], d[10], 1.0],
             saturation,
             brightness,
             contrast,
@@ -227,18 +289,14 @@ impl<'a> EffectChainBuilder<'a> {
     }
 
     /// Decode ChromaKeyParams from the raw EffectParams float array.
-    fn decode_chroma_key(
-        params: &EffectParams,
-        width:  u32,
-        height: u32,
-    ) -> ChromaKeyParams {
+    fn decode_chroma_key(params: &EffectParams, width: u32, height: u32) -> ChromaKeyParams {
         let d = &params.data;
         let ck_params = ChromaKeyParams {
-            key_hue:        d[0],
-            tolerance:      d[1],
-            softness:       d[2],
+            key_hue: d[0],
+            tolerance: d[1],
+            softness: d[2],
             min_saturation: d[3],
-            min_value:      d[4],
+            min_value: d[4],
             spill_suppress: d[5],
             width,
             height,
@@ -254,9 +312,9 @@ impl<'a> EffectChainBuilder<'a> {
 
 pub struct EffectChainOutput {
     /// Nodes to register with the RenderGraphCompiler, in chain order.
-    pub nodes:       Vec<Box<dyn RenderNode>>,
+    pub nodes: Vec<Box<dyn RenderNode>>,
     /// The ResourceId of the final output texture (input to the compositor).
-    pub final_out:   ResourceId,
+    pub final_out: ResourceId,
     /// Descriptors for all transient textures created by this chain.
     pub descriptors: HashMap<ResourceId, ResourceDescriptor>,
 }

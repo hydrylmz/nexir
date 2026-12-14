@@ -35,7 +35,10 @@ use nexir::timeline::mutation::ClipInsertParams;
 use nexir::timeline::rational::Rational;
 use nexir::timeline::store::ClipKind;
 
-const TB: Rational = Rational { num: 1, den: 90_000 };
+const TB: Rational = Rational {
+    num: 1,
+    den: 90_000,
+};
 
 /// A project with one video track and one clip, which is the smallest state in
 /// which every history operation is meaningful.
@@ -137,15 +140,23 @@ fn undo_reverses_an_edit_and_redo_reapplies_it() {
         states
     };
 
-    assert_eq!(project.clips.len(), 4, "the fixture did not build three edits");
-    assert!(history.can_undo(), "three recorded edits but nothing to undo");
+    assert_eq!(
+        project.clips.len(),
+        4,
+        "the fixture did not build three edits"
+    );
+    assert!(
+        history.can_undo(),
+        "three recorded edits but nothing to undo"
+    );
     assert!(!history.can_redo(), "redo is available before any undo");
 
     // Walk all the way back.
     for step in (0..3).rev() {
         assert!(history.undo(&mut project), "undo {step} refused");
         assert_eq!(
-            timeline_shape(&project), states[step],
+            timeline_shape(&project),
+            states[step],
             "after undoing to step {step} the timeline does not match the state \
              recorded at that point"
         );
@@ -164,7 +175,8 @@ fn undo_reverses_an_edit_and_redo_reapplies_it() {
     for (step, want) in states.iter().enumerate().skip(1) {
         assert!(history.redo(&mut project), "redo {step} refused");
         assert_eq!(
-            timeline_shape(&project), *want,
+            timeline_shape(&project),
+            *want,
             "after redoing to step {step} the timeline does not match the original"
         );
     }
@@ -173,7 +185,8 @@ fn undo_reverses_an_edit_and_redo_reapplies_it() {
         "redo on an empty stack returned true"
     );
     assert_eq!(
-        timeline_shape(&project), states[3],
+        timeline_shape(&project),
+        states[3],
         "a full undo/redo round trip did not return the timeline to where it started"
     );
 }
@@ -208,9 +221,13 @@ fn a_new_edit_after_undo_invalidates_redo() {
         "the redo branch survived a divergent edit — redoing now would reapply a \
          snapshot from a history that no longer exists"
     );
-    assert!(!history.redo(&mut project), "redo ran on an invalidated branch");
+    assert!(
+        !history.redo(&mut project),
+        "redo ran on an invalidated branch"
+    );
     assert_eq!(
-        timeline_shape(&project), divergent,
+        timeline_shape(&project),
+        divergent,
         "a refused redo still modified the project"
     );
 
@@ -218,7 +235,8 @@ fn a_new_edit_after_undo_invalidates_redo() {
     // the original edit started from — not on `two_clips`.
     assert!(history.undo(&mut project));
     assert_ne!(
-        timeline_shape(&project), two_clips,
+        timeline_shape(&project),
+        two_clips,
         "undoing the divergent edit restored the abandoned branch"
     );
 }
@@ -250,7 +268,10 @@ fn a_settings_change_is_undoable_without_reverting_the_timeline() {
     // 30000/1001 specifically: an NTSC rate is where a frame duration that drops
     // `frame_rate.den` is wrong by a factor of 1001 (see the P1.8 work), so a
     // settings field that silently fails to restore is at its most damaging here.
-    project.settings.frame_rate = Rational { num: 30_000, den: 1_001 };
+    project.settings.frame_rate = Rational {
+        num: 30_000,
+        den: 1_001,
+    };
     project.settings.width = 3840;
     project.settings.height = 2160;
     history.record_settings_change(&project, original.clone());
@@ -268,20 +289,25 @@ fn a_settings_change_is_undoable_without_reverting_the_timeline() {
          a frame-rate change and the rate stayed put"
     );
     assert_eq!(
-        timeline_shape(&project), shape_before_settings,
+        timeline_shape(&project),
+        shape_before_settings,
         "undoing a SETTINGS change also reverted the timeline — it reached back \
          past the settings edit and undid an unrelated clip edit, which is the \
          original bug in its most destructive form"
     );
 
     // Redo must reapply the settings and still leave the timeline alone.
-    assert!(history.redo(&mut project), "a settings change is not redoable");
+    assert!(
+        history.redo(&mut project),
+        "a settings change is not redoable"
+    );
     assert_eq!(
         project.settings, changed,
         "redo did not reapply the settings change"
     );
     assert_eq!(
-        timeline_shape(&project), shape_before_settings,
+        timeline_shape(&project),
+        shape_before_settings,
         "redoing a settings change modified the timeline"
     );
 
@@ -290,7 +316,8 @@ fn a_settings_change_is_undoable_without_reverting_the_timeline() {
     assert!(history.undo(&mut project), "settings undo unavailable");
     assert!(history.undo(&mut project), "the earlier clip edit was lost");
     assert_eq!(
-        project.clips.len(), 1,
+        project.clips.len(),
+        1,
         "unwinding to the bottom of the stack did not reach the one-clip state"
     );
 }
@@ -343,7 +370,8 @@ fn the_undo_stack_is_bounded_and_drops_the_oldest_entries() {
     // top leaves exactly `undos` fewer clips, which is only true if the dropped
     // snapshots came off the front.
     assert_eq!(
-        project.clips.len(), clips_at_top - undos,
+        project.clips.len(),
+        clips_at_top - undos,
         "after {undos} undos the timeline is not {undos} edits behind the top — \
          the cap dropped entries from the wrong end, so undo jumps to an ancient \
          state instead of stepping back one edit"
@@ -404,7 +432,8 @@ fn change_token_moves_on_every_mutation() {
     let idle = history.change_token();
     assert!(!history.undo(&mut project));
     assert_eq!(
-        history.change_token(), idle,
+        history.change_token(),
+        idle,
         "change_token moved on a REFUSED undo — autosave would rewrite the project \
          every time the user pressed Ctrl+Z with nothing left to undo"
     );
@@ -414,7 +443,8 @@ fn change_token_moves_on_every_mutation() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(
-        sorted.len(), seen.len(),
+        sorted.len(),
+        seen.len(),
         "change_token repeated a value across distinct mutations: {seen:?}"
     );
 }

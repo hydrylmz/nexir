@@ -1,28 +1,30 @@
 // src/render/frame_state.rs
 
-use crate::timeline::transform::{ClipTransform, BlendMode, CropRect, CornerPin, MatteMode, ClipEffects};
+use crate::render::resource::{ImportedResources, InteropPlanes};
 use crate::timeline::ids::SourceId;
 use crate::timeline::source::DecodedFrameMeta;
-use crate::render::resource::{ImportedResources, InteropPlanes};
+use crate::timeline::transform::{
+    BlendMode, ClipEffects, ClipTransform, CornerPin, CropRect, MatteMode,
+};
 
 /// One clip's contribution to the current frame.
 #[derive(Clone, Debug)]
 pub struct ClipRenderEntry {
-    pub source_id:     SourceId,
+    pub source_id: SourceId,
     /// Which GPU texture slot holds this clip's decoded RGBA data.
-    pub texture_slot:  u32,
+    pub texture_slot: u32,
     /// Z-order: 0 = bottom, higher = top.
-    pub layer_order:   u16,
+    pub layer_order: u16,
     /// Source pixel dimensions
-    pub clip_width:    u32,
-    pub clip_height:   u32,
-    pub transform:     ClipTransform,
-    pub opacity:       f32,
-    pub blend_mode:    BlendMode,
-    pub crop:          CropRect,
-    pub corner_pin:    CornerPin,
-    pub matte_mode:    MatteMode,
-    pub effects:       ClipEffects,
+    pub clip_width: u32,
+    pub clip_height: u32,
+    pub transform: ClipTransform,
+    pub opacity: f32,
+    pub blend_mode: BlendMode,
+    pub crop: CropRect,
+    pub corner_pin: CornerPin,
+    pub matte_mode: MatteMode,
+    pub effects: ClipEffects,
     /// Pixel layout and colour metadata of the frame sitting in `texture_slot`,
     /// as reported by the decoder for those exact pixels.
     ///
@@ -30,8 +32,8 @@ pub struct ClipRenderEntry {
     /// depth, chroma layout, code alignment and every colour property from here
     /// instead of from the source registry, because the decoder may have converted
     /// the frame and the container's metadata then describes something else.
-    pub frame_meta:    DecodedFrameMeta,
-    pub kind:          crate::timeline::store::ClipKind,
+    pub frame_meta: DecodedFrameMeta,
+    pub kind: crate::timeline::store::ClipKind,
     /// `Some` when this clip's frame is already in GPU textures — NVDEC decoded
     /// straight into them and `texture_slot` means nothing.
     ///
@@ -61,11 +63,11 @@ impl ClipRenderEntry {
 
 /// Everything the graph needs for one frame.
 pub struct FrameState {
-    pub pts:           i64,
-    pub canvas_width:  u32,
+    pub pts: i64,
+    pub canvas_width: u32,
     pub canvas_height: u32,
     /// All clips to composite this frame, sorted by layer_order ascending.
-    pub clips:         Vec<ClipRenderEntry>,
+    pub clips: Vec<ClipRenderEntry>,
     /// Pre-uploaded RGBA textures for test patterns (Phase 2 only).
     pub test_textures: Vec<wgpu::Texture>,
     /// Textures supplied from outside the graph for this frame — the GPU decode
@@ -75,7 +77,7 @@ pub struct FrameState {
     /// stable while the target holding a given source's planes is not. Empty is the
     /// CPU upload path and means the graph allocates every resource from its pool,
     /// exactly as before.
-    pub imported:      ImportedResources,
+    pub imported: ImportedResources,
 }
 
 impl FrameState {

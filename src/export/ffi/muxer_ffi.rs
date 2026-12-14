@@ -1,22 +1,22 @@
-use crate::io::ffi::avformat::{AVFormatContext, AVStream};
-use crate::io::ffi::avutil::{AVPacket, AVRational, AVDictionary};
 use crate::io::ffi::avcodec::{AVCodecContext, AVCodecParameters};
+use crate::io::ffi::avformat::{AVFormatContext, AVStream};
+use crate::io::ffi::avutil::{AVDictionary, AVPacket, AVRational};
 
 extern "C" {
     pub fn avformat_alloc_output_context2(
-        ctx:         *mut *mut AVFormatContext,
-        oformat:     *const std::ffi::c_void,
+        ctx: *mut *mut AVFormatContext,
+        oformat: *const std::ffi::c_void,
         format_name: *const std::ffi::c_char,
-        filename:    *const std::ffi::c_char,
+        filename: *const std::ffi::c_char,
     ) -> std::ffi::c_int;
 
     pub fn avformat_new_stream(
-        s:     *mut AVFormatContext,
+        s: *mut AVFormatContext,
         codec: *const std::ffi::c_void,
     ) -> *mut AVStream;
 
     pub fn avcodec_parameters_from_context(
-        par:  *mut AVCodecParameters,
+        par: *mut AVCodecParameters,
         codec: *const AVCodecContext,
     ) -> std::ffi::c_int;
 
@@ -45,13 +45,13 @@ extern "C" {
     /// stream copy that would drop bitstream SEI.
     /// Returns 0 on success, -1 on failure.
     pub fn avcodecpar_set_hdr10_metadata(
-        par:           *mut AVCodecParameters,
-        prim:          *const i32,
-        wp:            *const i32,
+        par: *mut AVCodecParameters,
+        prim: *const i32,
+        wp: *const i32,
         min_luminance: i32,
         max_luminance: i32,
-        max_cll:       u32,
-        max_fall:      u32,
+        max_cll: u32,
+        max_fall: u32,
     ) -> std::ffi::c_int;
 
     /// Read HDR10 static metadata back off a demuxed stream.
@@ -68,23 +68,26 @@ extern "C" {
     ) -> std::ffi::c_int;
 
     pub fn avformat_write_header_shim(
-        s:       *mut AVFormatContext,
+        s: *mut AVFormatContext,
         options: *mut *mut AVDictionary,
     ) -> std::ffi::c_int;
 
     pub fn avio_open(
-        pb:    *mut *mut std::ffi::c_void,
-        url:   *const std::ffi::c_char,
+        pb: *mut *mut std::ffi::c_void,
+        url: *const std::ffi::c_char,
         flags: std::ffi::c_int,
     ) -> std::ffi::c_int;
 
     pub fn av_stream_get_index(stream: *mut AVStream) -> std::ffi::c_int;
-    pub fn avformat_open_output_pb(s: *mut AVFormatContext, url: *const std::ffi::c_char, flags: std::ffi::c_int) -> std::ffi::c_int;
+    pub fn avformat_open_output_pb(
+        s: *mut AVFormatContext,
+        url: *const std::ffi::c_char,
+        flags: std::ffi::c_int,
+    ) -> std::ffi::c_int;
     pub fn av_packet_rescale_ts(pkt: *mut AVPacket, tb_src: AVRational, tb_dst: AVRational);
 
-
     pub fn av_interleaved_write_frame(
-        s:   *mut AVFormatContext,
+        s: *mut AVFormatContext,
         pkt: *mut AVPacket,
     ) -> std::ffi::c_int;
 

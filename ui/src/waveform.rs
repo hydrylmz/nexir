@@ -165,9 +165,8 @@ fn generate_waveform(path: &Path) -> Result<Waveform, String> {
                             nb as i32,
                         );
                         if converted > 0 {
-                            all_samples.extend(
-                                mono_buf[..converted as usize].iter().map(|s| s.abs()),
-                            );
+                            all_samples
+                                .extend(mono_buf[..converted as usize].iter().map(|s| s.abs()));
                         }
                     }
                 }

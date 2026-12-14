@@ -137,7 +137,9 @@ pub const MEDIA_CLASSES: &[MediaClass] = &[
         // A moving pattern with detail at several scales — the closest `lavfi` gets
         // to handheld camera footage without a camera.
         source_filter: "testsrc2=size=1920x1080:rate=60",
-        encoder_args: &["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"],
+        encoder_args: &[
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        ],
         why: "camera-like 1080p60 H.264 — the commonest real input",
     },
     MediaClass {
@@ -148,9 +150,10 @@ pub const MEDIA_CLASSES: &[MediaClass] = &[
         seconds: 2,
         // Whole-frame rotation: every macroblock moves and none of it is a
         // translation, which is the case the bench's rigid pan deliberately avoids.
-        source_filter:
-            "testsrc2=size=1920x1080:rate=60,rotate=a=t*0.6:c=black:ow=1920:oh=1080",
-        encoder_args: &["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"],
+        source_filter: "testsrc2=size=1920x1080:rate=60,rotate=a=t*0.6:c=black:ow=1920:oh=1080",
+        encoder_args: &[
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        ],
         why: "high motion — non-translational, so P-frames cost real bits",
     },
     MediaClass {
@@ -162,7 +165,9 @@ pub const MEDIA_CLASSES: &[MediaClass] = &[
         // `alls=30` is visible grain without becoming pure noise. Incompressible,
         // so the decoder emits a full-detail frame every time.
         source_filter: "testsrc2=size=1920x1080:rate=60,noise=alls=30:allf=t",
-        encoder_args: &["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"],
+        encoder_args: &[
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        ],
         why: "high detail/grain — defeats compression, worst case for decode",
     },
     MediaClass {
@@ -172,7 +177,9 @@ pub const MEDIA_CLASSES: &[MediaClass] = &[
         fps: 30,
         seconds: 2,
         source_filter: "testsrc2=size=3840x2160:rate=30",
-        encoder_args: &["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"],
+        encoder_args: &[
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        ],
         why: "4K30 — separates per-frame cost from per-second cost",
     },
     MediaClass {
@@ -182,7 +189,9 @@ pub const MEDIA_CLASSES: &[MediaClass] = &[
         fps: 60,
         seconds: 2,
         source_filter: "testsrc2=size=3840x2160:rate=60",
-        encoder_args: &["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"],
+        encoder_args: &[
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        ],
         why: "4K60 — the target workload, on real coded frames",
     },
 ];
@@ -229,7 +238,9 @@ pub const MULTI_4K60_SOURCES: &[MediaClass] = &[
         fps: 60,
         seconds: 2,
         source_filter: "testsrc2=size=3840x2160:rate=60",
-        encoder_args: &["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"],
+        encoder_args: &[
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        ],
         why: "4K60 — the target workload, on real coded frames",
     },
     MediaClass {
@@ -239,7 +250,9 @@ pub const MULTI_4K60_SOURCES: &[MediaClass] = &[
         fps: 60,
         seconds: 2,
         source_filter: "testsrc2=size=3840x2160:rate=60,rotate=a=t*0.6:c=black:ow=3840:oh=2160",
-        encoder_args: &["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"],
+        encoder_args: &[
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        ],
         why: "4K60, non-translational motion — a second distinct source",
     },
     MediaClass {
@@ -249,7 +262,9 @@ pub const MULTI_4K60_SOURCES: &[MediaClass] = &[
         fps: 60,
         seconds: 2,
         source_filter: "testsrc2=size=3840x2160:rate=60,noise=alls=30:allf=t",
-        encoder_args: &["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"],
+        encoder_args: &[
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        ],
         why: "4K60, grain — incompressible, the dearest of the four to decode",
     },
     MediaClass {
@@ -259,7 +274,9 @@ pub const MULTI_4K60_SOURCES: &[MediaClass] = &[
         fps: 60,
         seconds: 2,
         source_filter: "testsrc2=size=3840x2160:rate=60,vflip",
-        encoder_args: &["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"],
+        encoder_args: &[
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        ],
         why: "4K60, same detail inverted — a fourth distinct bitstream",
     },
 ];
@@ -359,7 +376,11 @@ mod tests {
         names.sort();
         let before = names.len();
         names.dedup();
-        assert_eq!(before, names.len(), "two classes share a filename: {names:?}");
+        assert_eq!(
+            before,
+            names.len(),
+            "two classes share a filename: {names:?}"
+        );
     }
 
     /// A class's declared geometry must match the filter that generates it.
@@ -477,9 +498,7 @@ mod tests {
                 "NEXIR_REQUIRE_MEDIA is set but there is no `ffmpeg` binary to \
                  validate the class recipes against"
             );
-            eprintln!(
-                "[bench_media] SKIP: no `ffmpeg` binary; no class recipe was validated."
-            );
+            eprintln!("[bench_media] SKIP: no `ffmpeg` binary; no class recipe was validated.");
             return;
         };
 

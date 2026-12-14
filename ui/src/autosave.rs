@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use nexir::autosave::{spawn_autosave_worker, AutosaveHandle};
+use nexir::autosave::{AutosaveHandle, spawn_autosave_worker};
 use nexir::project::Project;
 use nexir::project_file::ProjectFile;
 
@@ -123,15 +123,15 @@ impl AutosaveState {
     pub fn check_for_recovery(project_path: Option<&std::path::Path>) -> Option<RecoveryInfo> {
         let autosave_path = ProjectFile::autosave_path_for(project_path);
 
-        let reference_mtime = project_path.and_then(|p| {
-            std::fs::metadata(p).ok()?.modified().ok()
-        });
+        let reference_mtime = project_path.and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
 
         let found = ProjectFile::find_autosave_newer_than(&autosave_path, reference_mtime)?;
 
         // Peek at the project name without a full deserialize (fast path).
         let project_name = peek_project_name_from(&found).unwrap_or_else(|| "Untitled".into());
-        let modified = std::fs::metadata(&found).ok().and_then(|m| m.modified().ok());
+        let modified = std::fs::metadata(&found)
+            .ok()
+            .and_then(|m| m.modified().ok());
 
         Some(RecoveryInfo {
             autosave_path: found,

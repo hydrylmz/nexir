@@ -2,8 +2,8 @@
 // Safe wrapper around CUDA primary context and stream.
 // Owns the primary context retain/release lifecycle.
 
-use crate::interop::ffi::cuda_driver::*;
 use crate::interop::capability::InteropCapability;
+use crate::interop::ffi::cuda_driver::*;
 
 #[derive(Debug)]
 pub enum CudaError {
@@ -16,10 +16,10 @@ pub enum CudaError {
 }
 
 pub struct CudaContext {
-    device:  CUdevice,
-    ctx:     CUcontext,
+    device: CUdevice,
+    ctx: CUcontext,
     /// Non-blocking stream dedicated to interop copies, separate from FFmpeg's internal stream.
-    stream:  CUstream,
+    stream: CUstream,
 }
 
 unsafe impl Send for CudaContext {}
@@ -119,9 +119,15 @@ impl CudaContext {
             )));
         }
         let mut stream: CUstream = std::ptr::null_mut();
-        let ret = unsafe { cuStreamCreate(&mut stream, 1 /* CU_STREAM_NON_BLOCKING */) };
+        let ret = unsafe {
+            cuStreamCreate(&mut stream, 1 /* CU_STREAM_NON_BLOCKING */)
+        };
         unsafe {
-            cuCtxSetCurrent(if had_previous { previous } else { std::ptr::null_mut() })
+            cuCtxSetCurrent(if had_previous {
+                previous
+            } else {
+                std::ptr::null_mut()
+            })
         };
 
         if ret != CUDA_SUCCESS {
@@ -129,7 +135,11 @@ impl CudaContext {
             return Err(CudaError::StreamCreate(cu_err_to_string(ret)));
         }
 
-        Ok(Self { device, ctx, stream })
+        Ok(Self {
+            device,
+            ctx,
+            stream,
+        })
     }
 
     /// Run `f` with this context current on the calling thread, then restore
@@ -201,10 +211,15 @@ impl CudaContext {
         // Restore, including to NULL. `observed != CUDA_SUCCESS` means the query
         // itself failed, so there is no known previous state to restore and
         // unbinding is the honest choice.
-        let restore = if observed == CUDA_SUCCESS { previous } else { std::ptr::null_mut() };
+        let restore = if observed == CUDA_SUCCESS {
+            previous
+        } else {
+            std::ptr::null_mut()
+        };
         let back = unsafe { cuCtxSetCurrent(restore) };
         debug_assert_eq!(
-            back, CUDA_SUCCESS,
+            back,
+            CUDA_SUCCESS,
             "restoring the previous CUDA context failed ({}); this thread is left \
              with {:?} current",
             cu_err_to_string(back),

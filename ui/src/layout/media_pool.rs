@@ -113,30 +113,47 @@ pub fn draw(ui: &mut Ui, state: &mut MediaPoolState) {
             ui.set_width(40.0);
             ui.set_min_height(available_height);
             ui.add_space(8.0);
-            
+
             let button_size = egui::vec2(36.0, 36.0);
-            
+
             ui.vertical_centered(|ui| {
                 let media_selected = state.active_panel == LibraryPanel::MediaPool;
-                let media_color = if media_selected { Color32::WHITE } else { Color32::GRAY };
-                let media_bg = if media_selected { Color32::from_rgb(60, 60, 60) } else { Color32::TRANSPARENT };
-                let media_btn = egui::Button::new(RichText::new("🎬").color(media_color).size(20.0))
-                    .fill(media_bg)
-                    .min_size(button_size);
-                
+                let media_color = if media_selected {
+                    Color32::WHITE
+                } else {
+                    Color32::GRAY
+                };
+                let media_bg = if media_selected {
+                    Color32::from_rgb(60, 60, 60)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let media_btn =
+                    egui::Button::new(RichText::new("🎬").color(media_color).size(20.0))
+                        .fill(media_bg)
+                        .min_size(button_size);
+
                 if ui.add(media_btn).on_hover_text("Media Pool").clicked() {
                     state.active_panel = LibraryPanel::MediaPool;
                 }
-                
+
                 ui.add_space(8.0);
-                
+
                 let text_selected = state.active_panel == LibraryPanel::Text;
-                let text_color = if text_selected { Color32::WHITE } else { Color32::GRAY };
-                let text_bg = if text_selected { Color32::from_rgb(60, 60, 60) } else { Color32::TRANSPARENT };
+                let text_color = if text_selected {
+                    Color32::WHITE
+                } else {
+                    Color32::GRAY
+                };
+                let text_bg = if text_selected {
+                    Color32::from_rgb(60, 60, 60)
+                } else {
+                    Color32::TRANSPARENT
+                };
                 let text_btn = egui::Button::new(RichText::new("T").color(text_color).size(20.0))
                     .fill(text_bg)
                     .min_size(button_size);
-                
+
                 if ui.add(text_btn).on_hover_text("Text Overlays").clicked() {
                     state.active_panel = LibraryPanel::Text;
                 }
@@ -144,20 +161,29 @@ pub fn draw(ui: &mut Ui, state: &mut MediaPoolState) {
                 ui.add_space(8.0);
 
                 let effects_selected = state.active_panel == LibraryPanel::Effects;
-                let effects_color = if effects_selected { Color32::WHITE } else { Color32::GRAY };
-                let effects_bg = if effects_selected { Color32::from_rgb(60, 60, 60) } else { Color32::TRANSPARENT };
-                let effects_btn = egui::Button::new(RichText::new("✨").color(effects_color).size(20.0))
-                    .fill(effects_bg)
-                    .min_size(button_size);
+                let effects_color = if effects_selected {
+                    Color32::WHITE
+                } else {
+                    Color32::GRAY
+                };
+                let effects_bg = if effects_selected {
+                    Color32::from_rgb(60, 60, 60)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let effects_btn =
+                    egui::Button::new(RichText::new("✨").color(effects_color).size(20.0))
+                        .fill(effects_bg)
+                        .min_size(button_size);
 
                 if ui.add(effects_btn).on_hover_text("Effects").clicked() {
                     state.active_panel = LibraryPanel::Effects;
                 }
             });
         });
-        
+
         ui.separator();
-        
+
         // --- Main Content Area ---
         ui.vertical(|ui| {
             ui.set_min_width(ui.available_width());
@@ -237,7 +263,12 @@ fn draw_effects_panel(ui: &mut Ui, state: &mut MediaPoolState) {
                             ui.label(RichText::new(*icon).size(22.0));
                             ui.add_space(8.0);
                             ui.vertical(|ui| {
-                                ui.label(RichText::new(*title).size(13.0).strong().color(Color32::WHITE));
+                                ui.label(
+                                    RichText::new(*title)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                );
                                 ui.label(RichText::new(*desc).size(11.0).color(Color32::GRAY));
                             });
                         });
@@ -254,12 +285,18 @@ fn draw_effects_panel(ui: &mut Ui, state: &mut MediaPoolState) {
                 }
 
                 if response.dragged() {
-                    egui::show_tooltip_at_pointer(ui.ctx(), egui::Id::new("drag_effect_tooltip"), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(*icon).size(16.0));
-                            ui.label(RichText::new(format!("{} (Drag onto a clip)", title)).strong());
-                        });
-                    });
+                    egui::show_tooltip_at_pointer(
+                        ui.ctx(),
+                        egui::Id::new("drag_effect_tooltip"),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(*icon).size(16.0));
+                                ui.label(
+                                    RichText::new(format!("{} (Drag onto a clip)", title)).strong(),
+                                );
+                            });
+                        },
+                    );
                 }
 
                 ui.add_space(4.0);
@@ -273,13 +310,13 @@ fn draw_text_panel(ui: &mut Ui, state: &mut MediaPoolState) {
     });
     ui.separator();
     ui.add_space(6.0);
-    
+
     let text_entry = MediaEntry {
         path: PathBuf::from("nexir://internal/text"),
         name: "Basic Text".to_string(),
         kind: MediaKind::Text,
     };
-    
+
     let response = egui::Frame::none()
         .fill(Color32::from_rgb(32, 32, 32))
         .inner_margin(egui::Margin::symmetric(12.0, 10.0))
@@ -290,14 +327,23 @@ fn draw_text_panel(ui: &mut Ui, state: &mut MediaPoolState) {
                 ui.label(RichText::new("T").size(22.0).strong());
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Basic Text").size(13.0).strong().color(Color32::WHITE));
-                    ui.label(RichText::new("Drag onto timeline to add text overlay").size(11.0).color(Color32::GRAY));
+                    ui.label(
+                        RichText::new("Basic Text")
+                            .size(13.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.label(
+                        RichText::new("Drag onto timeline to add text overlay")
+                            .size(11.0)
+                            .color(Color32::GRAY),
+                    );
                 });
             });
         })
         .response
         .interact(egui::Sense::click_and_drag());
-        
+
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
@@ -305,7 +351,7 @@ fn draw_text_panel(ui: &mut Ui, state: &mut MediaPoolState) {
     if response.drag_started() {
         state.dragging_item = Some(text_entry.clone());
     }
-    
+
     if response.dragged() {
         egui::show_tooltip_at_pointer(ui.ctx(), egui::Id::new("drag_text_tooltip"), |ui| {
             ui.label("T Basic Text");
@@ -324,7 +370,10 @@ fn draw_media_pool(ui: &mut Ui, state: &mut MediaPoolState) {
                 if let Some(paths) = rfd::FileDialog::new()
                     .add_filter(
                         "Media Files",
-                        &["mp4", "mov", "mkv", "avi", "webm", "mp3", "wav", "aac", "flac", "ogg", "png", "jpg", "jpeg", "bmp", "webp"],
+                        &[
+                            "mp4", "mov", "mkv", "avi", "webm", "mp3", "wav", "aac", "flac", "ogg",
+                            "png", "jpg", "jpeg", "bmp", "webp",
+                        ],
                     )
                     .pick_files()
                 {
@@ -376,14 +425,11 @@ fn draw_media_pool(ui: &mut Ui, state: &mut MediaPoolState) {
                             ui.horizontal(|ui| {
                                 ui.label(entry.icon());
                                 ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(&entry.name)
-                                        .color(if is_selected {
-                                            Color32::WHITE
-                                        } else {
-                                            Color32::LIGHT_GRAY
-                                        }),
-                                );
+                                ui.label(RichText::new(&entry.name).color(if is_selected {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::LIGHT_GRAY
+                                }));
                             });
                         })
                         .response
@@ -402,12 +448,16 @@ fn draw_media_pool(ui: &mut Ui, state: &mut MediaPoolState) {
                     }
 
                     if response.dragged() {
-                        egui::show_tooltip_at_pointer(ui.ctx(), egui::Id::new("drag_tooltip"), |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(entry.icon());
-                                ui.label(RichText::new(&entry.name).strong());
-                            });
-                        });
+                        egui::show_tooltip_at_pointer(
+                            ui.ctx(),
+                            egui::Id::new("drag_tooltip"),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(entry.icon());
+                                    ui.label(RichText::new(&entry.name).strong());
+                                });
+                            },
+                        );
                     }
 
                     ui.add_space(2.0);

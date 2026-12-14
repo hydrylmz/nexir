@@ -1,33 +1,33 @@
 // src/io/io_layer.rs
 
-use std::sync::{Arc, Mutex};
-use dashmap::DashMap;
-use crate::timeline::ids::SourceId;
-use crate::timeline::rational::Rational;
-use crate::io::demuxer::Demuxer;
 use crate::io::decoder::Decoder;
-use crate::io::slot_pool::FrameSlotPool;
+use crate::io::demuxer::Demuxer;
 use crate::io::frame_cache::FrameCache;
 use crate::io::interop_decode::{InteropDecode, InteropDecodeTargets, InteropFrame};
 use crate::io::prefetch::PrefetchRequest;
+use crate::io::slot_pool::FrameSlotPool;
+use crate::timeline::ids::SourceId;
+use crate::timeline::rational::Rational;
 use crate::timeline::source::SourceRegistry;
+use dashmap::DashMap;
+use std::sync::{Arc, Mutex};
 
 pub struct IoLayer {
-    pub device:  Arc<wgpu::Device>,
-    pub pool:        Arc<FrameSlotPool>,
-    pub cache:   Arc<FrameCache>,
-    pub source_reg:  Arc<std::sync::RwLock<SourceRegistry>>,
+    pub device: Arc<wgpu::Device>,
+    pub pool: Arc<FrameSlotPool>,
+    pub cache: Arc<FrameCache>,
+    pub source_reg: Arc<std::sync::RwLock<SourceRegistry>>,
     /// Per-source NVDEC decode targets — G2c.
     ///
     /// Always present, never optional: [`InteropDecodeTargets`] answers
     /// `Unavailable` for every source on a host without CUDA and allocates nothing,
     /// so an `Option` here would only move the same check to every call site. The
     /// CPU path below is unchanged and is what runs whenever this declines.
-    interop:     Arc<InteropDecodeTargets>,
-    demuxers:    DashMap<SourceId, Arc<Mutex<Demuxer>>>,
-    decoders:    DashMap<SourceId, Arc<Mutex<Decoder>>>,
+    interop: Arc<InteropDecodeTargets>,
+    demuxers: DashMap<SourceId, Arc<Mutex<Demuxer>>>,
+    decoders: DashMap<SourceId, Arc<Mutex<Decoder>>>,
     prefetch_tx: std::sync::mpsc::SyncSender<PrefetchRequest>,
-    project_tb:  Rational,
+    project_tb: Rational,
     /// Last successfully decoded pts per source (for sequential playback optimisation).
     last_decoded_pts: DashMap<SourceId, i64>,
 }
@@ -40,13 +40,13 @@ impl IoLayer {
     /// upload path — the export layer, whose decode workers fill the CPU
     /// `FrameCache` ahead of the render cursor, and tests.
     pub fn new(
-        device:      Arc<wgpu::Device>,
-        pool:        Arc<FrameSlotPool>,
-        cache:       Arc<FrameCache>,
-        source_reg:  Arc<std::sync::RwLock<SourceRegistry>>,
+        device: Arc<wgpu::Device>,
+        pool: Arc<FrameSlotPool>,
+        cache: Arc<FrameCache>,
+        source_reg: Arc<std::sync::RwLock<SourceRegistry>>,
         prefetch_tx: std::sync::mpsc::SyncSender<PrefetchRequest>,
-        project_tb:  Rational,
-        interop:     Arc<InteropDecodeTargets>,
+        project_tb: Rational,
+        interop: Arc<InteropDecodeTargets>,
     ) -> Self {
         Self {
             device,
@@ -69,7 +69,10 @@ impl IoLayer {
 
     /// Clear all stale decoder/demuxer/cache state.
     /// Must be called when the project's SourceRegistry changes (new/open project).
-    pub fn reset_for_new_project(&self, new_source_reg: &std::sync::Arc<std::sync::RwLock<SourceRegistry>>) {
+    pub fn reset_for_new_project(
+        &self,
+        new_source_reg: &std::sync::Arc<std::sync::RwLock<SourceRegistry>>,
+    ) {
         // Replace the contents of our source_reg with the new one
         let new_reg = new_source_reg.read().unwrap();
         let mut our_reg = self.source_reg.write().unwrap();
@@ -91,7 +94,7 @@ impl IoLayer {
     pub fn get_or_decode(
         &self,
         source_id: SourceId,
-        pts:       i64,
+        pts: i64,
     ) -> Option<crate::io::frame_cache::CachedFrame> {
         if let Some(slot) = self.cache.touch(source_id, pts) {
             return Some(slot);
@@ -160,7 +163,11 @@ impl IoLayer {
         // Same sequential-vs-seek decision as `decode_blocking`, and for the same
         // reason: seeking per frame during playback would throw away the decoder's
         // reference frames every time.
-        let prev_pts = self.last_decoded_pts.get(&source_id).map(|v| *v).unwrap_or(i64::MIN);
+        let prev_pts = self
+            .last_decoded_pts
+            .get(&source_id)
+            .map(|v| *v)
+            .unwrap_or(i64::MIN);
         let five_seconds_pts = 5 * self.project_tb.den;
         let need_seek =
             prev_pts == i64::MIN || pts < prev_pts || (pts - prev_pts) > five_seconds_pts;
@@ -204,7 +211,10 @@ impl IoLayer {
                 None => break,
             };
             let pkt_pts = pkt.pts;
-            match self.interop.decode_into_target(source_id, &info, &mut dec, &pkt) {
+            match self
+                .interop
+                .decode_into_target(source_id, &info, &mut dec, &pkt)
+            {
                 InteropDecode::Decoded(frame) => {
                     // Same rule as the CPU path: a frame whose own pts is 0 has
                     // probably not had one set, so fall back to the packet's.
@@ -231,7 +241,7 @@ impl IoLayer {
     pub fn decode_blocking(
         &self,
         source_id: SourceId,
-        pts:       i64,
+        pts: i64,
     ) -> Option<crate::io::frame_cache::CachedFrame> {
         if let Some(slot) = self.cache.touch(source_id, pts) {
             return Some(slot);
@@ -256,7 +266,11 @@ impl IoLayer {
 
         // Check if we can decode forward without seeking.
         // Only seek if target is before last decoded position or too far ahead (>5s in 90kHz ticks).
-        let prev_pts = self.last_decoded_pts.get(&source_id).map(|v| *v).unwrap_or(i64::MIN);
+        let prev_pts = self
+            .last_decoded_pts
+            .get(&source_id)
+            .map(|v| *v)
+            .unwrap_or(i64::MIN);
         // 5 seconds in project timebase (90000 ticks/second)
         let five_seconds_pts = 5 * self.project_tb.den;
         let need_seek = is_still_image
@@ -330,7 +344,12 @@ impl IoLayer {
         };
 
         // Acquire slot AFTER early returns to avoid leaking on seek/open failures
-        let required = self.source_reg.read().unwrap().frame_size_bytes(source_id).ok()?;
+        let required = self
+            .source_reg
+            .read()
+            .unwrap()
+            .frame_size_bytes(source_id)
+            .ok()?;
         let mut slot = self.pool.acquire(required);
         while slot.is_none() {
             if !self.cache.evict_one() {
@@ -356,7 +375,10 @@ impl IoLayer {
                 for _ in 0..600 {
                     let pkt = match dem.next_video_packet().ok().flatten() {
                         Some(p) => p,
-                        None    => { hit_eof = true; break }
+                        None => {
+                            hit_eof = true;
+                            break;
+                        }
                     };
                     let pkt_pts = pkt.pts;
                     if let Some(frame) = dec.decode_into(&pkt, mapped, None).ok().flatten() {
@@ -438,10 +460,7 @@ impl IoLayer {
         Some((slot, final_meta))
     }
 
-    fn get_or_open_demuxer(
-        &self,
-        source_id: SourceId,
-    ) -> Option<Arc<Mutex<Demuxer>>> {
+    fn get_or_open_demuxer(&self, source_id: SourceId) -> Option<Arc<Mutex<Demuxer>>> {
         let resolved_id = self.source_reg.read().unwrap().resolve_proxy(source_id);
         if let Some(d) = self.demuxers.get(&resolved_id) {
             return Some(d.clone());
@@ -457,7 +476,7 @@ impl IoLayer {
     fn get_or_open_decoder(
         &self,
         source_id: SourceId,
-        demuxer:   &Arc<Mutex<Demuxer>>,
+        demuxer: &Arc<Mutex<Demuxer>>,
     ) -> Option<Arc<Mutex<Decoder>>> {
         let resolved_id = self.source_reg.read().unwrap().resolve_proxy(source_id);
         if let Some(d) = self.decoders.get(&resolved_id) {

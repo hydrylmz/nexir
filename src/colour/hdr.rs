@@ -134,8 +134,8 @@ pub fn bt2020_to_bt709(rgb: [f32; 3]) -> [f32; 3] {
 
     [
         1.660_491 * r - 0.5876411 * g - 0.0728499 * b,
-       -0.1245505 * r + 1.1328999 * g - 0.0083494 * b,
-       -0.0181508 * r - 0.1005789 * g + 1.1187297 * b,
+        -0.1245505 * r + 1.1328999 * g - 0.0083494 * b,
+        -0.0181508 * r - 0.1005789 * g + 1.1187297 * b,
     ]
 }
 
@@ -197,7 +197,11 @@ mod tests {
     fn pq_eotf_one_is_10000_nits() {
         // PQ EOTF(1.0) should return 10000 cd/m²
         let nits = pq_eotf(1.0);
-        assert!(approx_eq(nits, 10000.0, 5.0), "Expected ~10000, got {}", nits);
+        assert!(
+            approx_eq(nits, 10000.0, 5.0),
+            "Expected ~10000, got {}",
+            nits
+        );
     }
 
     #[test]
@@ -208,7 +212,10 @@ mod tests {
             assert!(
                 approx_eq(l, l2, l * 0.01 + 0.1),
                 "PQ round-trip failed for {}: got {} -> {} -> {}",
-                l, l, n, l2
+                l,
+                l,
+                n,
+                l2
             );
         }
     }
@@ -224,7 +231,11 @@ mod tests {
     fn hlg_eotf_half_maps_to_expected_value() {
         // At e = 0.5 (boundary), HLG EOTF = (0.5 * 0.5) / 3 = 0.08333...
         let result = hlg_eotf(0.5);
-        assert!(approx_eq(result, 1.0 / 12.0, EPSILON), "Expected 0.08333, got {}", result);
+        assert!(
+            approx_eq(result, 1.0 / 12.0, EPSILON),
+            "Expected 0.08333, got {}",
+            result
+        );
     }
 
     #[test]
@@ -235,7 +246,10 @@ mod tests {
             assert!(
                 approx_eq(l, l2, 0.002),
                 "HLG round-trip failed for {}: got {} -> {} -> {}",
-                l, l, e, l2
+                l,
+                l,
+                e,
+                l2
             );
         }
     }
@@ -249,7 +263,12 @@ mod tests {
         let white = [1.0_f32, 1.0, 1.0];
         let result = bt2020_to_bt709(white);
         for (i, &v) in result.iter().enumerate() {
-            assert!(approx_eq(v, 1.0, 0.01), "Channel {} = {}, expected ~1.0", i, v);
+            assert!(
+                approx_eq(v, 1.0, 0.01),
+                "Channel {} = {}, expected ~1.0",
+                i,
+                v
+            );
         }
     }
 
@@ -258,7 +277,12 @@ mod tests {
         let white = [1.0_f32, 1.0, 1.0];
         let result = bt709_to_bt2020(white);
         for (i, &v) in result.iter().enumerate() {
-            assert!(approx_eq(v, 1.0, 0.01), "Channel {} = {}, expected ~1.0", i, v);
+            assert!(
+                approx_eq(v, 1.0, 0.01),
+                "Channel {} = {}, expected ~1.0",
+                i,
+                v
+            );
         }
     }
 
@@ -271,7 +295,10 @@ mod tests {
             assert!(
                 approx_eq(orig[i], back[i], 0.001),
                 "Gamut round-trip failed channel {}: {} -> {} -> {}",
-                i, orig[i], to_bt2020[i], back[i]
+                i,
+                orig[i],
+                to_bt2020[i],
+                back[i]
             );
         }
     }
@@ -299,7 +326,11 @@ mod tests {
         // At 1.0, result should be between 0.8 and 1.0 (compressed but bright)
         let result = aces_filmic_tonemap([1.0, 1.0, 1.0]);
         for v in result {
-            assert!(v > 0.7 && v <= 1.0, "Expected 0.7..1.0 at 1.0 input, got {}", v);
+            assert!(
+                v > 0.7 && v <= 1.0,
+                "Expected 0.7..1.0 at 1.0 input, got {}",
+                v
+            );
         }
     }
 
@@ -312,4 +343,3 @@ mod tests {
         assert!(meta.max_cll >= meta.max_fall);
     }
 }
-

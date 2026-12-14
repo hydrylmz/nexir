@@ -1,4 +1,4 @@
-use super::cuda_driver::{CUresult, CUarray, CUmipmappedArray, CUexternalMemory};
+use super::cuda_driver::{CUarray, CUexternalMemory, CUmipmappedArray, CUresult};
 
 /// `CUDA_EXTERNAL_MEMORY_HANDLE_DESC_v1`.
 ///
@@ -8,24 +8,24 @@ use super::cuda_driver::{CUresult, CUarray, CUmipmappedArray, CUexternalMemory};
 /// `..Default::default()` or an explicit zeroed `reserved`.
 #[repr(C)]
 pub struct CudaExternalMemoryHandleDesc {
-    pub r#type: u32,           // CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD = 1, _WIN32 = 2
+    pub r#type: u32, // CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD = 1, _WIN32 = 2
     pub handle: HandleUnion,
-    pub size:   u64,
-    pub flags:  u32,            // CUDA_EXTERNAL_MEMORY_DEDICATED = 1 — set for texture-backed allocations
+    pub size: u64,
+    pub flags: u32, // CUDA_EXTERNAL_MEMORY_DEDICATED = 1 — set for texture-backed allocations
     pub reserved: [u32; 16],
 }
 
 #[repr(C)]
 pub union HandleUnion {
-    pub fd:    std::os::raw::c_int,            // Linux: dup'd file descriptor
-    pub win32: HandleWin32,                     // Windows: NT handle
+    pub fd: std::os::raw::c_int, // Linux: dup'd file descriptor
+    pub win32: HandleWin32,      // Windows: NT handle
 }
 
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct HandleWin32 {
     pub handle: *mut std::ffi::c_void,
-    pub name:   *const std::ffi::c_void,        // NULL when using a raw handle, not a named one
+    pub name: *const std::ffi::c_void, // NULL when using a raw handle, not a named one
 }
 
 /// `CUDA_EXTERNAL_MEMORY_MIPMAPPED_ARRAY_DESC_v1`.
@@ -34,10 +34,10 @@ pub struct HandleWin32 {
 /// [`CudaExternalMemoryHandleDesc`].
 #[repr(C)]
 pub struct CudaExternalMemoryMipmappedArrayDesc {
-    pub offset:     u64,
+    pub offset: u64,
     pub array_desc: CudaArray3DDescriptor,
     pub num_levels: u32,
-    pub reserved:   [u32; 16],
+    pub reserved: [u32; 16],
 }
 
 /// `CUDA_ARRAY3D_DESCRIPTOR_v2` — note the field order: the three extents come
@@ -45,12 +45,12 @@ pub struct CudaExternalMemoryMipmappedArrayDesc {
 /// `size_t`.
 #[repr(C)]
 pub struct CudaArray3DDescriptor {
-    pub width:        usize,
-    pub height:       usize,
-    pub depth:        usize,        // 0 for a 2D array
-    pub format:       u32,          // CU_AD_FORMAT_* — must match the imported footprint
-    pub num_channels: u32,          // 1..=4
-    pub flags:        u32,          // CUDA_ARRAY3D_SURFACE_LDST = 2 — required for read/write access
+    pub width: usize,
+    pub height: usize,
+    pub depth: usize,      // 0 for a 2D array
+    pub format: u32,       // CU_AD_FORMAT_* — must match the imported footprint
+    pub num_channels: u32, // 1..=4
+    pub flags: u32,        // CUDA_ARRAY3D_SURFACE_LDST = 2 — required for read/write access
 }
 
 /// `CUDA_EXTERNAL_MEMORY_BUFFER_DESC_v1` — the buffer sibling of
@@ -81,8 +81,8 @@ pub struct CudaExternalMemoryBufferDesc {
     /// one.  Verified with exactly that pair — and separately verified that a
     /// LOGICAL-sized import also works on this driver, so the asymmetry is a
     /// correctness choice, not a hard requirement (see `external_buffer.rs`).
-    pub size:   u64,
-    pub flags:  u32,
+    pub size: u64,
+    pub flags: u32,
     pub reserved: [u32; 16],
 }
 
@@ -95,15 +95,15 @@ const _: () = {
     assert!(std::mem::size_of::<CudaExternalMemoryMipmappedArrayDesc>() == 120);
 };
 
-pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD:        u32 = 1;
-pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32:      u32 = 2;
+pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD: u32 = 1;
+pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32: u32 = 2;
 /// A D3D12 *heap* handle.
 ///
 /// This is the value the D3D12 import paths in this crate used to pass while
 /// calling it `..._D3D12_RESOURCE`, and it works — see the note on
 /// [`CU_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE`].  Kept named correctly so
 /// the mistake cannot be made again from the constant list.
-pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_HEAP:        u32 = 4;
+pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_HEAP: u32 = 4;
 /// A D3D12 *resource* handle, i.e. what `ID3D12Device::CreateSharedHandle` on an
 /// `ID3D12Resource` returns — which is what every import in this crate passes.
 ///
@@ -117,36 +117,36 @@ pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_HEAP:        u32 = 4;
 /// behaviour — it was a wrong NAME on a lenient driver, which is exactly the
 /// kind of thing that stops being harmless on the next driver.  The imports now
 /// pass 5, the value the header defines for the handle they actually hold.
-pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE:    u32 = 5;
-pub const CUDA_EXTERNAL_MEMORY_DEDICATED:                  u32 = 1;
+pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE: u32 = 5;
+pub const CUDA_EXTERNAL_MEMORY_DEDICATED: u32 = 1;
 
 // CUarray_format values.  CUDA validates the (format, num_channels) pair against
 // the imported allocation's footprint, so these must describe the same bytes per
 // pixel as the D3D12/Vulkan format being imported — see
 // `external_texture::CudaArrayFormat::for_wgpu`.
-pub const CU_AD_FORMAT_UNSIGNED_INT8:                       u32 = 0x01;
-pub const CU_AD_FORMAT_UNSIGNED_INT16:                      u32 = 0x02;
-pub const CU_AD_FORMAT_UNSIGNED_INT32:                      u32 = 0x03;
-pub const CU_AD_FORMAT_HALF:                                u32 = 0x10;
-pub const CU_AD_FORMAT_FLOAT:                               u32 = 0x20;
-pub const CUDA_ARRAY3D_SURFACE_LDST:                        u32 = 2;
+pub const CU_AD_FORMAT_UNSIGNED_INT8: u32 = 0x01;
+pub const CU_AD_FORMAT_UNSIGNED_INT16: u32 = 0x02;
+pub const CU_AD_FORMAT_UNSIGNED_INT32: u32 = 0x03;
+pub const CU_AD_FORMAT_HALF: u32 = 0x10;
+pub const CU_AD_FORMAT_FLOAT: u32 = 0x20;
+pub const CUDA_ARRAY3D_SURFACE_LDST: u32 = 2;
 
 unsafe extern "C" {
     pub fn cuImportExternalMemory(
         ext_mem: *mut CUexternalMemory,
-        desc:    *const CudaExternalMemoryHandleDesc,
+        desc: *const CudaExternalMemoryHandleDesc,
     ) -> CUresult;
 
     pub fn cuExternalMemoryGetMappedMipmappedArray(
-        mipmap:  *mut CUmipmappedArray,
+        mipmap: *mut CUmipmappedArray,
         ext_mem: CUexternalMemory,
-        desc:    *const CudaExternalMemoryMipmappedArrayDesc,
+        desc: *const CudaExternalMemoryMipmappedArrayDesc,
     ) -> CUresult;
 
     pub fn cuMipmappedArrayGetLevel(
         level_array: *mut CUarray,
-        mipmap:      CUmipmappedArray,
-        level:       u32,
+        mipmap: CUmipmappedArray,
+        level: u32,
     ) -> CUresult;
 
     /// Map imported memory as a flat device pointer.
@@ -160,7 +160,7 @@ unsafe extern "C" {
     pub fn cuExternalMemoryGetMappedBuffer(
         dev_ptr: *mut super::cuda_driver::CUdeviceptr,
         ext_mem: CUexternalMemory,
-        desc:    *const CudaExternalMemoryBufferDesc,
+        desc: *const CudaExternalMemoryBufferDesc,
     ) -> CUresult;
 
     pub fn cuMipmappedArrayDestroy(mipmap: CUmipmappedArray) -> CUresult;
@@ -168,26 +168,26 @@ unsafe extern "C" {
 
     pub fn cuMemcpy2DAsync_v2(
         copy_params: *const CudaMemcpy2D,
-        stream:      super::cuda_driver::CUstream,
+        stream: super::cuda_driver::CUstream,
     ) -> CUresult;
 }
 
 #[repr(C)]
 pub struct CudaMemcpy2D {
     pub src_x_in_bytes: usize,
-    pub src_y:          usize,
-    pub src_member_type: u32,     // CU_MEMORYTYPE_DEVICE = 2, or _ARRAY = 3
-    pub src_host:       *const std::ffi::c_void,
-    pub src_device:     super::cuda_driver::CUdeviceptr,
-    pub src_array:      CUarray,
-    pub src_pitch:      usize,
+    pub src_y: usize,
+    pub src_member_type: u32, // CU_MEMORYTYPE_DEVICE = 2, or _ARRAY = 3
+    pub src_host: *const std::ffi::c_void,
+    pub src_device: super::cuda_driver::CUdeviceptr,
+    pub src_array: CUarray,
+    pub src_pitch: usize,
     pub dst_x_in_bytes: usize,
-    pub dst_y:          usize,
+    pub dst_y: usize,
     pub dst_member_type: u32,
-    pub dst_host:       *mut std::ffi::c_void,
-    pub dst_device:     super::cuda_driver::CUdeviceptr,
-    pub dst_array:      CUarray,
-    pub dst_pitch:      usize,
+    pub dst_host: *mut std::ffi::c_void,
+    pub dst_device: super::cuda_driver::CUdeviceptr,
+    pub dst_array: CUarray,
+    pub dst_pitch: usize,
     pub width_in_bytes: usize,
-    pub height:         usize,
+    pub height: usize,
 }

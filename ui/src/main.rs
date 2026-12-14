@@ -49,11 +49,12 @@ impl log::Log for SimpleFileLogger {
 
         // Write to file
         if let Ok(mut guard) = self.file.lock()
-            && let Some(file) = guard.as_mut() {
-                use std::io::Write;
-                let _ = file.write_all(msg.as_bytes());
-                let _ = file.flush();
-            }
+            && let Some(file) = guard.as_mut()
+        {
+            use std::io::Write;
+            let _ = file.write_all(msg.as_bytes());
+            let _ = file.flush();
+        }
     }
 
     fn flush(&self) {}
@@ -116,10 +117,11 @@ fn main() {
         eprint!("{}", log_content);
 
         if let Ok(exe_path) = std::env::current_exe()
-            && let Some(dir) = exe_path.parent() {
-                let log_path = dir.join("nexir_crash.log");
-                let _ = std::fs::write(log_path, log_content);
-            }
+            && let Some(dir) = exe_path.parent()
+        {
+            let log_path = dir.join("nexir_crash.log");
+            let _ = std::fs::write(log_path, log_content);
+        }
     }));
 
     info!("Starting Nexir UI");

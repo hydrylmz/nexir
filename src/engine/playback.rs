@@ -16,8 +16,8 @@ use crate::timeline::source::SourceRegistry;
 use crate::timeline::store::TimelineStore;
 use crate::timeline::track::TrackList;
 use std::sync::{
-    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
 };
 
 pub struct PlaybackEngine {

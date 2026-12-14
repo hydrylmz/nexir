@@ -1,7 +1,7 @@
-﻿// src/timeline/keyframe.rs
+// src/timeline/keyframe.rs
 
-use serde::{Deserialize, Serialize};
 use crate::timeline::ids::ClipId;
+use serde::{Deserialize, Serialize};
 
 /// Identifies one animatable numeric parameter on a clip.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -180,14 +180,7 @@ impl KeyframeTrack {
                 self.keys[idx].interp = interp;
             }
             Err(idx) => {
-                self.keys.insert(
-                    idx,
-                    Keyframe {
-                        pts,
-                        value,
-                        interp,
-                    },
-                );
+                self.keys.insert(idx, Keyframe { pts, value, interp });
             }
         }
     }
@@ -248,7 +241,11 @@ impl KeyframeStore {
     }
 
     /// Find or create a mutable track for `(clip_id, param)`.
-    pub fn get_track_mut(&mut self, clip_id: ClipId, param: AnimParam) -> Option<&mut KeyframeTrack> {
+    pub fn get_track_mut(
+        &mut self,
+        clip_id: ClipId,
+        param: AnimParam,
+    ) -> Option<&mut KeyframeTrack> {
         self.tracks
             .iter_mut()
             .find(|t| t.clip_id == clip_id && t.param == param)

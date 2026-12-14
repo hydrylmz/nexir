@@ -70,14 +70,15 @@ mod interop_correctness {
         let cpu_frames = {
             let mut demuxer = crate::io::demuxer::Demuxer::open(std::path::Path::new(&test_file))
                 .expect("failed to open test file (CPU path)");
-            let stream = demuxer.video_stream.clone()
+            let stream = demuxer
+                .video_stream
+                .clone()
                 .expect("no video stream (CPU path)");
             let mut decoder = crate::io::decoder::Decoder::open(&stream, stream.codecpar, true)
                 .expect("failed to open decoder (CPU path)");
 
-            let frame_size = stream.width.unwrap_or(1920) as usize
-                * stream.height.unwrap_or(1080) as usize
-                * 4; // conservative: enough for YUV420p or NV12
+            let frame_size =
+                stream.width.unwrap_or(1920) as usize * stream.height.unwrap_or(1080) as usize * 4; // conservative: enough for YUV420p or NV12
             let mut frames: Vec<Vec<u8>> = Vec::new();
 
             for _ in 0..10 {
@@ -95,16 +96,23 @@ mod interop_correctness {
         let interop_frames = {
             let mut demuxer = crate::io::demuxer::Demuxer::open(std::path::Path::new(&test_file))
                 .expect("failed to open test file (interop path)");
-            let stream = demuxer.video_stream.clone()
+            let stream = demuxer
+                .video_stream
+                .clone()
                 .expect("no video stream (interop path)");
-            let width  = stream.width.unwrap_or(1920);
+            let width = stream.width.unwrap_or(1920);
             let height = stream.height.unwrap_or(1080);
             let mut decoder = crate::io::decoder::Decoder::open(&stream, stream.codecpar, true)
                 .expect("failed to open decoder (interop path)");
 
             let target = crate::interop::decode_interop::DecodeInteropTarget::new(
-                std::sync::Arc::clone(&cuda_ctx), &device, capability.transport, width, height,
-            ).expect("failed to create DecodeInteropTarget");
+                std::sync::Arc::clone(&cuda_ctx),
+                &device,
+                capability.transport,
+                width,
+                height,
+            )
+            .expect("failed to create DecodeInteropTarget");
 
             // For the interop path, instead of reading back into a CPU buffer,
             // we call decode_into with the interop option, then readback the
@@ -129,9 +137,12 @@ mod interop_correctness {
                             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                             mapped_at_creation: false,
                         });
-                        let mut encoder = device.device.create_command_encoder(
-                            &wgpu::CommandEncoderDescriptor { label: Some("Y Readback Enc") }
-                        );
+                        let mut encoder =
+                            device
+                                .device
+                                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some("Y Readback Enc"),
+                                });
                         encoder.copy_texture_to_buffer(
                             wgpu::ImageCopyTexture {
                                 texture: target.y_texture(),
@@ -147,7 +158,11 @@ mod interop_correctness {
                                     rows_per_image: Some(height),
                                 },
                             },
-                            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                            wgpu::Extent3d {
+                                width,
+                                height,
+                                depth_or_array_layers: 1,
+                            },
                         );
                         device.queue.submit(Some(encoder.finish()));
 
@@ -175,7 +190,9 @@ mod interop_correctness {
             let mut max_diff = 0u8;
             for i in 0..compare_len {
                 let diff = cpu[i].abs_diff(interop[i]);
-                if diff > max_diff { max_diff = diff; }
+                if diff > max_diff {
+                    max_diff = diff;
+                }
             }
             assert!(
                 max_diff <= 2,
@@ -201,7 +218,9 @@ mod interop_correctness {
         let test_file = match std::env::var("VE_TEST_FILE_4K") {
             Ok(f) => f,
             Err(_) => {
-                eprintln!("[export_interop_decodable_and_faster] VE_TEST_FILE_4K not set — skipping.");
+                eprintln!(
+                    "[export_interop_decodable_and_faster] VE_TEST_FILE_4K not set — skipping."
+                );
                 return;
             }
         };
@@ -214,14 +233,17 @@ mod interop_correctness {
         };
 
         let tmp = std::env::temp_dir();
-        let cpu_out  = tmp.join("nexir_test_export_cpu.mp4");
+        let cpu_out = tmp.join("nexir_test_export_cpu.mp4");
         let cuda_out = tmp.join("nexir_test_export_cuda.mp4");
 
         // Step 2 — CPU path (forced FfmpegEncoder backend).
         let cpu_start = std::time::Instant::now();
         run_export_with_backend(
-            &test_file, &cpu_out, &capability, &device,
-            /*force_cpu=*/true,
+            &test_file,
+            &cpu_out,
+            &capability,
+            &device,
+            /*force_cpu=*/ true,
         );
         let cpu_duration = cpu_start.elapsed();
 
@@ -230,8 +252,11 @@ mod interop_correctness {
             .expect("failed to create CudaContext");
         let cuda_start = std::time::Instant::now();
         run_export_with_backend(
-            &test_file, &cuda_out, &capability, &device,
-            /*force_cpu=*/false,
+            &test_file,
+            &cuda_out,
+            &capability,
+            &device,
+            /*force_cpu=*/ false,
         );
         let cuda_duration = cuda_start.elapsed();
         let _ = cuda_ctx; // keep alive
@@ -247,8 +272,8 @@ mod interop_correctness {
         );
 
         // Step 5 — Assert at least 25% wall-clock improvement.
-        let improvement = (cpu_duration.as_secs_f64() - cuda_duration.as_secs_f64())
-            / cpu_duration.as_secs_f64();
+        let improvement =
+            (cpu_duration.as_secs_f64() - cuda_duration.as_secs_f64()) / cpu_duration.as_secs_f64();
         eprintln!(
             "[export_interop_decodable_and_faster] CPU: {:.2}s  CUDA: {:.2}s  improvement: {:.1}%",
             cpu_duration.as_secs_f64(),
@@ -269,11 +294,11 @@ mod interop_correctness {
     /// Stub helper that runs an export through ExportEngine with the specified backend.
     /// `force_cpu = true` overrides the capability to disable CUDA interop.
     fn run_export_with_backend(
-        _input:     &str,
-        output:     &std::path::Path,
+        _input: &str,
+        output: &std::path::Path,
         capability: &InteropCapability,
-        _device:    &GpuDevice,
-        force_cpu:  bool,
+        _device: &GpuDevice,
+        force_cpu: bool,
     ) {
         // When force_cpu is true, shadow the capability with a None variant
         // so VideoEncoderBackend::select() always picks FfmpegEncoder.

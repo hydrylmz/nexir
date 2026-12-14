@@ -9,9 +9,9 @@ pub enum InteropTransport {
 
 #[derive(Clone, Debug)]
 pub struct InteropCapability {
-    pub transport:        InteropTransport,
+    pub transport: InteropTransport,
     pub cuda_device_ordinal: i32,
-    pub driver_version:   String,
+    pub driver_version: String,
 }
 
 impl InteropCapability {
@@ -21,12 +21,17 @@ impl InteropCapability {
 
         let transport = match backend {
             wgpu::Backend::Vulkan if cfg!(target_os = "linux") => InteropTransport::VulkanOpaqueFd,
-            wgpu::Backend::Dx12   if cfg!(target_os = "windows") => InteropTransport::D3D12Win32Handle,
+            wgpu::Backend::Dx12 if cfg!(target_os = "windows") => {
+                InteropTransport::D3D12Win32Handle
+            }
             _ => return Self::none(),
         };
 
         if info.vendor != 0x10DE {
-            log::warn!("InteropCapability::probe rejected: vendor is 0x{:X}, not NVIDIA (0x10DE)", info.vendor);
+            log::warn!(
+                "InteropCapability::probe rejected: vendor is 0x{:X}, not NVIDIA (0x10DE)",
+                info.vendor
+            );
             return Self::none();
         }
 
@@ -55,30 +60,43 @@ impl InteropCapability {
 
         let ret = unsafe { crate::interop::ffi::cuda_driver::cuInit(0) };
         if ret != crate::interop::ffi::cuda_driver::CUDA_SUCCESS {
-            log::warn!("InteropCapability::probe rejected: cuInit(0) failed with error code {:?}", ret);
+            log::warn!(
+                "InteropCapability::probe rejected: cuInit(0) failed with error code {:?}",
+                ret
+            );
             return Self::none();
         }
 
         let mut driver_version = 0;
-        unsafe { crate::interop::ffi::cuda_driver::cuDriverGetVersion(&mut driver_version); }
-        
+        unsafe {
+            crate::interop::ffi::cuda_driver::cuDriverGetVersion(&mut driver_version);
+        }
+
         let min_version = match transport {
             InteropTransport::VulkanOpaqueFd => 4100,
             InteropTransport::D3D12Win32Handle => 11000,
             _ => 0,
         };
         if driver_version < min_version {
-            log::warn!("InteropCapability::probe rejected: driver version {} < min version {}", driver_version, min_version);
+            log::warn!(
+                "InteropCapability::probe rejected: driver version {} < min version {}",
+                driver_version,
+                min_version
+            );
             return Self::none();
         }
 
         let mut count = 0;
-        unsafe { crate::interop::ffi::cuda_driver::cuDeviceGetCount(&mut count); }
-        
+        unsafe {
+            crate::interop::ffi::cuda_driver::cuDeviceGetCount(&mut count);
+        }
+
         let mut cuda_device_ordinal = -1;
         for i in 0..count {
             let mut cu_dev = 0;
-            if unsafe { crate::interop::ffi::cuda_driver::cuDeviceGet(&mut cu_dev, i) } == crate::interop::ffi::cuda_driver::CUDA_SUCCESS {
+            if unsafe { crate::interop::ffi::cuda_driver::cuDeviceGet(&mut cu_dev, i) }
+                == crate::interop::ffi::cuda_driver::CUDA_SUCCESS
+            {
                 cuda_device_ordinal = i;
                 break;
             }

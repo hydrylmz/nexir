@@ -50,18 +50,18 @@ impl ClipTransform {
     /// Returns true if this transform is the identity (within f32 epsilon).
     pub fn is_identity(&self) -> bool {
         let id = Self::identity();
-        (self.position[0] - id.position[0]).abs() < f32::EPSILON &&
-        (self.position[1] - id.position[1]).abs() < f32::EPSILON &&
-        (self.scale[0] - id.scale[0]).abs() < f32::EPSILON &&
-        (self.scale[1] - id.scale[1]).abs() < f32::EPSILON &&
-        (self.rotation - id.rotation).abs() < f32::EPSILON &&
-        (self.anchor[0] - id.anchor[0]).abs() < f32::EPSILON &&
-        (self.anchor[1] - id.anchor[1]).abs() < f32::EPSILON
+        (self.position[0] - id.position[0]).abs() < f32::EPSILON
+            && (self.position[1] - id.position[1]).abs() < f32::EPSILON
+            && (self.scale[0] - id.scale[0]).abs() < f32::EPSILON
+            && (self.scale[1] - id.scale[1]).abs() < f32::EPSILON
+            && (self.rotation - id.rotation).abs() < f32::EPSILON
+            && (self.anchor[0] - id.anchor[0]).abs() < f32::EPSILON
+            && (self.anchor[1] - id.anchor[1]).abs() < f32::EPSILON
     }
 
     /// Decompose into the 3x3 column-major affine matrix that the GPU vertex shader expects.
     /// The matrix maps from clip UV coordinates [0..1] to NDC coordinates [-1..1].
-    pub fn to_matrix(&self, clip_w: f32, clip_h: f32, canvas_w: f32, canvas_h: f32) -> [f32; 9] { 
+    pub fn to_matrix(&self, clip_w: f32, clip_h: f32, canvas_w: f32, canvas_h: f32) -> [f32; 9] {
         // Negate rotation to make positive values rotate counter-clockwise (since Y is down)
         let (sin_r, cos_r) = (-self.rotation).sin_cos();
 
@@ -80,10 +80,10 @@ impl ClipTransform {
         // Matrix mapping UV [0..1] to canvas pixels
         let m00 = sx * cos_r * clip_w;
         let m10 = sx * sin_r * clip_w;
-        
+
         let m01 = -sy * sin_r * clip_h;
-        let m11 =  sy * cos_r * clip_h;
-        
+        let m11 = sy * cos_r * clip_h;
+
         let m02 = tx - (ax * sx * cos_r - ay * sy * sin_r);
         let m12 = ty - (ax * sx * sin_r + ay * sy * cos_r);
 
@@ -92,12 +92,17 @@ impl ClipTransform {
         let to_ndc_y = -2.0 / canvas_h;
 
         [
-            m00 * to_ndc_x,       m10 * to_ndc_y,       0.0,
-            m01 * to_ndc_x,       m11 * to_ndc_y,       0.0,
-            m02 * to_ndc_x - 1.0, m12 * to_ndc_y + 1.0, 1.0,
+            m00 * to_ndc_x,
+            m10 * to_ndc_y,
+            0.0,
+            m01 * to_ndc_x,
+            m11 * to_ndc_y,
+            0.0,
+            m02 * to_ndc_x - 1.0,
+            m12 * to_ndc_y + 1.0,
+            1.0,
         ]
     }
-    
 }
 
 /// Compositing blend modes – GPU fragment shader interprets the `blend_mode` u32 field.
@@ -179,10 +184,18 @@ impl BlendMode {
     /// All blend modes in display order.
     pub fn all() -> &'static [BlendMode] {
         &[
-            BlendMode::Normal, BlendMode::Add, BlendMode::Multiply,
-            BlendMode::Screen, BlendMode::Overlay, BlendMode::Darken,
-            BlendMode::Lighten, BlendMode::ColorDodge, BlendMode::ColorBurn,
-            BlendMode::HardLight, BlendMode::SoftLight, BlendMode::Difference,
+            BlendMode::Normal,
+            BlendMode::Add,
+            BlendMode::Multiply,
+            BlendMode::Screen,
+            BlendMode::Overlay,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+            BlendMode::ColorDodge,
+            BlendMode::ColorBurn,
+            BlendMode::HardLight,
+            BlendMode::SoftLight,
+            BlendMode::Difference,
             BlendMode::Exclusion,
         ]
     }
@@ -193,16 +206,22 @@ impl BlendMode {
 /// `feather` controls a soft gradient at the crop edge (0 = hard, 1 = full clip width feather).
 #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CropRect {
-    pub left:    f32,
-    pub top:     f32,
-    pub right:   f32,
-    pub bottom:  f32,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
     pub feather: f32,
 }
 
 impl Default for CropRect {
     fn default() -> Self {
-        Self { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0, feather: 0.0 }
+        Self {
+            left: 0.0,
+            top: 0.0,
+            right: 1.0,
+            bottom: 1.0,
+            feather: 0.0,
+        }
     }
 }
 
@@ -228,8 +247,12 @@ impl CropRect {
         self.top = self.top.clamp(0.0, 1.0);
         self.bottom = self.bottom.clamp(0.0, 1.0);
         self.feather = self.feather.clamp(0.0, 1.0);
-        if self.left > self.right { std::mem::swap(&mut self.left, &mut self.right); }
-        if self.top > self.bottom { std::mem::swap(&mut self.top, &mut self.bottom); }
+        if self.left > self.right {
+            std::mem::swap(&mut self.left, &mut self.right);
+        }
+        if self.top > self.bottom {
+            std::mem::swap(&mut self.top, &mut self.bottom);
+        }
     }
 
     /// Returns the alpha multiplier at a given normalised clip UV, applying feather.
@@ -262,25 +285,27 @@ impl CropRect {
 /// Identity = corners at (0,0), (1,0), (0,1), (1,1).
 #[derive(Copy, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CornerPin {
-    pub top_left:     [f32; 2],
-    pub top_right:    [f32; 2],
-    pub bottom_left:  [f32; 2],
+    pub top_left: [f32; 2],
+    pub top_right: [f32; 2],
+    pub bottom_left: [f32; 2],
     pub bottom_right: [f32; 2],
 }
 
 impl Default for CornerPin {
     fn default() -> Self {
         Self {
-            top_left:     [0.0, 0.0],
-            top_right:    [1.0, 0.0],
-            bottom_left:  [0.0, 1.0],
+            top_left: [0.0, 0.0],
+            top_right: [1.0, 0.0],
+            bottom_left: [0.0, 1.0],
             bottom_right: [1.0, 1.0],
         }
     }
 }
 
 impl CornerPin {
-    pub fn identity() -> Self { Self::default() }
+    pub fn identity() -> Self {
+        Self::default()
+    }
 
     pub fn is_identity(&self) -> bool {
         let id = Self::identity();
@@ -290,10 +315,14 @@ impl CornerPin {
     /// Pack corners into 8 floats for GPU upload (TL, TR, BL, BR each as [u,v]).
     pub fn to_gpu(&self) -> [f32; 8] {
         [
-            self.top_left[0], self.top_left[1],
-            self.top_right[0], self.top_right[1],
-            self.bottom_left[0], self.bottom_left[1],
-            self.bottom_right[0], self.bottom_right[1],
+            self.top_left[0],
+            self.top_left[1],
+            self.top_right[0],
+            self.top_right[1],
+            self.bottom_left[0],
+            self.bottom_left[1],
+            self.bottom_right[0],
+            self.bottom_right[1],
         ]
     }
 }
@@ -381,9 +410,7 @@ pub fn blend_channel(mode: BlendMode, src: f32, dst: f32) -> f32 {
                 1.0 - 2.0 * (1.0 - src) * (1.0 - dst)
             }
         }
-        BlendMode::SoftLight => {
-            (1.0 - 2.0 * src) * dst * dst + 2.0 * src * dst
-        }
+        BlendMode::SoftLight => (1.0 - 2.0 * src) * dst * dst + 2.0 * src * dst,
         BlendMode::Difference => (src - dst).abs(),
         BlendMode::Exclusion => src + dst - 2.0 * src * dst,
     }
@@ -437,7 +464,11 @@ impl GeometricMask {
     pub fn alpha_at(&self, u: f32, v: f32) -> f32 {
         match self {
             GeometricMask::Rectangle(rect) => rect.alpha_at(u, v),
-            GeometricMask::Ellipse { center, radius, feather } => {
+            GeometricMask::Ellipse {
+                center,
+                radius,
+                feather,
+            } => {
                 if radius[0] <= 0.0 || radius[1] <= 0.0 {
                     return 0.0;
                 }
@@ -446,7 +477,11 @@ impl GeometricMask {
                 let dist_sq = dx * dx + dy * dy;
                 let dist = dist_sq.sqrt();
                 if *feather < f32::EPSILON {
-                    if dist <= 1.0 { 1.0 } else { 0.0 }
+                    if dist <= 1.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
                 } else {
                     let half_f = *feather * 0.5;
                     ((1.0 + half_f - dist) / *feather).clamp(0.0, 1.0)
@@ -469,7 +504,11 @@ impl GeometricMask {
                     }
                     j = i;
                 }
-                if inside { 1.0 } else { 0.0 }
+                if inside {
+                    1.0
+                } else {
+                    0.0
+                }
             }
         }
     }
@@ -596,5 +635,9 @@ impl Default for ClipEffects {
     }
 }
 
-fn default_ck_min_saturation() -> f32 { 0.08 }
-fn default_ck_spill_suppress()  -> f32 { 0.3  }
+fn default_ck_min_saturation() -> f32 {
+    0.08
+}
+fn default_ck_spill_suppress() -> f32 {
+    0.3
+}

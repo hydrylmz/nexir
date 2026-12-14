@@ -15,11 +15,11 @@
 //   - The render thread waits on the barrier for frame N if it isn't cached yet.
 //   - The decode worker signals the barrier each time it inserts frame N.
 
-use std::sync::{Arc, Condvar, Mutex};
-use std::collections::HashMap;
-use crate::io::io_layer::IoLayer;
 use crate::io::frame_cache::FrameCache;
+use crate::io::io_layer::IoLayer;
 use crate::timeline::ids::SourceId;
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex};
 
 /// How many frames the decode worker tries to stay ahead of the render cursor.
 pub const DECODE_LOOKAHEAD: usize = 16;
@@ -29,14 +29,14 @@ pub struct DecodeSync {
     /// The index of the next frame the render loop is about to consume.
     /// The decode worker reads this to know how far ahead to decode.
     pub render_cursor: Mutex<usize>,
-    pub condvar:       Condvar,
+    pub condvar: Condvar,
 }
 
 impl DecodeSync {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             render_cursor: Mutex::new(0),
-            condvar:       Condvar::new(),
+            condvar: Condvar::new(),
         })
     }
 
@@ -53,34 +53,50 @@ impl DecodeSync {
 
 /// One decode worker per (source_id, pts_sequence) pair.
 pub struct ExportDecodeWorker {
-    io:          Arc<IoLayer>,
-    cache:       Arc<FrameCache>,
-    source_id:   SourceId,
+    io: Arc<IoLayer>,
+    cache: Arc<FrameCache>,
+    source_id: SourceId,
     /// Ordered list of (frame_idx, quantized_source_pts) to decode.
-    work_items:  Vec<(usize, i64)>,
-    sync:        Arc<DecodeSync>,
+    work_items: Vec<(usize, i64)>,
+    sync: Arc<DecodeSync>,
 }
 
 impl ExportDecodeWorker {
     pub fn new(
-        io:         Arc<IoLayer>,
-        cache:      Arc<FrameCache>,
-        source_id:  SourceId,
+        io: Arc<IoLayer>,
+        cache: Arc<FrameCache>,
+        source_id: SourceId,
         work_items: Vec<(usize, i64)>,
-        sync:       Arc<DecodeSync>,
+        sync: Arc<DecodeSync>,
     ) -> Self {
-        Self { io, cache, source_id, work_items, sync }
+        Self {
+            io,
+            cache,
+            source_id,
+            work_items,
+            sync,
+        }
     }
 
     pub fn run(self) {
-        let Self { io, cache, source_id, work_items, sync } = self;
+        let Self {
+            io,
+            cache,
+            source_id,
+            work_items,
+            sync,
+        } = self;
 
         for (frame_idx, pts) in work_items {
             // Wait until the render cursor is close enough that decoding this
             // frame makes sense (don't run too far ahead — wastes cache slots).
             let mut cur = sync.render_cursor.lock().unwrap();
             while frame_idx >= *cur + DECODE_LOOKAHEAD {
-                cur = sync.condvar.wait_timeout(cur, std::time::Duration::from_millis(10)).unwrap().0;
+                cur = sync
+                    .condvar
+                    .wait_timeout(cur, std::time::Duration::from_millis(10))
+                    .unwrap()
+                    .0;
             }
             drop(cur);
 
@@ -101,9 +117,7 @@ impl ExportDecodeWorker {
 ///
 /// `frames`: iterator over (frame_index, source_id, quantized_pts) for every
 /// frame in the export — the caller builds this from FrameScheduler state.
-pub fn build_work_items(
-    frames: &[(usize, SourceId, i64)],
-) -> HashMap<SourceId, Vec<(usize, i64)>> {
+pub fn build_work_items(frames: &[(usize, SourceId, i64)]) -> HashMap<SourceId, Vec<(usize, i64)>> {
     let mut map: HashMap<SourceId, Vec<(usize, i64)>> = HashMap::new();
     for &(fi, sid, pts) in frames {
         map.entry(sid).or_default().push((fi, pts));
@@ -113,20 +127,23 @@ pub fn build_work_items(
 
 /// Spawns one decode worker thread per source and returns the join handles.
 pub fn spawn_decode_workers(
-    io:      Arc<IoLayer>,
-    cache:   Arc<FrameCache>,
-    items:   HashMap<SourceId, Vec<(usize, i64)>>,
-    sync:    Arc<DecodeSync>,
+    io: Arc<IoLayer>,
+    cache: Arc<FrameCache>,
+    items: HashMap<SourceId, Vec<(usize, i64)>>,
+    sync: Arc<DecodeSync>,
 ) -> Vec<std::thread::JoinHandle<()>> {
-    items.into_iter().map(|(sid, work)| {
-        let io    = Arc::clone(&io);
-        let cache = Arc::clone(&cache);
-        let sync  = Arc::clone(&sync);
-        std::thread::Builder::new()
-            .name(format!("ve-decode-src{}", sid.index()))
-            .spawn(move || {
-                ExportDecodeWorker::new(io, cache, sid, work, sync).run();
-            })
-            .expect("failed to spawn decode worker")
-    }).collect()
+    items
+        .into_iter()
+        .map(|(sid, work)| {
+            let io = Arc::clone(&io);
+            let cache = Arc::clone(&cache);
+            let sync = Arc::clone(&sync);
+            std::thread::Builder::new()
+                .name(format!("ve-decode-src{}", sid.index()))
+                .spawn(move || {
+                    ExportDecodeWorker::new(io, cache, sid, work, sync).run();
+                })
+                .expect("failed to spawn decode worker")
+        })
+        .collect()
 }

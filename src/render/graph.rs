@@ -3,10 +3,13 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
-use crate::render::resource::{ResourceId, ResourceBuilder, ResourceDescriptor, TransientTexturePool, ResolutionSource, TextureAccess};
 use crate::render::context::RenderContext;
-use crate::render::frame_state::FrameState;
 use crate::render::device::GpuDevice;
+use crate::render::frame_state::FrameState;
+use crate::render::resource::{
+    ResolutionSource, ResourceBuilder, ResourceDescriptor, ResourceId, TextureAccess,
+    TransientTexturePool,
+};
 
 /// Every render node implements this trait.
 /// Nodes are immutable after registration — all state is passed in via FrameState + RenderContext.
@@ -19,28 +22,25 @@ pub trait RenderNode: Send + Sync {
     fn declare_resources(&self, builder: &mut ResourceBuilder);
 
     /// Called every frame during graph execution.
-    fn record(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        ctx:     &RenderContext,
-        frame:   &FrameState,
-    );
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, ctx: &RenderContext, frame: &FrameState);
 
     /// Dynamic downcasting for nodes that need to be mutated after compilation.
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { None }
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
 }
 
 /// Compilation-time description of one node's place in the graph.
 struct NodeMeta {
-    reads:        Vec<(ResourceId, TextureAccess)>,
+    reads: Vec<(ResourceId, TextureAccess)>,
     #[allow(dead_code)]
-    writes:       Vec<(ResourceId, TextureAccess)>,
-    creates:      Vec<(ResourceId, ResourceDescriptor)>,
+    writes: Vec<(ResourceId, TextureAccess)>,
+    creates: Vec<(ResourceId, ResourceDescriptor)>,
     /// Resources read from outside the graph — see [`ResourceBuilder::import`].
-    imports:      Vec<(ResourceId, TextureAccess)>,
-    in_degree:    usize,
+    imports: Vec<(ResourceId, TextureAccess)>,
+    in_degree: usize,
     /// Indices of nodes that depend on this node's outputs.
-    dependents:   Vec<usize>,
+    dependents: Vec<usize>,
 }
 
 pub struct RenderGraphCompiler {
@@ -103,7 +103,10 @@ impl RenderGraphCompiler {
                 }
             }
 
-            id_counter = builder.creates.last().map_or(id_counter, |(id, _)| id.0 + 1);
+            id_counter = builder
+                .creates
+                .last()
+                .map_or(id_counter, |(id, _)| id.0 + 1);
 
             node_metas.push(NodeMeta {
                 reads: builder.reads,
@@ -264,7 +267,8 @@ impl RenderGraphCompiler {
             let unresolved: Vec<usize> = (0..node_count)
                 .filter(|&idx| !sorted_order.contains(&idx))
                 .collect();
-            let dep_lists: Vec<Vec<usize>> = node_metas.iter().map(|m| m.dependents.clone()).collect();
+            let dep_lists: Vec<Vec<usize>> =
+                node_metas.iter().map(|m| m.dependents.clone()).collect();
             let cycle = extract_cycle(&unresolved, &dep_lists, &node_names);
             return Err(GraphError::CyclicDependency { cycle });
         }
@@ -432,7 +436,10 @@ fn extract_cycle(
         }
     }
 
-    unresolved_nodes.iter().map(|&i| node_names[i].clone()).collect()
+    unresolved_nodes
+        .iter()
+        .map(|&i| node_names[i].clone())
+        .collect()
 }
 
 pub struct CompiledGraph {
@@ -559,10 +566,14 @@ impl CompiledGraph {
         // Group by the same key the pool buckets on: (format, usage, resolved size).
         // Two resources of different keys never share a texture anyway, so a peak
         // computed across keys would overstate what aliasing could save.
-        let mut by_key: HashMap<(wgpu::TextureFormat, wgpu::TextureUsages, u32, u32), Vec<(usize, usize)>> =
-            HashMap::new();
+        let mut by_key: HashMap<
+            (wgpu::TextureFormat, wgpu::TextureUsages, u32, u32),
+            Vec<(usize, usize)>,
+        > = HashMap::new();
         for (id_usize, desc_opt) in self.descriptors.iter().enumerate() {
-            let Some((desc, usage)) = desc_opt else { continue };
+            let Some((desc, usage)) = desc_opt else {
+                continue;
+            };
             let id = ResourceId(id_usize as u32);
             if imported.contains(&id) {
                 continue;
@@ -631,8 +642,13 @@ impl CompiledGraph {
                     ResolutionSource::Canvas => (self.canvas_width, self.canvas_height),
                     ResolutionSource::Fixed(fw, fh) => (fw, fh),
                 };
-                slots[id_usize] =
-                    Some(GraphResource::Transient(pool.acquire(device, desc.format, *usage, w, h)));
+                slots[id_usize] = Some(GraphResource::Transient(pool.acquire(
+                    device,
+                    desc.format,
+                    *usage,
+                    w,
+                    h,
+                )));
             }
         }
         drop(pool);
@@ -795,7 +811,10 @@ impl std::fmt::Display for GraphError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyGraph => {
-                write!(f, "RenderGraph is empty: at least one RenderNode is required")
+                write!(
+                    f,
+                    "RenderGraph is empty: at least one RenderNode is required"
+                )
             }
             Self::CyclicDependency { cycle } => {
                 write!(
@@ -804,7 +823,10 @@ impl std::fmt::Display for GraphError {
                     cycle.join(" -> ")
                 )
             }
-            Self::MissingProducer { node_name, resource } => {
+            Self::MissingProducer {
+                node_name,
+                resource,
+            } => {
                 write!(
                     f,
                     "Node \"{}\" attempted to read resource {:?}, but no node creates or produces it",
@@ -902,14 +924,33 @@ mod tests {
         let b = ResourceId(3);
         let d = ResourceId(4);
         let e = ResourceId(5);
-        c.add_node(Box::new(Stage { label: "A", reads: None, creates: a }));
-        c.add_node(Box::new(Stage { label: "B", reads: Some(a), creates: b }));
-        c.add_node(Box::new(Stage { label: "C", reads: Some(b), creates: d }));
-        c.add_node(Box::new(Stage { label: "D", reads: Some(d), creates: e }));
+        c.add_node(Box::new(Stage {
+            label: "A",
+            reads: None,
+            creates: a,
+        }));
+        c.add_node(Box::new(Stage {
+            label: "B",
+            reads: Some(a),
+            creates: b,
+        }));
+        c.add_node(Box::new(Stage {
+            label: "C",
+            reads: Some(b),
+            creates: d,
+        }));
+        c.add_node(Box::new(Stage {
+            label: "D",
+            reads: Some(d),
+            creates: e,
+        }));
         let chain = c.compile(3840, 2160).expect("chain compiles");
 
         let (held, ideal) = chain.lifetime_bounds();
-        assert_eq!(held, 4, "the graph holds every created texture for the frame");
+        assert_eq!(
+            held, 4,
+            "the graph holds every created texture for the frame"
+        );
         assert_eq!(
             ideal, 3,
             "two for the read-and-written intermediates (a node binds its input and \
@@ -932,9 +973,21 @@ mod tests {
             let src = ResourceId::next(&mut ids);
             let mid = ResourceId::next(&mut ids);
             let end = ResourceId::next(&mut ids);
-            c.add_node(Box::new(Stage { label: "Lsrc", reads: None, creates: src }));
-            c.add_node(Box::new(Stage { label: "Lmid", reads: Some(src), creates: mid }));
-            c.add_node(Box::new(Stage { label: "Lend", reads: Some(mid), creates: end }));
+            c.add_node(Box::new(Stage {
+                label: "Lsrc",
+                reads: None,
+                creates: src,
+            }));
+            c.add_node(Box::new(Stage {
+                label: "Lmid",
+                reads: Some(src),
+                creates: mid,
+            }));
+            c.add_node(Box::new(Stage {
+                label: "Lend",
+                reads: Some(mid),
+                creates: end,
+            }));
             ends.push(end);
         }
         // The composite: reads all four ends, writes FINAL_COLOR.

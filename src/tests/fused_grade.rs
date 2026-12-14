@@ -278,7 +278,11 @@ mod fused_grade {
     /// One RGBA pixel as f32, straight out of the `rgba16float` readback.
     type Pixel = [f32; 4];
 
-    fn run_graph(device: &GpuDevice, compiler: RenderGraphCompiler, out: Arc<wgpu::Buffer>) -> Vec<Pixel> {
+    fn run_graph(
+        device: &GpuDevice,
+        compiler: RenderGraphCompiler,
+        out: Arc<wgpu::Buffer>,
+    ) -> Vec<Pixel> {
         let graph = compiler.compile(W, H).expect("graph failed to compile");
         let frame = FrameState::test_empty(W, H);
         let mut encoder = device.begin_frame();
@@ -340,7 +344,8 @@ mod fused_grade {
             device, shaders, compute, src, cc_out, cc,
         )));
         // Gotcha 10: `LutNode::new` cannot know the frame size.
-        let mut lut_node = LutNode::new(device, shaders, compute, lut, cc_out, lut_out, lut_strength);
+        let mut lut_node =
+            LutNode::new(device, shaders, compute, lut, cc_out, lut_out, lut_strength);
         lut_node.set_size(W, H);
         compiler.add_node(Box::new(lut_node));
         compiler.add_node(Box::new(ChromaKeyNode::new(
@@ -452,7 +457,11 @@ mod fused_grade {
             &h.lut,
         );
 
-        assert_eq!(chain.len(), fused.len(), "both paths must read back {W}x{H}");
+        assert_eq!(
+            chain.len(),
+            fused.len(),
+            "both paths must read back {W}x{H}"
+        );
         let (worst, idx, ch) = worst_delta(&chain, &fused);
         assert!(
             worst <= TOL,
@@ -692,31 +701,15 @@ mod fused_grade {
             queue: Arc::clone(&h.device.queue),
         }));
         chain.add_node(Box::new(ColorCorrectionNode::new(
-            &h.device,
-            &h.shaders,
-            &h.compute,
-            chain_src,
-            chain_cc,
-            cc,
+            &h.device, &h.shaders, &h.compute, chain_src, chain_cc, cc,
         )));
         let mut lut_node = LutNode::new(
-            &h.device,
-            &h.shaders,
-            &h.compute,
-            &h.lut,
-            chain_cc,
-            chain_lut,
-            1.0,
+            &h.device, &h.shaders, &h.compute, &h.lut, chain_cc, chain_lut, 1.0,
         );
         lut_node.set_size(W, H);
         chain.add_node(Box::new(lut_node));
         chain.add_node(Box::new(ChromaKeyNode::new(
-            &h.device,
-            &h.shaders,
-            &h.compute,
-            chain_lut,
-            chain_key,
-            key,
+            &h.device, &h.shaders, &h.compute, chain_lut, chain_key, key,
         )));
         let chain_graph = chain.compile(W, H).expect("chain compiles");
 

@@ -331,24 +331,18 @@ mod tests {
     #[test]
     fn fully_wet_and_dry_endpoints_are_exact_for_large_inputs() {
         let spec = ProcessSpec::internal();
-        let mut wet = BypassedProcessor::prepare(
-            Box::new(TestWetProcessor { output: 1.0 }),
-            spec,
-            true,
-        )
-        .unwrap();
+        let mut wet =
+            BypassedProcessor::prepare(Box::new(TestWetProcessor { output: 1.0 }), spec, true)
+                .unwrap();
         let mut wet_left = [f32::MAX];
         let mut wet_right = [-f32::MAX];
         wet.process(&mut wet_left, &mut wet_right);
         assert_eq!(wet_left, [1.0]);
         assert_eq!(wet_right, [1.0]);
 
-        let mut dry = BypassedProcessor::prepare(
-            Box::new(TestWetProcessor { output: 1.0 }),
-            spec,
-            false,
-        )
-        .unwrap();
+        let mut dry =
+            BypassedProcessor::prepare(Box::new(TestWetProcessor { output: 1.0 }), spec, false)
+                .unwrap();
         let mut dry_left = [f32::MAX];
         let mut dry_right = [-f32::MAX];
         dry.process(&mut dry_left, &mut dry_right);

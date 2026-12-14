@@ -208,13 +208,13 @@ fn cs_chroma(@builtin(global_invocation_id) gid: vec3<u32>) {
 ///
 /// Holds two pipelines sharing one bind-group layout and one push-constant block.
 pub struct Nv12EncodeNode {
-    luma_pipeline:     wgpu::ComputePipeline,
-    chroma_pipeline:   wgpu::ComputePipeline,
+    luma_pipeline: wgpu::ComputePipeline,
+    chroma_pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     /// The resolved colour conversion, computed once from the job's output
     /// colour description.
     colour: RgbToYuv,
-    width:  u32,
+    width: u32,
     height: u32,
 }
 
@@ -222,45 +222,51 @@ impl Nv12EncodeNode {
     /// Build the node for a frame size and output colour description.
     pub fn new(device: &GpuDevice, color: ColorInfo, width: u32, height: u32) -> Self {
         let bind_group_layout =
-            device.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Nv12Encode BGL"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::StorageTexture {
-                            access: wgpu::StorageTextureAccess::ReadOnly,
-                            format: wgpu::TextureFormat::Rgba16Float,
-                            view_dimension: wgpu::TextureViewDimension::D2,
+            device
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Nv12Encode BGL"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::StorageTexture {
+                                access: wgpu::StorageTextureAccess::ReadOnly,
+                                format: wgpu::TextureFormat::Rgba16Float,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: false },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
                         },
-                        count: None,
-                    },
-                ],
+                    ],
+                });
+
+        let shader = device
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Nv12Encode"),
+                source: wgpu::ShaderSource::Wgsl(NV12_ENCODE_WGSL.into()),
             });
 
-        let shader = device.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Nv12Encode"),
-            source: wgpu::ShaderSource::Wgsl(NV12_ENCODE_WGSL.into()),
-        });
-
-        let layout = device.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Nv12Encode PL"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[wgpu::PushConstantRange {
-                stages: wgpu::ShaderStages::COMPUTE,
-                range: 0..NV12_PUSH_CONSTANT_BYTES,
-            }],
-        });
+        let layout = device
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Nv12Encode PL"),
+                bind_group_layouts: &[&bind_group_layout],
+                push_constant_ranges: &[wgpu::PushConstantRange {
+                    stages: wgpu::ShaderStages::COMPUTE,
+                    range: 0..NV12_PUSH_CONSTANT_BYTES,
+                }],
+            });
 
         let make = |entry_point: &str, label: &str| {
             device
@@ -277,15 +283,18 @@ impl Nv12EncodeNode {
         log::debug!(
             "[colour] Nv12Encode {}x{}: matrix={:?} range={:?} \
              (luma {:.4}/{:.4}, chroma {:.4}/{:.4})",
-            width, height,
+            width,
+            height,
             color.effective_matrix(width, height),
             color.effective_range(),
-            colour.luma_scale, colour.luma_offset,
-            colour.chroma_scale, colour.chroma_offset,
+            colour.luma_scale,
+            colour.luma_offset,
+            colour.chroma_scale,
+            colour.chroma_offset,
         );
 
         Self {
-            luma_pipeline:   make("cs_luma",   "Nv12Encode Luma Pipeline"),
+            luma_pipeline: make("cs_luma", "Nv12Encode Luma Pipeline"),
             chroma_pipeline: make("cs_chroma", "Nv12Encode Chroma Pipeline"),
             bind_group_layout,
             colour,
@@ -351,14 +360,15 @@ impl Nv12EncodeNode {
     /// image.
     pub fn record(
         &self,
-        encoder:    &mut wgpu::CommandEncoder,
-        device:     &GpuDevice,
-        in_view:    &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &GpuDevice,
+        in_view: &wgpu::TextureView,
         out_buffer: &wgpu::Buffer,
-        pitch:      u32,
+        pitch: u32,
     ) {
         assert_eq!(
-            pitch % LUMA_PIXELS_PER_INVOCATION, 0,
+            pitch % LUMA_PIXELS_PER_INVOCATION,
+            0,
             "NV12 pitch {pitch} must be a multiple of {LUMA_PIXELS_PER_INVOCATION}: \
              the shader addresses the buffer as array<u32> and a row that does not \
              start on a word boundary cannot be written race-free"
@@ -366,7 +376,8 @@ impl Nv12EncodeNode {
         assert!(
             pitch >= Self::min_pitch(self.width),
             "NV12 pitch {pitch} is narrower than the {}px frame needs ({})",
-            self.width, Self::min_pitch(self.width)
+            self.width,
+            Self::min_pitch(self.width)
         );
 
         let params = Nv12EncodeParams {

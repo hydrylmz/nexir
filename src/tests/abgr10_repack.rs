@@ -68,7 +68,11 @@ mod abgr10_repack {
         // --- Input: RGBA16Float, read-only storage + copy destination. ---
         let in_texture = device.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("abgr10_repack test input"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -100,14 +104,22 @@ mod abgr10_repack {
                 bytes_per_row: Some(width * 8), // 4 channels x 2 bytes
                 rows_per_image: Some(height),
             },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
 
         // --- Output: R32Uint, matching the production texture at
         // src/interop/encode_interop.rs:544 (STORAGE_BINDING | COPY_SRC). ---
         let out_texture = device.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("abgr10_repack test output"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -133,9 +145,11 @@ mod abgr10_repack {
             mapped_at_creation: false,
         });
 
-        let mut encoder = device.device.create_command_encoder(
-            &wgpu::CommandEncoderDescriptor { label: Some("abgr10_repack test") },
-        );
+        let mut encoder = device
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("abgr10_repack test"),
+            });
         node.record(&mut encoder, device, &in_view, &out_view, width, height);
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture {
@@ -152,7 +166,11 @@ mod abgr10_repack {
                     rows_per_image: Some(height),
                 },
             },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
         device.queue.submit(Some(encoder.finish()));
 
@@ -193,17 +211,16 @@ mod abgr10_repack {
 
         // (label, r, g, b)
         let cases: [(&str, f32, f32, f32); 8] = [
-            ("black",           0.0,  0.0,  0.0),
-            ("white",           1.0,  1.0,  1.0),
-            ("red",             1.0,  0.0,  0.0),
-            ("green",           0.0,  1.0,  0.0),
-            ("blue",            0.0,  0.0,  1.0),
-            ("50% gray",        0.5,  0.5,  0.5),
-            ("out-of-range",    2.0, -1.0,  0.5), // must clamp to 1023 / 0 / 512
-            ("asymmetric",     0.25, 0.75,  1.0),
+            ("black", 0.0, 0.0, 0.0),
+            ("white", 1.0, 1.0, 1.0),
+            ("red", 1.0, 0.0, 0.0),
+            ("green", 0.0, 1.0, 0.0),
+            ("blue", 0.0, 0.0, 1.0),
+            ("50% gray", 0.5, 0.5, 0.5),
+            ("out-of-range", 2.0, -1.0, 0.5), // must clamp to 1023 / 0 / 512
+            ("asymmetric", 0.25, 0.75, 1.0),
         ];
-        let pixels: Vec<(f32, f32, f32)> =
-            cases.iter().map(|&(_, r, g, b)| (r, g, b)).collect();
+        let pixels: Vec<(f32, f32, f32)> = cases.iter().map(|&(_, r, g, b)| (r, g, b)).collect();
 
         let width = cases.len() as u32;
         let got = run_repack(&device, width, 1, &pixels);
@@ -212,7 +229,8 @@ mod abgr10_repack {
         for (i, &(label, r, g, b)) in cases.iter().enumerate() {
             let expected = expected_pack(r, g, b);
             assert_eq!(
-                got[i], expected,
+                got[i],
+                expected,
                 "pixel {i} ({label}): repack produced 0x{:08X}, expected 0x{:08X} \
                  (r10={} g10={} b10={} a2=3)",
                 got[i],
@@ -228,35 +246,43 @@ mod abgr10_repack {
         // in the same way (e.g. both swapping R and B).
         assert_eq!(
             got[0], 0xC000_0000,
-            "black must pack to a2=3, b=g=r=0; got 0x{:08X}", got[0]
+            "black must pack to a2=3, b=g=r=0; got 0x{:08X}",
+            got[0]
         );
         assert_eq!(
             got[1], 0xFFFF_FFFF,
-            "white must pack to all-ones (a2=3, b=g=r=1023); got 0x{:08X}", got[1]
+            "white must pack to all-ones (a2=3, b=g=r=1023); got 0x{:08X}",
+            got[1]
         );
         assert_eq!(
             got[2], 0xC000_03FF,
-            "red must place 1023 in the LOW 10 bits; got 0x{:08X}", got[2]
+            "red must place 1023 in the LOW 10 bits; got 0x{:08X}",
+            got[2]
         );
         assert_eq!(
             got[3], 0xC00F_FC00,
-            "green must place 1023 in bits 10..19; got 0x{:08X}", got[3]
+            "green must place 1023 in bits 10..19; got 0x{:08X}",
+            got[3]
         );
         assert_eq!(
             got[4], 0xFFF0_0000,
-            "blue must place 1023 in bits 20..29; got 0x{:08X}", got[4]
+            "blue must place 1023 in bits 20..29; got 0x{:08X}",
+            got[4]
         );
         // a2=3 (0xC000_0000) | b=512 (0x2000_0000) | g=512 (0x0008_0000) | r=512 (0x200)
         assert_eq!(
             got[5], 0xE008_0200,
-            "50% gray must quantize to 512 in every channel; got 0x{:08X}", got[5]
+            "50% gray must quantize to 512 in every channel; got 0x{:08X}",
+            got[5]
         );
 
         // Alpha must be 0b11 on every pixel, including the clamped one.
         for (i, &word) in got.iter().enumerate() {
             assert_eq!(
-                word >> 30, 3,
-                "pixel {i}: 2-bit alpha must be 0b11 (opaque), got {}", word >> 30
+                word >> 30,
+                3,
+                "pixel {i}: 2-bit alpha must be 0b11 (opaque), got {}",
+                word >> 30
             );
         }
     }
@@ -284,7 +310,11 @@ mod abgr10_repack {
         let got = run_repack(&device, W, H, &pixels);
         let expected = expected_pack(colour.0, colour.1, colour.2);
 
-        assert_eq!(got.len(), (W * H) as usize, "wrong number of words read back");
+        assert_eq!(
+            got.len(),
+            (W * H) as usize,
+            "wrong number of words read back"
+        );
         for y in 0..H {
             for x in 0..W {
                 let i = (y * W + x) as usize;

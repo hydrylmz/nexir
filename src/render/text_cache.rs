@@ -51,8 +51,10 @@ impl TextKey {
             text: text.to_string(),
             font_size_bits: font_size.to_bits(),
             color_bits: [
-                color[0].to_bits(), color[1].to_bits(),
-                color[2].to_bits(), color[3].to_bits(),
+                color[0].to_bits(),
+                color[1].to_bits(),
+                color[2].to_bits(),
+                color[3].to_bits(),
             ],
             has_stroke: stroke_color.is_some(),
             stroke_color_bits: stroke_color.unwrap_or([0.0; 4]).map(f32::to_bits),
@@ -82,13 +84,28 @@ impl TextCache {
         background_color: Option<[f32; 4]>,
         bg_padding: f32,
     ) -> CachedText {
-        let key = TextKey::new(text, font_size, color, stroke_color, stroke_width, background_color, bg_padding);
+        let key = TextKey::new(
+            text,
+            font_size,
+            color,
+            stroke_color,
+            stroke_width,
+            background_color,
+            bg_padding,
+        );
         if let Some(cached) = self.cache.get(&key) {
             return cached.clone();
         }
 
-        let (width, height, rgba_data) =
-            rasterize_text(text, font_size, color, stroke_color, stroke_width, background_color, bg_padding);
+        let (width, height, rgba_data) = rasterize_text(
+            text,
+            font_size,
+            color,
+            stroke_color,
+            stroke_width,
+            background_color,
+            bg_padding,
+        );
 
         // Pack pixels as Rgba16Float with 256-byte row alignment.
         let bytes_per_pixel = 8u32; // 4 channels × 2 bytes (f16)
@@ -103,7 +120,7 @@ impl TextCache {
                 let src = src_row + (x * 4) as usize;
                 let dst = dst_row + (x * bytes_per_pixel) as usize;
 
-                let sr = rgba_data[src]     as f32 / 255.0;
+                let sr = rgba_data[src] as f32 / 255.0;
                 let sg = rgba_data[src + 1] as f32 / 255.0;
                 let sb = rgba_data[src + 2] as f32 / 255.0;
                 let sa = rgba_data[src + 3] as f32 / 255.0;
@@ -111,7 +128,7 @@ impl TextCache {
                 let comps = [sr, sg, sb, sa];
                 for c in 0..4 {
                     let value = f16::from_f32(comps[c]).to_le_bytes();
-                    upload[dst + c * 2]     = value[0];
+                    upload[dst + c * 2] = value[0];
                     upload[dst + c * 2 + 1] = value[1];
                 }
             }
@@ -157,7 +174,7 @@ impl RenderNode for TextUploadNode {
     }
 
     fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        use crate::render::resource::{ResourceDescriptor, ResolutionSource, TextureAccess};
+        use crate::render::resource::{ResolutionSource, ResourceDescriptor, TextureAccess};
         builder.creates.push((
             self.out_rgba,
             ResourceDescriptor {
@@ -169,12 +186,7 @@ impl RenderNode for TextUploadNode {
         builder.write(self.out_rgba, TextureAccess::CopyDst);
     }
 
-    fn record(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        ctx: &RenderContext,
-        _frame: &FrameState,
-    ) {
+    fn record(&self, encoder: &mut wgpu::CommandEncoder, ctx: &RenderContext, _frame: &FrameState) {
         let rgba = ctx.get(self.out_rgba);
         encoder.copy_buffer_to_texture(
             wgpu::ImageCopyBuffer {

@@ -35,7 +35,7 @@ use crate::timeline::source::{ColorInfo, ColorRange, MatrixCoefficients};
 /// Values from ITU-R BT.601-7 §2.5.1, BT.709-6 §3.2 and BT.2020-2 Table 4.
 pub fn luma_coefficients(matrix: MatrixCoefficients) -> (f32, f32) {
     match matrix {
-        MatrixCoefficients::Bt601  => (0.299,  0.114),
+        MatrixCoefficients::Bt601 => (0.299, 0.114),
         MatrixCoefficients::Bt2020 => (0.2627, 0.0593),
         // BT.709 is also the documented fallback for `Unknown`; callers should
         // resolve Unknown through `ColorInfo::effective_matrix` first so the
@@ -76,9 +76,9 @@ pub struct YuvConversion {
     /// Reciprocal of the chroma code range (`max / (224 << (n-8))` limited,
     /// 1.0 full).
     pub chroma_scale: f32,
-    pub width:  u32,
+    pub width: u32,
     pub height: u32,
-    pub _pad:   u32,
+    pub _pad: u32,
 }
 
 /// Byte size of the push-constant block.
@@ -113,7 +113,11 @@ impl YuvConversion {
         let cr_g = -2.0 * kr * (1.0 - kr) / kg;
         let cb_g = -2.0 * kb * (1.0 - kb) / kg;
 
-        let depth = if color.bit_depth == 0 { 8 } else { color.bit_depth } as u32;
+        let depth = if color.bit_depth == 0 {
+            8
+        } else {
+            color.bit_depth
+        } as u32;
         let max_code = ((1u32 << depth) - 1) as f32;
 
         // How a raw texture sample maps back to `code / max_code`.
@@ -138,31 +142,30 @@ impl YuvConversion {
         // Limited ("MPEG"/broadcast) range: luma 16..235, chroma 128±112, both
         // scaled by 2^(depth-8).  Full ("JPEG") range uses the whole code space.
         let scale_to_depth = (1u32 << (depth - 8)) as f32;
-        let (luma_offset, luma_scale, chroma_offset, chroma_scale) =
-            match color.effective_range() {
-                ColorRange::Full => (
-                    0.0,
-                    1.0,
-                    // Full-range chroma is still centred on the midpoint, which is
-                    // 128<<(n-8) — NOT 0.5 exactly, because the code space is odd.
-                    (128.0 * scale_to_depth) / max_code,
-                    1.0,
-                ),
-                // `effective_range` already resolves Unknown to Limited; matching
-                // it explicitly documents that this is the deliberate default for
-                // unsignalled video rather than an accident of ordering.
-                ColorRange::Limited | ColorRange::Unknown => (
-                    (16.0 * scale_to_depth) / max_code,
-                    max_code / (219.0 * scale_to_depth),
-                    (128.0 * scale_to_depth) / max_code,
-                    max_code / (224.0 * scale_to_depth),
-                ),
-            };
+        let (luma_offset, luma_scale, chroma_offset, chroma_scale) = match color.effective_range() {
+            ColorRange::Full => (
+                0.0,
+                1.0,
+                // Full-range chroma is still centred on the midpoint, which is
+                // 128<<(n-8) — NOT 0.5 exactly, because the code space is odd.
+                (128.0 * scale_to_depth) / max_code,
+                1.0,
+            ),
+            // `effective_range` already resolves Unknown to Limited; matching
+            // it explicitly documents that this is the deliberate default for
+            // unsignalled video rather than an accident of ordering.
+            ColorRange::Limited | ColorRange::Unknown => (
+                (16.0 * scale_to_depth) / max_code,
+                max_code / (219.0 * scale_to_depth),
+                (128.0 * scale_to_depth) / max_code,
+                max_code / (224.0 * scale_to_depth),
+            ),
+        };
 
         Self {
-            row_r: [1.0, 0.0,  cr_r, 0.0],
+            row_r: [1.0, 0.0, cr_r, 0.0],
             row_g: [1.0, cb_g, cr_g, 0.0],
-            row_b: [1.0, cb_b, 0.0,  0.0],
+            row_b: [1.0, cb_b, 0.0, 0.0],
             sample_scale,
             luma_offset,
             luma_scale,
@@ -182,7 +185,7 @@ impl YuvConversion {
     /// clamped: HDR content legitimately exceeds 1.0 and clamping here is what
     /// would silently destroy it.
     pub fn apply(&self, y_sample: f32, cb_sample: f32, cr_sample: f32) -> [f32; 3] {
-        let y  = (y_sample  * self.sample_scale - self.luma_offset) * self.luma_scale;
+        let y = (y_sample * self.sample_scale - self.luma_offset) * self.luma_scale;
         let cb = (cb_sample * self.sample_scale - self.chroma_offset) * self.chroma_scale;
         let cr = (cr_sample * self.sample_scale - self.chroma_offset) * self.chroma_scale;
 
@@ -219,24 +222,24 @@ impl YuvConversion {
 #[repr(C)]
 pub struct RgbToYuv {
     /// Row 0 of the RGB→YCbCr matrix: `[Kr, Kg, Kb, pad]`, producing Y.
-    pub row_y:  [f32; 4],
+    pub row_y: [f32; 4],
     /// Row 1: produces Cb, centred on zero.
     pub row_cb: [f32; 4],
     /// Row 2: produces Cr, centred on zero.
     pub row_cr: [f32; 4],
     /// Multiplies Y before `luma_offset` is added
     /// (`219 << (n-8) / max` limited, 1.0 full).
-    pub luma_scale:    f32,
+    pub luma_scale: f32,
     /// Added to the scaled luma (`16 << (n-8) / max` limited, 0 full).
-    pub luma_offset:   f32,
+    pub luma_offset: f32,
     /// Multiplies each zero-centred chroma value
     /// (`224 << (n-8) / max` limited, 1.0 full).
-    pub chroma_scale:  f32,
+    pub chroma_scale: f32,
     /// Added to scaled chroma to move it off zero (`128 << (n-8) / max`).
     pub chroma_offset: f32,
-    pub width:  u32,
+    pub width: u32,
     pub height: u32,
-    pub _pad:   [u32; 2],
+    pub _pad: [u32; 2],
 }
 
 /// Same 80 bytes as [`YuvConversion`], and for the same reasons: a multiple of
@@ -265,30 +268,28 @@ impl RgbToYuv {
         let cb_den = 2.0 * (1.0 - kb);
         let cr_den = 2.0 * (1.0 - kr);
 
-        let depth = if color.bit_depth == 0 { 8 } else { color.bit_depth } as u32;
+        let depth = if color.bit_depth == 0 {
+            8
+        } else {
+            color.bit_depth
+        } as u32;
         let max_code = ((1u32 << depth) - 1) as f32;
         let scale_to_depth = (1u32 << (depth - 8)) as f32;
 
         // Exact inverse of YuvConversion's (offset, scale) pair: it computes
         // `(sample - offset) * scale`, so this computes `value / scale + offset`.
-        let (luma_scale, luma_offset, chroma_scale, chroma_offset) =
-            match color.effective_range() {
-                ColorRange::Full => (
-                    1.0,
-                    0.0,
-                    1.0,
-                    (128.0 * scale_to_depth) / max_code,
-                ),
-                ColorRange::Limited | ColorRange::Unknown => (
-                    (219.0 * scale_to_depth) / max_code,
-                    (16.0 * scale_to_depth) / max_code,
-                    (224.0 * scale_to_depth) / max_code,
-                    (128.0 * scale_to_depth) / max_code,
-                ),
-            };
+        let (luma_scale, luma_offset, chroma_scale, chroma_offset) = match color.effective_range() {
+            ColorRange::Full => (1.0, 0.0, 1.0, (128.0 * scale_to_depth) / max_code),
+            ColorRange::Limited | ColorRange::Unknown => (
+                (219.0 * scale_to_depth) / max_code,
+                (16.0 * scale_to_depth) / max_code,
+                (224.0 * scale_to_depth) / max_code,
+                (128.0 * scale_to_depth) / max_code,
+            ),
+        };
 
         Self {
-            row_y:  [kr, kg, kb, 0.0],
+            row_y: [kr, kg, kb, 0.0],
             row_cb: [-kr / cb_den, -kg / cb_den, (1.0 - kb) / cb_den, 0.0],
             row_cr: [(1.0 - kr) / cr_den, -kg / cr_den, -kb / cr_den, 0.0],
             luma_scale,
@@ -329,12 +330,12 @@ impl RgbToYuv {
         let g = g.clamp(0.0, 1.0);
         let b = b.clamp(0.0, 1.0);
 
-        let y  = self.row_y[0]  * r + self.row_y[1]  * g + self.row_y[2]  * b;
+        let y = self.row_y[0] * r + self.row_y[1] * g + self.row_y[2] * b;
         let cb = self.row_cb[0] * r + self.row_cb[1] * g + self.row_cb[2] * b;
         let cr = self.row_cr[0] * r + self.row_cr[1] * g + self.row_cr[2] * b;
 
         [
-            y  * self.luma_scale   + self.luma_offset,
+            y * self.luma_scale + self.luma_offset,
             cb * self.chroma_scale + self.chroma_offset,
             cr * self.chroma_scale + self.chroma_offset,
         ]
@@ -404,28 +405,85 @@ mod tests {
         // The numbers the WGSL shader used to hardcode, which are the ones the
         // standards publish.  Derived here from (Kr, Kb) instead.
         let bt709 = YuvConversion::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8), HD_W, HD_H, false,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8),
+            HD_W,
+            HD_H,
+            false,
         );
-        assert!((bt709.row_r[2] - 1.5748).abs() < 1e-4, "709 Cr→R: {}", bt709.row_r[2]);
-        assert!((bt709.row_b[1] - 1.8556).abs() < 1e-4, "709 Cb→B: {}", bt709.row_b[1]);
-        assert!((bt709.row_g[1] + 0.187324).abs() < 1e-4, "709 Cb→G: {}", bt709.row_g[1]);
-        assert!((bt709.row_g[2] + 0.468124).abs() < 1e-4, "709 Cr→G: {}", bt709.row_g[2]);
+        assert!(
+            (bt709.row_r[2] - 1.5748).abs() < 1e-4,
+            "709 Cr→R: {}",
+            bt709.row_r[2]
+        );
+        assert!(
+            (bt709.row_b[1] - 1.8556).abs() < 1e-4,
+            "709 Cb→B: {}",
+            bt709.row_b[1]
+        );
+        assert!(
+            (bt709.row_g[1] + 0.187324).abs() < 1e-4,
+            "709 Cb→G: {}",
+            bt709.row_g[1]
+        );
+        assert!(
+            (bt709.row_g[2] + 0.468124).abs() < 1e-4,
+            "709 Cr→G: {}",
+            bt709.row_g[2]
+        );
 
         let bt601 = YuvConversion::new(
-            info(MatrixCoefficients::Bt601, ColorRange::Limited, 8), 720, 480, false,
+            info(MatrixCoefficients::Bt601, ColorRange::Limited, 8),
+            720,
+            480,
+            false,
         );
-        assert!((bt601.row_r[2] - 1.402).abs() < 1e-4, "601 Cr→R: {}", bt601.row_r[2]);
-        assert!((bt601.row_b[1] - 1.772).abs() < 1e-4, "601 Cb→B: {}", bt601.row_b[1]);
-        assert!((bt601.row_g[1] + 0.344136).abs() < 1e-4, "601 Cb→G: {}", bt601.row_g[1]);
-        assert!((bt601.row_g[2] + 0.714136).abs() < 1e-4, "601 Cr→G: {}", bt601.row_g[2]);
+        assert!(
+            (bt601.row_r[2] - 1.402).abs() < 1e-4,
+            "601 Cr→R: {}",
+            bt601.row_r[2]
+        );
+        assert!(
+            (bt601.row_b[1] - 1.772).abs() < 1e-4,
+            "601 Cb→B: {}",
+            bt601.row_b[1]
+        );
+        assert!(
+            (bt601.row_g[1] + 0.344136).abs() < 1e-4,
+            "601 Cb→G: {}",
+            bt601.row_g[1]
+        );
+        assert!(
+            (bt601.row_g[2] + 0.714136).abs() < 1e-4,
+            "601 Cr→G: {}",
+            bt601.row_g[2]
+        );
 
         let bt2020 = YuvConversion::new(
-            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 10), 3840, 2160, false,
+            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 10),
+            3840,
+            2160,
+            false,
         );
-        assert!((bt2020.row_r[2] - 1.4746).abs() < 1e-4, "2020 Cr→R: {}", bt2020.row_r[2]);
-        assert!((bt2020.row_b[1] - 1.8814).abs() < 1e-4, "2020 Cb→B: {}", bt2020.row_b[1]);
-        assert!((bt2020.row_g[1] + 0.164553).abs() < 1e-4, "2020 Cb→G: {}", bt2020.row_g[1]);
-        assert!((bt2020.row_g[2] + 0.571353).abs() < 1e-4, "2020 Cr→G: {}", bt2020.row_g[2]);
+        assert!(
+            (bt2020.row_r[2] - 1.4746).abs() < 1e-4,
+            "2020 Cr→R: {}",
+            bt2020.row_r[2]
+        );
+        assert!(
+            (bt2020.row_b[1] - 1.8814).abs() < 1e-4,
+            "2020 Cb→B: {}",
+            bt2020.row_b[1]
+        );
+        assert!(
+            (bt2020.row_g[1] + 0.164553).abs() < 1e-4,
+            "2020 Cb→G: {}",
+            bt2020.row_g[1]
+        );
+        assert!(
+            (bt2020.row_g[2] + 0.571353).abs() < 1e-4,
+            "2020 Cr→G: {}",
+            bt2020.row_g[2]
+        );
     }
 
     #[test]
@@ -454,19 +512,45 @@ mod tests {
     #[test]
     fn limited_range_8bit_maps_16_and_235_to_black_and_white() {
         let c = YuvConversion::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8), HD_W, HD_H, false,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8),
+            HD_W,
+            HD_H,
+            false,
         );
-        assert_rgb(c.apply(s8(16),  s8(128), s8(128)), [0.0; 3], 1e-4, "limited black");
-        assert_rgb(c.apply(s8(235), s8(128), s8(128)), [1.0; 3], 1e-4, "limited white");
+        assert_rgb(
+            c.apply(s8(16), s8(128), s8(128)),
+            [0.0; 3],
+            1e-4,
+            "limited black",
+        );
+        assert_rgb(
+            c.apply(s8(235), s8(128), s8(128)),
+            [1.0; 3],
+            1e-4,
+            "limited white",
+        );
     }
 
     #[test]
     fn full_range_8bit_maps_0_and_255_to_black_and_white() {
         let c = YuvConversion::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Full, 8), HD_W, HD_H, false,
+            info(MatrixCoefficients::Bt709, ColorRange::Full, 8),
+            HD_W,
+            HD_H,
+            false,
         );
-        assert_rgb(c.apply(s8(0),   s8(128), s8(128)), [0.0; 3], 1e-4, "full black");
-        assert_rgb(c.apply(s8(255), s8(128), s8(128)), [1.0; 3], 1e-3, "full white");
+        assert_rgb(
+            c.apply(s8(0), s8(128), s8(128)),
+            [0.0; 3],
+            1e-4,
+            "full black",
+        );
+        assert_rgb(
+            c.apply(s8(255), s8(128), s8(128)),
+            [1.0; 3],
+            1e-3,
+            "full white",
+        );
     }
 
     #[test]
@@ -476,13 +560,19 @@ mod tests {
         // range plumbing cannot pass unnoticed: code 16 is black in one and a
         // visible dark grey in the other.
         let limited = YuvConversion::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8), HD_W, HD_H, false,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8),
+            HD_W,
+            HD_H,
+            false,
         );
         let full = YuvConversion::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Full, 8), HD_W, HD_H, false,
+            info(MatrixCoefficients::Bt709, ColorRange::Full, 8),
+            HD_W,
+            HD_H,
+            false,
         );
         let as_limited = limited.apply(s8(16), s8(128), s8(128))[0];
-        let as_full    = full.apply(s8(16), s8(128), s8(128))[0];
+        let as_full = full.apply(s8(16), s8(128), s8(128))[0];
         assert!(as_limited.abs() < 1e-4, "limited: {as_limited}");
         assert!(
             (as_full - 16.0 / 255.0).abs() < 1e-3,
@@ -495,13 +585,19 @@ mod tests {
         // Explicit behaviour for unknown metadata (P1.6): broadcast video is the
         // overwhelmingly common case, so Unknown means Limited.
         let unknown = YuvConversion::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Unknown, 8), HD_W, HD_H, false,
+            info(MatrixCoefficients::Bt709, ColorRange::Unknown, 8),
+            HD_W,
+            HD_H,
+            false,
         );
         let limited = YuvConversion::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8), HD_W, HD_H, false,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8),
+            HD_W,
+            HD_H,
+            false,
         );
         assert_eq!(unknown.luma_offset, limited.luma_offset);
-        assert_eq!(unknown.luma_scale,  limited.luma_scale);
+        assert_eq!(unknown.luma_scale, limited.luma_scale);
     }
 
     // ── Bit depth ─────────────────────────────────────────────────────────────
@@ -512,7 +608,10 @@ mod tests {
         // yuv420p10le limited range is code 940; before `sample_scale` the shader
         // computed ≈0.0156 for it, i.e. near-black.
         let c = YuvConversion::new(
-            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 10), 3840, 2160, false,
+            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 10),
+            3840,
+            2160,
+            false,
         );
         assert!(
             (c.sample_scale - 64.06).abs() < 0.1,
@@ -521,18 +620,25 @@ mod tests {
         );
         assert_rgb(
             c.apply(s10_planar(940), s10_planar(512), s10_planar(512)),
-            [1.0; 3], 2e-3, "10-bit planar white",
+            [1.0; 3],
+            2e-3,
+            "10-bit planar white",
         );
         assert_rgb(
             c.apply(s10_planar(64), s10_planar(512), s10_planar(512)),
-            [0.0; 3], 2e-3, "10-bit planar black",
+            [0.0; 3],
+            2e-3,
+            "10-bit planar black",
         );
     }
 
     #[test]
     fn p010_semi_planar_10bit_is_msb_aligned() {
         let c = YuvConversion::new(
-            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 10), 3840, 2160, true,
+            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 10),
+            3840,
+            2160,
+            true,
         );
         assert!(
             (c.sample_scale - 1.0).abs() < 0.01,
@@ -541,23 +647,40 @@ mod tests {
         );
         assert_rgb(
             c.apply(s10_p010(940), s10_p010(512), s10_p010(512)),
-            [1.0; 3], 2e-3, "P010 white",
+            [1.0; 3],
+            2e-3,
+            "P010 white",
         );
         assert_rgb(
             c.apply(s10_p010(64), s10_p010(512), s10_p010(512)),
-            [0.0; 3], 2e-3, "P010 black",
+            [0.0; 3],
+            2e-3,
+            "P010 black",
         );
     }
 
     #[test]
     fn twelve_bit_planar_round_trips_black_and_white() {
         let c = YuvConversion::new(
-            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 12), 3840, 2160, false,
+            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 12),
+            3840,
+            2160,
+            false,
         );
         let s = |code: u16| code as f32 / 65535.0;
         // Limited range at 12-bit: 16<<4 = 256 black, 235<<4 = 3760 white.
-        assert_rgb(c.apply(s(256),  s(2048), s(2048)), [0.0; 3], 2e-3, "12-bit black");
-        assert_rgb(c.apply(s(3760), s(2048), s(2048)), [1.0; 3], 2e-3, "12-bit white");
+        assert_rgb(
+            c.apply(s(256), s(2048), s(2048)),
+            [0.0; 3],
+            2e-3,
+            "12-bit black",
+        );
+        assert_rgb(
+            c.apply(s(3760), s(2048), s(2048)),
+            [1.0; 3],
+            2e-3,
+            "12-bit white",
+        );
     }
 
     // ── Primary colours, per matrix ───────────────────────────────────────────
@@ -585,10 +708,10 @@ mod tests {
             };
 
             for (label, rgb) in [
-                ("red",   [1.0, 0.0, 0.0]),
+                ("red", [1.0, 0.0, 0.0]),
                 ("green", [0.0, 1.0, 0.0]),
-                ("blue",  [0.0, 0.0, 1.0]),
-                ("grey",  [0.5, 0.5, 0.5]),
+                ("blue", [0.0, 0.0, 1.0]),
+                ("grey", [0.5, 0.5, 0.5]),
             ] {
                 let (y, cb, cr) = encode(rgb[0], rgb[1], rgb[2]);
                 let out = c.apply(y, cb, cr);
@@ -603,15 +726,24 @@ mod tests {
         // test above would still pass.  This one would not.
         let red_ish = (s8(120), s8(90), s8(200));
         let bt601 = YuvConversion::new(
-            info(MatrixCoefficients::Bt601, ColorRange::Limited, 8), 720, 480, false,
+            info(MatrixCoefficients::Bt601, ColorRange::Limited, 8),
+            720,
+            480,
+            false,
         )
         .apply(red_ish.0, red_ish.1, red_ish.2);
         let bt709 = YuvConversion::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8), HD_W, HD_H, false,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8),
+            HD_W,
+            HD_H,
+            false,
         )
         .apply(red_ish.0, red_ish.1, red_ish.2);
         let bt2020 = YuvConversion::new(
-            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 8), 3840, 2160, false,
+            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 8),
+            3840,
+            2160,
+            false,
         )
         .apply(red_ish.0, red_ish.1, red_ish.2);
 
@@ -630,7 +762,10 @@ mod tests {
         // Tone mapping is a later node's job; clamping here would throw away
         // highlight detail before it ever gets there.
         let c = YuvConversion::new(
-            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 10), 3840, 2160, false,
+            info(MatrixCoefficients::Bt2020, ColorRange::Limited, 10),
+            3840,
+            2160,
+            false,
         );
         // Code 1023 is above the limited-range white point (940).
         let out = c.apply(s10_planar(1023), s10_planar(512), s10_planar(512));
@@ -642,10 +777,18 @@ mod tests {
         // `bit_depth: 0` reaches here from sources whose codecpar had no pixel
         // format; it must not produce a division by zero or an all-black frame.
         let c = YuvConversion::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 0), HD_W, HD_H, false,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 0),
+            HD_W,
+            HD_H,
+            false,
         );
         assert_eq!(c.sample_scale, 1.0);
-        assert_rgb(c.apply(s8(235), s8(128), s8(128)), [1.0; 3], 1e-3, "depth 0 white");
+        assert_rgb(
+            c.apply(s8(235), s8(128), s8(128)),
+            [1.0; 3],
+            1e-3,
+            "depth 0 white",
+        );
     }
 
     // ── RGB → YUV (the encode direction) ─────────────────────────────────────
@@ -661,7 +804,9 @@ mod tests {
     #[test]
     fn forward_matrix_matches_the_published_bt709_coefficients() {
         let c = RgbToYuv::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Full, 8), HD_W, HD_H,
+            info(MatrixCoefficients::Bt709, ColorRange::Full, 8),
+            HD_W,
+            HD_H,
         );
 
         assert!((c.row_y[0] - 0.2126).abs() < 1e-4, "Kr: {}", c.row_y[0]);
@@ -669,14 +814,30 @@ mod tests {
         assert!((c.row_y[2] - 0.0722).abs() < 1e-4, "Kb: {}", c.row_y[2]);
 
         // Cb row: [-Kr/1.8556, -Kg/1.8556, (1-Kb)/1.8556]
-        assert!((c.row_cb[0] + 0.114572).abs() < 1e-4, "R→Cb: {}", c.row_cb[0]);
-        assert!((c.row_cb[1] + 0.385428).abs() < 1e-4, "G→Cb: {}", c.row_cb[1]);
-        assert!((c.row_cb[2] - 0.5).abs()      < 1e-4, "B→Cb: {}", c.row_cb[2]);
+        assert!(
+            (c.row_cb[0] + 0.114572).abs() < 1e-4,
+            "R→Cb: {}",
+            c.row_cb[0]
+        );
+        assert!(
+            (c.row_cb[1] + 0.385428).abs() < 1e-4,
+            "G→Cb: {}",
+            c.row_cb[1]
+        );
+        assert!((c.row_cb[2] - 0.5).abs() < 1e-4, "B→Cb: {}", c.row_cb[2]);
 
         // Cr row: [(1-Kr)/1.5748, -Kg/1.5748, -Kb/1.5748]
-        assert!((c.row_cr[0] - 0.5).abs()      < 1e-4, "R→Cr: {}", c.row_cr[0]);
-        assert!((c.row_cr[1] + 0.454153).abs() < 1e-4, "G→Cr: {}", c.row_cr[1]);
-        assert!((c.row_cr[2] + 0.045847).abs() < 1e-4, "B→Cr: {}", c.row_cr[2]);
+        assert!((c.row_cr[0] - 0.5).abs() < 1e-4, "R→Cr: {}", c.row_cr[0]);
+        assert!(
+            (c.row_cr[1] + 0.454153).abs() < 1e-4,
+            "G→Cr: {}",
+            c.row_cr[1]
+        );
+        assert!(
+            (c.row_cr[2] + 0.045847).abs() < 1e-4,
+            "B→Cr: {}",
+            c.row_cr[2]
+        );
     }
 
     /// Hardcoded 8-bit BT.709 limited-range codes for the primaries.
@@ -689,14 +850,16 @@ mod tests {
     #[test]
     fn primaries_quantise_to_the_known_8bit_bt709_limited_codes() {
         let c = RgbToYuv::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8), HD_W, HD_H,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8),
+            HD_W,
+            HD_H,
         );
 
         // (label, rgb, expected Y/U/V)
         let cases: [(&str, [f32; 3], [u8; 3]); 4] = [
-            ("red",   [1.0, 0.0, 0.0], [63,  102, 240]),
-            ("green", [0.0, 1.0, 0.0], [173, 42,  26]),
-            ("blue",  [0.0, 0.0, 1.0], [32,  240, 118]),
+            ("red", [1.0, 0.0, 0.0], [63, 102, 240]),
+            ("green", [0.0, 1.0, 0.0], [173, 42, 26]),
+            ("blue", [0.0, 0.0, 1.0], [32, 240, 118]),
             ("white", [1.0, 1.0, 1.0], [235, 128, 128]),
         ];
 
@@ -712,9 +875,11 @@ mod tests {
     #[test]
     fn limited_range_maps_black_and_white_to_16_and_235() {
         let c = RgbToYuv::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8), HD_W, HD_H,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8),
+            HD_W,
+            HD_H,
         );
-        assert_eq!(c.apply_u8(0.0, 0.0, 0.0)[0], 16,  "limited black luma");
+        assert_eq!(c.apply_u8(0.0, 0.0, 0.0)[0], 16, "limited black luma");
         assert_eq!(c.apply_u8(1.0, 1.0, 1.0)[0], 235, "limited white luma");
         // Neutral input must land exactly on the chroma midpoint.
         assert_eq!(c.apply_u8(0.5, 0.5, 0.5)[1], 128, "grey Cb");
@@ -724,9 +889,11 @@ mod tests {
     #[test]
     fn full_range_maps_black_and_white_to_0_and_255() {
         let c = RgbToYuv::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Full, 8), HD_W, HD_H,
+            info(MatrixCoefficients::Bt709, ColorRange::Full, 8),
+            HD_W,
+            HD_H,
         );
-        assert_eq!(c.apply_u8(0.0, 0.0, 0.0)[0], 0,   "full black luma");
+        assert_eq!(c.apply_u8(0.0, 0.0, 0.0)[0], 0, "full black luma");
         assert_eq!(c.apply_u8(1.0, 1.0, 1.0)[0], 255, "full white luma");
     }
 
@@ -771,7 +938,11 @@ mod tests {
                         // would read out of a 16-bit planar texture.
                         let to_raw = |s: f32| {
                             let code = (s * max_code).round();
-                            if depth <= 8 { code / 255.0 } else { code / 65535.0 }
+                            if depth <= 8 {
+                                code / 255.0
+                            } else {
+                                code / 65535.0
+                            }
                         };
                         let back = inv.apply(to_raw(yuv[0]), to_raw(yuv[1]), to_raw(yuv[2]));
 
@@ -788,7 +959,7 @@ mod tests {
                         // 2.0 bounds the largest coefficient in any of the three
                         // matrices (BT.2020's Cb→B is 1.8814), and both chroma
                         // components can err in the same direction, hence 2 * 0.5.
-                        let luma_step   = inv.luma_scale   / max_code;
+                        let luma_step = inv.luma_scale / max_code;
                         let chroma_step = inv.chroma_scale / max_code;
                         let tol = 0.5 * luma_step + chroma_step * 2.0 + 1e-5;
                         for i in 0..3 {
@@ -815,8 +986,8 @@ mod tests {
             RgbToYuv::new(info(m, ColorRange::Limited, 8), HD_W, HD_H)
                 .apply_u8(rgb[0], rgb[1], rgb[2])
         };
-        let bt601  = enc(MatrixCoefficients::Bt601);
-        let bt709  = enc(MatrixCoefficients::Bt709);
+        let bt601 = enc(MatrixCoefficients::Bt601);
+        let bt709 = enc(MatrixCoefficients::Bt709);
         let bt2020 = enc(MatrixCoefficients::Bt2020);
 
         assert!(
@@ -842,8 +1013,8 @@ mod tests {
 
         // Encoded with 601 (the driver), decoded as 709 (the tags).
         let encoded = RgbToYuv::new(ci_601, HD_W, HD_H).apply(1.0, 0.0, 0.0);
-        let decoded = YuvConversion::new(ci_709, HD_W, HD_H, false)
-            .apply(encoded[0], encoded[1], encoded[2]);
+        let decoded =
+            YuvConversion::new(ci_709, HD_W, HD_H, false).apply(encoded[0], encoded[1], encoded[2]);
 
         let green_leak = decoded[1];
         assert!(
@@ -856,9 +1027,17 @@ mod tests {
         // And the matching pair must NOT corrupt it, which is the whole point of
         // doing the conversion ourselves.
         let matched_enc = RgbToYuv::new(ci_709, HD_W, HD_H).apply(1.0, 0.0, 0.0);
-        let matched_dec = YuvConversion::new(ci_709, HD_W, HD_H, false)
-            .apply(matched_enc[0], matched_enc[1], matched_enc[2]);
-        assert_rgb(matched_dec, [1.0, 0.0, 0.0], 6e-3, "709 encode + 709 decode");
+        let matched_dec = YuvConversion::new(ci_709, HD_W, HD_H, false).apply(
+            matched_enc[0],
+            matched_enc[1],
+            matched_enc[2],
+        );
+        assert_rgb(
+            matched_dec,
+            [1.0, 0.0, 0.0],
+            6e-3,
+            "709 encode + 709 decode",
+        );
     }
 
     #[test]
@@ -873,14 +1052,18 @@ mod tests {
         // limited range reserves, and would shift hue for a colour that was out of
         // range in only one channel.
         let c = RgbToYuv::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8), HD_W, HD_H,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 8),
+            HD_W,
+            HD_H,
         );
         assert_eq!(
-            c.apply_u8(4.0, 4.0, 4.0), [235, 128, 128],
+            c.apply_u8(4.0, 4.0, 4.0),
+            [235, 128, 128],
             "super-white must clamp to legal white, not exceed 235"
         );
         assert_eq!(
-            c.apply_u8(-2.0, -2.0, -2.0), [16, 128, 128],
+            c.apply_u8(-2.0, -2.0, -2.0),
+            [16, 128, 128],
             "sub-black must clamp to legal black, not fall below 16"
         );
 
@@ -888,16 +1071,26 @@ mod tests {
         // saturates to exactly the same codes as legal pure red rather than
         // drifting, which is what a post-matrix clamp would do.
         assert_eq!(
-            c.apply_u8(3.0, 0.0, 0.0), c.apply_u8(1.0, 0.0, 0.0),
+            c.apply_u8(3.0, 0.0, 0.0),
+            c.apply_u8(1.0, 0.0, 0.0),
             "clamping must happen in RGB, so over-bright red matches pure red"
         );
 
         // And every output stays inside the limited-range legal box.
         for rgb in [[4.0f32, -1.0, 0.5], [-3.0, 9.0, 2.0], [1.5, 1.5, -0.2]] {
             let [y, u, v] = c.apply_u8(rgb[0], rgb[1], rgb[2]);
-            assert!((16..=235).contains(&y), "luma {y} out of 16..=235 for {rgb:?}");
-            assert!((16..=240).contains(&u), "Cb {u} out of 16..=240 for {rgb:?}");
-            assert!((16..=240).contains(&v), "Cr {v} out of 16..=240 for {rgb:?}");
+            assert!(
+                (16..=235).contains(&y),
+                "luma {y} out of 16..=235 for {rgb:?}"
+            );
+            assert!(
+                (16..=240).contains(&u),
+                "Cb {u} out of 16..=240 for {rgb:?}"
+            );
+            assert!(
+                (16..=240).contains(&v),
+                "Cr {v} out of 16..=240 for {rgb:?}"
+            );
         }
     }
 
@@ -905,7 +1098,9 @@ mod tests {
     fn forward_conversion_handles_zero_bit_depth() {
         // Same defensive case as the inverse: no divide-by-zero, no black frame.
         let c = RgbToYuv::new(
-            info(MatrixCoefficients::Bt709, ColorRange::Limited, 0), HD_W, HD_H,
+            info(MatrixCoefficients::Bt709, ColorRange::Limited, 0),
+            HD_W,
+            HD_H,
         );
         assert_eq!(c.apply_u8(1.0, 1.0, 1.0)[0], 235, "depth 0 white luma");
     }

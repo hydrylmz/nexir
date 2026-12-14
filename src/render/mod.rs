@@ -1,15 +1,15 @@
 // src/render/mod.rs
 
-pub mod device;
-pub mod resource;
-pub mod graph;
-pub mod context;
-pub mod frame_state;
-pub mod nodes;
-pub mod shader;
 pub mod compute;
-pub mod gpu_timer;
+pub mod context;
+pub mod device;
 pub mod effect_chain;
+pub mod frame_state;
+pub mod gpu_timer;
+pub mod graph;
+pub mod nodes;
+pub mod resource;
+pub mod shader;
 pub mod still_image;
-pub mod text_renderer;
 pub mod text_cache;
+pub mod text_renderer;

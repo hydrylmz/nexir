@@ -8,12 +8,15 @@
 #[cfg(test)]
 mod tests {
     use crate::project::Project;
+    use crate::timeline::ids::{SourceId, TrackId};
+    use crate::timeline::mutation::{
+        insert_clip, move_clip, remove_clip, split_clip, trim_clip_in, trim_clip_out,
+        ClipInsertParams, MutationError,
+    };
+    use crate::timeline::query::{next_boundary, query_active};
     use crate::timeline::rational::Rational;
-    use crate::timeline::transform::ClipTransform;
     use crate::timeline::store::TimelineStore;
-    use crate::timeline::ids::{TrackId, SourceId};
-    use crate::timeline::query::{query_active, next_boundary};
-    use crate::timeline::mutation::{insert_clip, remove_clip, move_clip, split_clip, trim_clip_in, trim_clip_out, ClipInsertParams, MutationError};
+    use crate::timeline::transform::ClipTransform;
 
     // ── Rational ──────────────────────────────────────────────────────────────
 
@@ -34,7 +37,13 @@ mod tests {
 
     #[test]
     fn rational_rescale() {
-        let rescaled = Rational::TIMEBASE_90K.rescale_pts(90_000, Rational { num: 1, den: 48_000 });
+        let rescaled = Rational::TIMEBASE_90K.rescale_pts(
+            90_000,
+            Rational {
+                num: 1,
+                den: 48_000,
+            },
+        );
         assert_eq!(rescaled, 48_000);
     }
 
@@ -55,7 +64,7 @@ mod tests {
 
     fn make_store_with_three_clips() -> TimelineStore {
         let mut store = TimelineStore::new();
-        
+
         let p1 = ClipInsertParams {
             track_id: TrackId(0),
             source_id: SourceId(0),
@@ -117,7 +126,7 @@ mod tests {
         insert_clip(&mut store, p1).unwrap();
         insert_clip(&mut store, p2).unwrap();
         insert_clip(&mut store, p3).unwrap();
-        
+
         store
     }
 
@@ -159,7 +168,7 @@ mod tests {
             .insert_clip(ClipInsertParams {
                 track_id: track,
                 source_id: SourceId(0),
-            kind: crate::timeline::store::ClipKind::Video,
+                kind: crate::timeline::store::ClipKind::Video,
                 pts_in: 0,
                 pts_out: 100,
                 source_in: 0,
@@ -173,14 +182,14 @@ mod tests {
                 fade_out_pts: 0,
                 speed: 1.0,
                 pitch: 0.0,
-            ..Default::default()
+                ..Default::default()
             })
             .unwrap();
         let upper = project
             .insert_clip(ClipInsertParams {
                 track_id: track,
                 source_id: SourceId(1),
-            kind: crate::timeline::store::ClipKind::Video,
+                kind: crate::timeline::store::ClipKind::Video,
                 pts_in: 0,
                 pts_out: 100,
                 source_in: 0,
@@ -194,7 +203,7 @@ mod tests {
                 fade_out_pts: 0,
                 speed: 1.0,
                 pitch: 0.0,
-            ..Default::default()
+                ..Default::default()
             })
             .unwrap();
 
@@ -214,7 +223,7 @@ mod tests {
             .insert_clip(ClipInsertParams {
                 track_id: track1,
                 source_id: SourceId(0),
-            kind: crate::timeline::store::ClipKind::Video,
+                kind: crate::timeline::store::ClipKind::Video,
                 pts_in: 0,
                 pts_out: 100,
                 source_in: 0,
@@ -228,7 +237,7 @@ mod tests {
                 fade_out_pts: 0,
                 speed: 1.0,
                 pitch: 0.0,
-            ..Default::default()
+                ..Default::default()
             })
             .unwrap();
 
@@ -236,7 +245,7 @@ mod tests {
             .insert_clip(ClipInsertParams {
                 track_id: track1,
                 source_id: SourceId(1),
-            kind: crate::timeline::store::ClipKind::Video,
+                kind: crate::timeline::store::ClipKind::Video,
                 pts_in: 100,
                 pts_out: 200,
                 source_in: 0,
@@ -250,7 +259,7 @@ mod tests {
                 fade_out_pts: 0,
                 speed: 1.0,
                 pitch: 0.0,
-            ..Default::default()
+                ..Default::default()
             })
             .unwrap();
 
@@ -259,7 +268,7 @@ mod tests {
             .insert_clip(ClipInsertParams {
                 track_id: track1,
                 source_id: SourceId(2),
-            kind: crate::timeline::store::ClipKind::Video,
+                kind: crate::timeline::store::ClipKind::Video,
                 pts_in: 200,
                 pts_out: 300,
                 source_in: 0,
@@ -273,7 +282,7 @@ mod tests {
                 fade_out_pts: 0,
                 speed: 1.0,
                 pitch: 0.0,
-            ..Default::default()
+                ..Default::default()
             })
             .unwrap();
 
@@ -282,7 +291,10 @@ mod tests {
         let moved_idx = project.clips.index_of(moved_to_track2).unwrap();
 
         assert_ne!(project.clips.track_id_at(moved_idx), track1);
-        assert_ne!(project.clips.layer_order_at(first_idx), project.clips.layer_order_at(new_idx));
+        assert_ne!(
+            project.clips.layer_order_at(first_idx),
+            project.clips.layer_order_at(new_idx)
+        );
         assert!(project.clips.layer_order_at(new_idx) > project.clips.layer_order_at(first_idx));
     }
 
@@ -290,27 +302,66 @@ mod tests {
     fn insert_maintains_sort() {
         let mut store = TimelineStore::new();
         let p1 = ClipInsertParams {
-            track_id: TrackId(0), source_id: SourceId(0),
+            track_id: TrackId(0),
+            source_id: SourceId(0),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 300, pts_out: 400, source_in: 0, layer_order: 0, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 1.0, pitch: 0.0, ..Default::default()
+            pts_in: 300,
+            pts_out: 400,
+            source_in: 0,
+            layer_order: 0,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 1.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         let p2 = ClipInsertParams {
-            track_id: TrackId(0), source_id: SourceId(0),
+            track_id: TrackId(0),
+            source_id: SourceId(0),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 100, pts_out: 200, source_in: 0, layer_order: 0, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 1.0, pitch: 0.0, ..Default::default()
+            pts_in: 100,
+            pts_out: 200,
+            source_in: 0,
+            layer_order: 0,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 1.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         let p3 = ClipInsertParams {
-            track_id: TrackId(0), source_id: SourceId(0),
+            track_id: TrackId(0),
+            source_id: SourceId(0),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 200, pts_out: 300, source_in: 0, layer_order: 0, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 1.0, pitch: 0.0, ..Default::default()
+            pts_in: 200,
+            pts_out: 300,
+            source_in: 0,
+            layer_order: 0,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 1.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         insert_clip(&mut store, p1).unwrap();
         insert_clip(&mut store, p2).unwrap();
         insert_clip(&mut store, p3).unwrap();
-        
+
         store.assert_sorted();
     }
 
@@ -318,23 +369,49 @@ mod tests {
     fn query_source_pts_formula() {
         let mut store = TimelineStore::new();
         let p1 = ClipInsertParams {
-            track_id: TrackId(0), source_id: SourceId(0),
+            track_id: TrackId(0),
+            source_id: SourceId(0),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 50, pts_out: 200, source_in: 1000, layer_order: 0, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 1.0, pitch: 0.0, ..Default::default()
+            pts_in: 50,
+            pts_out: 200,
+            source_in: 1000,
+            layer_order: 0,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 1.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         let p2 = ClipInsertParams {
-            track_id: TrackId(1), source_id: SourceId(1),
+            track_id: TrackId(1),
+            source_id: SourceId(1),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 50, pts_out: 200, source_in: 1000, layer_order: 1, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 2.0, pitch: 0.0, ..Default::default()
+            pts_in: 50,
+            pts_out: 200,
+            source_in: 1000,
+            layer_order: 1,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 2.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         insert_clip(&mut store, p1).unwrap();
         insert_clip(&mut store, p2).unwrap();
 
         let mut out = Vec::new();
         query_active(&store, 75, &mut out);
-        
+
         // speed 1.0: 1000 + (75 - 50) * 1.0 = 1025
         assert_eq!(out[0].source_pts, 1025);
         // speed 2.0: 1000 + (75 - 50) * 2.0 = 1050
@@ -347,14 +424,27 @@ mod tests {
     fn move_clip_preserves_duration() {
         let mut store = TimelineStore::new();
         let p1 = ClipInsertParams {
-            track_id: TrackId(0), source_id: SourceId(0),
+            track_id: TrackId(0),
+            source_id: SourceId(0),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 0, pts_out: 100, source_in: 0, layer_order: 0, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 1.0, pitch: 0.0, ..Default::default()
+            pts_in: 0,
+            pts_out: 100,
+            source_in: 0,
+            layer_order: 0,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 1.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         let id = insert_clip(&mut store, p1).unwrap();
         let new_id = move_clip(&mut store, id, 500).unwrap();
-        
+
         let idx = store.index_of(new_id).unwrap();
         assert_eq!(store.pts_in_at(idx), 500);
         assert_eq!(store.pts_out_at(idx), 600);
@@ -364,14 +454,27 @@ mod tests {
     fn trim_in_adjusts_source_in() {
         let mut store = TimelineStore::new();
         let p1 = ClipInsertParams {
-            track_id: TrackId(0), source_id: SourceId(0),
+            track_id: TrackId(0),
+            source_id: SourceId(0),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 100, pts_out: 200, source_in: 0, layer_order: 0, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 1.0, pitch: 0.0, ..Default::default()
+            pts_in: 100,
+            pts_out: 200,
+            source_in: 0,
+            layer_order: 0,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 1.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         let id = insert_clip(&mut store, p1).unwrap();
         let new_id = trim_clip_in(&mut store, id, 150).unwrap();
-        
+
         let idx = store.index_of(new_id).unwrap();
         assert_eq!(store.source_in_at(idx), 50);
         assert_eq!(store.pts_in_at(idx), 150);
@@ -381,20 +484,46 @@ mod tests {
     fn trim_out_no_resort() {
         let mut store = TimelineStore::new();
         let p1 = ClipInsertParams {
-            track_id: TrackId(0), source_id: SourceId(0),
+            track_id: TrackId(0),
+            source_id: SourceId(0),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 100, pts_out: 200, source_in: 0, layer_order: 0, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 1.0, pitch: 0.0, ..Default::default()
+            pts_in: 100,
+            pts_out: 200,
+            source_in: 0,
+            layer_order: 0,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 1.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         let p2 = ClipInsertParams {
-            track_id: TrackId(0), source_id: SourceId(0),
+            track_id: TrackId(0),
+            source_id: SourceId(0),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 200, pts_out: 300, source_in: 0, layer_order: 0, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 1.0, pitch: 0.0, ..Default::default()
+            pts_in: 200,
+            pts_out: 300,
+            source_in: 0,
+            layer_order: 0,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 1.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         let id = insert_clip(&mut store, p1).unwrap();
         insert_clip(&mut store, p2).unwrap();
-        
+
         trim_clip_out(&mut store, id, 150).unwrap();
         store.assert_sorted();
     }
@@ -413,10 +542,23 @@ mod tests {
     fn insert_invalid_duration_is_error() {
         let mut store = TimelineStore::new();
         let p1 = ClipInsertParams {
-            track_id: TrackId(0), source_id: SourceId(0),
+            track_id: TrackId(0),
+            source_id: SourceId(0),
             kind: crate::timeline::store::ClipKind::Video,
-            pts_in: 100, pts_out: 100, source_in: 0, layer_order: 0, opacity: 1.0, transform: ClipTransform::identity(),
-            volume: 1.0, pan: 0.0, audio_muted: false, fade_in_pts: 0, fade_out_pts: 0, speed: 1.0, pitch: 0.0, ..Default::default()
+            pts_in: 100,
+            pts_out: 100,
+            source_in: 0,
+            layer_order: 0,
+            opacity: 1.0,
+            transform: ClipTransform::identity(),
+            volume: 1.0,
+            pan: 0.0,
+            audio_muted: false,
+            fade_in_pts: 0,
+            fade_out_pts: 0,
+            speed: 1.0,
+            pitch: 0.0,
+            ..Default::default()
         };
         let result = insert_clip(&mut store, p1);
         assert!(matches!(result, Err(MutationError::InvalidDuration { .. })));
@@ -436,7 +578,7 @@ mod tests {
     fn test_insert_clip_ripple() {
         use crate::timeline::mutation::insert_clip_ripple;
         let mut store = TimelineStore::new();
-        
+
         let p1 = ClipInsertParams {
             track_id: TrackId(0),
             source_id: SourceId(1),
@@ -682,7 +824,9 @@ mod tests {
 
     #[test]
     fn color_info_presets() {
-        use crate::timeline::source::{ColorInfo, ColorRange, MatrixCoefficients, TransferFunction, ColorPrimaries};
+        use crate::timeline::source::{
+            ColorInfo, ColorPrimaries, ColorRange, MatrixCoefficients, TransferFunction,
+        };
 
         let bt709 = ColorInfo::bt709();
         assert_eq!(bt709.matrix, MatrixCoefficients::Bt709);
@@ -710,7 +854,9 @@ mod tests {
 
     #[test]
     fn color_info_from_ffmpeg_parsing() {
-        use crate::timeline::source::{ColorInfo, ColorRange, MatrixCoefficients, TransferFunction, ColorPrimaries};
+        use crate::timeline::source::{
+            ColorInfo, ColorPrimaries, ColorRange, MatrixCoefficients, TransferFunction,
+        };
 
         // BT.709 HD video
         let ci_hd = ColorInfo::from_ffmpeg(1, 1, 1, 1, 8, 1920, 1080);
@@ -735,7 +881,9 @@ mod tests {
 
     #[test]
     fn color_info_resolution_heuristics_for_unspecified() {
-        use crate::timeline::source::{ColorInfo, ColorRange, MatrixCoefficients, TransferFunction, ColorPrimaries};
+        use crate::timeline::source::{
+            ColorInfo, ColorPrimaries, ColorRange, MatrixCoefficients, TransferFunction,
+        };
 
         // Unspecified SD (< 720p) -> heuristics pick BT.601
         let ci_unspecified_sd = ColorInfo::from_ffmpeg(2, 0, 2, 2, 8, 640, 480);
@@ -908,11 +1056,21 @@ mod tests {
 
         let mut active = Vec::new();
         // Query on TrackId(1) (empty track)
-        crate::timeline::query::query_active_on_track(&clean_store, 45_000, TrackId(1), &mut active);
+        crate::timeline::query::query_active_on_track(
+            &clean_store,
+            45_000,
+            TrackId(1),
+            &mut active,
+        );
         assert!(active.is_empty());
 
         // Query on TrackId(0)
-        crate::timeline::query::query_active_on_track(&clean_store, 45_000, TrackId(0), &mut active);
+        crate::timeline::query::query_active_on_track(
+            &clean_store,
+            45_000,
+            TrackId(0),
+            &mut active,
+        );
         assert_eq!(active.len(), 1);
     }
 
@@ -944,7 +1102,10 @@ mod tests {
         // Negative duration (pts_out < pts_in)
         p.pts_out = 50;
         let res_neg = insert_clip(&mut store, p);
-        assert!(matches!(res_neg, Err(MutationError::InvalidDuration { .. })));
+        assert!(matches!(
+            res_neg,
+            Err(MutationError::InvalidDuration { .. })
+        ));
     }
 
     #[test]
@@ -1253,7 +1414,12 @@ mod tests {
         assert!(sources.path(unknown_source).is_none());
     }
 
-    fn make_test_params(track: TrackId, pts_in: i64, pts_out: i64, source_in: i64) -> ClipInsertParams {
+    fn make_test_params(
+        track: TrackId,
+        pts_in: i64,
+        pts_out: i64,
+        source_in: i64,
+    ) -> ClipInsertParams {
         ClipInsertParams {
             track_id: track,
             source_id: SourceId(0),
@@ -1338,7 +1504,7 @@ mod tests {
 
     #[test]
     fn test_duplicate_and_batch_move() {
-        use crate::timeline::mutation::{duplicate_clip_to, batch_move_clips};
+        use crate::timeline::mutation::{batch_move_clips, duplicate_clip_to};
         let mut store = TimelineStore::new();
         let p1 = make_test_params(TrackId(0), 0, 1000, 0);
         let id1 = insert_clip(&mut store, p1).unwrap();
@@ -1362,7 +1528,7 @@ mod tests {
 
     #[test]
     fn test_blend_modes() {
-        use crate::timeline::transform::{BlendMode, blend_channel, blend_pixel};
+        use crate::timeline::transform::{blend_channel, blend_pixel, BlendMode};
 
         // All 13 blend modes
         let modes = BlendMode::all();
@@ -1413,7 +1579,13 @@ mod tests {
         assert!((0.0..=1.0).contains(&mid_alpha));
 
         // Normalise swapped bounds
-        let mut inverted = CropRect { left: 0.9, top: 0.8, right: 0.1, bottom: 0.2, feather: -0.1 };
+        let mut inverted = CropRect {
+            left: 0.9,
+            top: 0.8,
+            right: 0.1,
+            bottom: 0.2,
+            feather: -0.1,
+        };
         inverted.normalise();
         assert_eq!(inverted.left, 0.1);
         assert_eq!(inverted.right, 0.9);
@@ -1454,10 +1626,14 @@ mod tests {
 
     #[test]
     fn test_geometric_masks() {
-        use crate::timeline::transform::{GeometricMask, CropRect};
+        use crate::timeline::transform::{CropRect, GeometricMask};
 
         let rect_mask = GeometricMask::Rectangle(CropRect {
-            left: 0.2, top: 0.2, right: 0.8, bottom: 0.8, feather: 0.0,
+            left: 0.2,
+            top: 0.2,
+            right: 0.8,
+            bottom: 0.8,
+            feather: 0.0,
         });
         assert_eq!(rect_mask.alpha_at(0.5, 0.5), 1.0);
         assert_eq!(rect_mask.alpha_at(0.1, 0.5), 0.0);
@@ -1480,8 +1656,8 @@ mod tests {
 
     #[test]
     fn test_transform_mutations() {
-        use crate::timeline::mutation::{set_blend_mode, set_crop, set_corner_pin, set_matte_mode};
-        use crate::timeline::transform::{BlendMode, CropRect, CornerPin, MatteMode};
+        use crate::timeline::mutation::{set_blend_mode, set_corner_pin, set_crop, set_matte_mode};
+        use crate::timeline::transform::{BlendMode, CornerPin, CropRect, MatteMode};
 
         let mut store = TimelineStore::new();
         let p = make_test_params(TrackId(0), 0, 1000, 0);
@@ -1490,7 +1666,13 @@ mod tests {
         set_blend_mode(&mut store, id, BlendMode::Overlay).unwrap();
         assert_eq!(store.blend_mode_at(0), BlendMode::Overlay);
 
-        let crop = CropRect { left: 0.1, top: 0.1, right: 0.9, bottom: 0.9, feather: 0.05 };
+        let crop = CropRect {
+            left: 0.1,
+            top: 0.1,
+            right: 0.9,
+            bottom: 0.9,
+            feather: 0.05,
+        };
         set_crop(&mut store, id, crop).unwrap();
         assert_eq!(*store.crop_at(0), crop);
 
@@ -1511,8 +1693,8 @@ mod tests {
 
     #[test]
     fn test_keyframe_linear_and_hold_interpolation() {
-        use crate::timeline::keyframe::{AnimParam, InterpMode, KeyframeStore};
         use crate::timeline::ids::ClipId;
+        use crate::timeline::keyframe::{AnimParam, InterpMode, KeyframeStore};
 
         let mut store = KeyframeStore::new();
         let clip = ClipId(1);
@@ -1550,8 +1732,8 @@ mod tests {
 
     #[test]
     fn test_keyframe_add_remove_move() {
-        use crate::timeline::keyframe::{AnimParam, InterpMode, KeyframeStore};
         use crate::timeline::ids::ClipId;
+        use crate::timeline::keyframe::{AnimParam, InterpMode, KeyframeStore};
 
         let mut store = KeyframeStore::new();
         let clip = ClipId(1);
@@ -1582,26 +1764,42 @@ mod tests {
         let p = make_test_params(TrackId(0), 0, 1000, 0);
         let id = insert_clip(&mut store, p).unwrap();
 
-        store.keyframes_mut().set_keyframe(id, AnimParam::Opacity, 0, 0.0, InterpMode::Linear);
-        store.keyframes_mut().set_keyframe(id, AnimParam::Opacity, 1000, 1.0, InterpMode::Linear);
+        store
+            .keyframes_mut()
+            .set_keyframe(id, AnimParam::Opacity, 0, 0.0, InterpMode::Linear);
+        store
+            .keyframes_mut()
+            .set_keyframe(id, AnimParam::Opacity, 1000, 1.0, InterpMode::Linear);
 
         // Split at 500
         let tail_id = split_clip(&mut store, id, 500).unwrap();
 
         // Head should have keyframe at 0 (and clamped after)
         assert!(store.keyframes().has_keyframe_at(id, AnimParam::Opacity, 0));
-        assert!(!store.keyframes().has_keyframe_at(id, AnimParam::Opacity, 1000));
+        assert!(!store
+            .keyframes()
+            .has_keyframe_at(id, AnimParam::Opacity, 1000));
         assert_eq!(store.keyframes().eval(id, AnimParam::Opacity, 0), Some(0.0));
 
         // Tail should have keyframe at 1000
-        assert!(store.keyframes().has_keyframe_at(tail_id, AnimParam::Opacity, 1000));
-        assert_eq!(store.keyframes().eval(tail_id, AnimParam::Opacity, 1000), Some(1.0));
+        assert!(store
+            .keyframes()
+            .has_keyframe_at(tail_id, AnimParam::Opacity, 1000));
+        assert_eq!(
+            store.keyframes().eval(tail_id, AnimParam::Opacity, 1000),
+            Some(1.0)
+        );
 
         // Move clip shifts keyframes
         let moved_id = move_clip(&mut store, tail_id, 800).unwrap();
         // Tail was at [500..1000] with key at 1000. Now moved to [800..1300], delta is +300 -> key is at 1300
-        assert!(store.keyframes().has_keyframe_at(moved_id, AnimParam::Opacity, 1300));
-        assert_eq!(store.keyframes().eval(moved_id, AnimParam::Opacity, 1300), Some(1.0));
+        assert!(store
+            .keyframes()
+            .has_keyframe_at(moved_id, AnimParam::Opacity, 1300));
+        assert_eq!(
+            store.keyframes().eval(moved_id, AnimParam::Opacity, 1300),
+            Some(1.0)
+        );
 
         // Remove clip removes keyframes
         remove_clip(&mut store, id).unwrap();
@@ -1615,13 +1813,18 @@ mod tests {
         let mut store = TimelineStore::new();
         let p = make_test_params(TrackId(0), 0, 1000, 0);
         let id = insert_clip(&mut store, p).unwrap();
-        store.keyframes_mut().set_keyframe(id, AnimParam::Rotation, 500, 45.0, InterpMode::Linear);
+        store
+            .keyframes_mut()
+            .set_keyframe(id, AnimParam::Rotation, 500, 45.0, InterpMode::Linear);
 
         let json = serde_json::to_string(&store).unwrap();
         assert!(json.contains("Rotation"));
 
         let deserialized: TimelineStore = serde_json::from_str(&json).unwrap();
-        assert_eq!(deserialized.keyframes().eval(id, AnimParam::Rotation, 500), Some(45.0));
+        assert_eq!(
+            deserialized.keyframes().eval(id, AnimParam::Rotation, 500),
+            Some(45.0)
+        );
 
         // Backward compatibility: deserialize JSON without keyframes field
         let raw_json = json.replace("\"keyframes\":", "\"old_unused\":");

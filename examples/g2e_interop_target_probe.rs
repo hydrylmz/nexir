@@ -54,7 +54,10 @@ fn main() {
         }
     };
     let info = device.adapter.get_info();
-    println!("adapter   : {} ({:?}), vendor 0x{:X}", info.name, info.backend, info.vendor);
+    println!(
+        "adapter   : {} ({:?}), vendor 0x{:X}",
+        info.name, info.backend, info.vendor
+    );
 
     let capability = InteropCapability::probe(&device);
     println!(
@@ -173,7 +176,10 @@ fn main() {
         return;
     };
 
-    println!("\n--- after Decoder::open (the benchmark's order) — {} ---", input.display());
+    println!(
+        "\n--- after Decoder::open (the benchmark's order) — {} ---",
+        input.display()
+    );
     let demuxer = match nexir::io::demuxer::Demuxer::open(input) {
         Ok(d) => d,
         Err(e) => {
@@ -215,13 +221,17 @@ fn main() {
         );
         let mut flags = 0u32;
         let mut active = 0i32;
-        let r = cu::cuDevicePrimaryCtxGetState(capability.cuda_device_ordinal, &mut flags, &mut active);
+        let r =
+            cu::cuDevicePrimaryCtxGetState(capability.cuda_device_ordinal, &mut flags, &mut active);
         println!("  cuDevicePrimaryCtxGetState -> {r}, flags=0x{flags:x}, active={active}");
 
         // A bare push/pop pair, reported on its own, so the failure is attributed to
         // the driver call rather than to whatever `with_context` wraps it in.
         let push = cu::cuCtxPushCurrent(cuda.raw_context());
-        println!("  cuCtxPushCurrent(ours) -> {push} ({})", cu::cu_err_to_string(push));
+        println!(
+            "  cuCtxPushCurrent(ours) -> {push} ({})",
+            cu::cu_err_to_string(push)
+        );
         if push == cu::CUDA_SUCCESS {
             let mut popped: cu::CUcontext = std::ptr::null_mut();
             let pop = cu::cuCtxPopCurrent(&mut popped);
@@ -256,13 +266,22 @@ fn main() {
         // so if this returns 0 where the push returned 201, the fix is the API
         // choice rather than any kind of ordering.
         let set = cu::cuCtxSetCurrent(cuda.raw_context());
-        println!("  cuCtxSetCurrent(ours) -> {set} ({})", cu::cu_err_to_string(set));
+        println!(
+            "  cuCtxSetCurrent(ours) -> {set} ({})",
+            cu::cu_err_to_string(set)
+        );
         if set == cu::CUDA_SUCCESS {
             let mut cur2: cu::CUcontext = std::ptr::null_mut();
             cu::cuCtxGetCurrent(&mut cur2);
-            println!("    then cuCtxGetCurrent -> {cur2:?} (ours={})", cur2 == cuda.raw_context());
+            println!(
+                "    then cuCtxGetCurrent -> {cur2:?} (ours={})",
+                cur2 == cuda.raw_context()
+            );
             let sync = cu::cuCtxSynchronize();
-            println!("    cuCtxSynchronize -> {sync} ({})", cu::cu_err_to_string(sync));
+            println!(
+                "    cuCtxSynchronize -> {sync} ({})",
+                cu::cu_err_to_string(sync)
+            );
             // Unbind again so the allocation below exercises the real code path from
             // the same starting state the benchmark has.
             cu::cuCtxSetCurrent(std::ptr::null_mut());
@@ -270,7 +289,10 @@ fn main() {
     }
 
     match DecodeInteropTarget::new(Arc::clone(&cuda), &device, capability.transport, w, h) {
-        Ok(t) => println!("  DecodeInteropTarget::new after the decoder: ok, dims {:?}", t.dimensions()),
+        Ok(t) => println!(
+            "  DecodeInteropTarget::new after the decoder: ok, dims {:?}",
+            t.dimensions()
+        ),
         Err(e) => println!("  DecodeInteropTarget::new after the decoder: FAILED {e:?}"),
     }
 
