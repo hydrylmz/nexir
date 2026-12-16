@@ -13,13 +13,15 @@ Nexir is a Rust GPU video editor. The workspace contains the `nexir` engine libr
 ## Commands
 
 ```text
-cargo build
-cargo test
+cargo build --workspace
+cargo test --workspace
 cargo test -p nexir --lib
 cargo test -p nexir --lib audio::effects
 cargo test -p ui
 cargo run -p ui
 ```
+
+The workspace root is a package, so its default member is `nexir` only: a bare `cargo build` or `cargo test` there never compiles or tests `ui`. Pass `--workspace` or `-p ui` when the application must be covered.
 
 Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC tests may skip when hardware is unavailable. Report skips and environment failures separately from passes.
 

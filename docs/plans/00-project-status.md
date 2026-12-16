@@ -160,3 +160,51 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   `docs/plans/07-repository-hardening-followup.md` were left as records.
 - No Cargo command was run in this checkpoint: it changes documentation,
   `.gitignore`, and tracked scratch artifacts only.
+
+## Checkpoint — 2026-12-16 (v0.1.3 release preparation)
+
+- Version: `[workspace.package].version` moved 0.1.2 → 0.1.3 and
+  `cargo update --workspace --offline` changed exactly two `Cargo.lock`
+  version lines. `cargo metadata --no-deps --format-version 1` reports
+  `nexir 0.1.3` and `ui 0.1.3`.
+- Passed: `cargo test -p ui` 16/16, 0 failed. `cargo build -p ui --release
+  --locked` exit 0 in 44.79 s compiling `nexir v0.1.3` and `ui v0.1.3`, with
+  only the three pre-existing `dead_code` warnings. `cargo fmt --check` exit 0.
+- `package_windows.ps1` exit 0 produced `nexir-x86_64-pc-windows-msvc.zip`
+  (91.4 MiB) with nine entries: root-level `nexir.exe` (22,722,560 bytes, the
+  release build), the seven FFmpeg DLLs, and `README.txt`. It contains **no
+  licence, no third-party notices, and no FFmpeg source reference** — the gap
+  `docs/licensing.md` §5 describes. Its DLLs came from `C:\ffmpeg\bin` (the
+  local mingw build), so this archive is a packaging rehearsal, not the CI
+  artifact, which is built from the pinned `ffmpeg-8.0.1-r3` archive.
+- Measured the shipped DLL set against the import graph: `ui.exe` normally
+  imports `avformat-62`, `avcodec-62`, `avutil-60`, `swscale-9`,
+  `swresample-6` and delay-imports `nvcuda.dll` / `nvEncodeAPI64.dll`; nothing
+  imports `avdevice-62.dll` or `avfilter-11.dll`, and only `avdevice` needs
+  `avfilter`. With only the five imported DLLs beside it, the release binary
+  passed `acceptance_smoke.ps1` 7/7 — alive 20/20 s, adapter RTX 3050/Dx12,
+  `CPAL audio stream status: true`, `InteropCapability { transport:
+  D3D12Win32Handle, cuda_device_ordinal: 0, driver_version: "13.3" }`. Those
+  two unused DLLs are 33.8 MiB of the 91.4 MiB archive (37%). Nothing was
+  dropped: load-time sufficiency is not proof for the CI-pinned build, so this
+  is recorded as a roadmap candidate that must be re-measured there.
+- Corrected three inaccurate `README.md` claims and the matching `AGENTS.md`
+  command list. The command list said a bare `cargo build` builds "both
+  crates": `cargo metadata --no-deps` reports `workspace_default_members` as
+  the root package, and after touching `ui/src/main.rs` a bare `cargo build`
+  recompiled only `nexir`. The "Known gaps" line said EQ, compression and noise
+  reduction were unimplemented, but `src/audio/effects/` provides compressor,
+  true-peak limiter, noise reduction, reverb and delay with 118 passing
+  `audio::effects` tests in this run, so the gap now reads "no equaliser,
+  master bus only". The delay-load bullet's "a machine without NVIDIA hardware
+  still runs" was narrowed to the mechanism, because no such machine was used.
+- `package_windows.ps1` output is now ignored by `.gitignore`, which also stops
+  `Cargo.lock` from being ignored — it is committed and must move with each
+  version bump.
+- Not run / blocked: publishing. The licence choice in `docs/licensing.md` is
+  the owner's, and the manual acceptance pass (Class B audible output, Class C
+  desktop interaction, first start with no NVIDIA driver) has not been
+  executed. Nothing was merged, tagged, or pushed.
+- Restored the 636 `target/overnight-logs` scratch files (6,163,382 bytes) that
+  the `cargo clean` in the CUDA checkpoint deleted, back to
+  `target/overnight-logs/`. They are untracked and not Cargo's build output.

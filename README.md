@@ -25,7 +25,7 @@ Two crates:
 | `timeline/` | structure-of-arrays clip store, tracks, query/mutation, effects, markers, timecode |
 | `render/` | wgpu render graph, WGSL shaders, effect chain, still-image and text rasterisation |
 | `io/` | FFmpeg demuxer/decoder, frame cache, slot pool, prefetch worker |
-| `audio/` | FFmpeg audio decode, mixer (pan/fade/limiter), CPAL ring-buffer output |
+| `audio/` | FFmpeg audio decode, mixer (pan/fade/limiter), master-bus effects (compressor, true-peak limiter, noise reduction, reverb, delay), CPAL ring-buffer output |
 | `sync/` | master clock, A/V drift corrector, presentation decisions, sync probing |
 | `scheduler/` | frame scheduler with render islands |
 | `export/` | export engine, partitioner, renderer, encoders, muxer, progress |
@@ -104,19 +104,22 @@ blend modes in the compositor.
   **Toolkit** is not required: `build.rs` generates the import library from
   `build/cuda.def` with `lib.exe`.
 - `.cargo/config.toml` sets `/DELAYLOAD:nvcuda.dll` and
-  `/DELAYLOAD:nvEncodeAPI64.dll`, so a machine without NVIDIA hardware still
-  runs — CUDA absence becomes a runtime capability probe instead of a load-time
-  process kill.
+  `/DELAYLOAD:nvEncodeAPI64.dll`, so a missing NVIDIA driver becomes a runtime
+  capability probe instead of a load-time process kill.
 
 ### Commands
 
 ```bash
-cargo build                      # both crates
+cargo build --workspace          # both crates
 cargo run -p ui                  # launch the editor
-cargo test                       # unit + integration tests
+cargo test --workspace           # unit + integration tests
 cargo test -p nexir --lib        # engine tests only
 cargo run -p nexir --bin bench --release   # frame-timing benchmarks
 ```
+
+The workspace root is itself a package, so its default member is `nexir`
+alone: a bare `cargo build` or `cargo test` there does not touch `ui`. Pass
+`--workspace`, or `-p ui`, to build and test the application.
 
 The benchmark suite needs the FFmpeg DLLs beside the binary it builds; if
 `target/release/` lacks them, copy them from `target/debug/`. The NVIDIA DLLs
@@ -149,13 +152,13 @@ not delete the DLLs from the installation directory.
 
 The authoritative version is `[workspace.package].version` in the root
 `Cargo.toml`; both the `nexir` and `ui` packages inherit it. To publish a new
-release (for example, `0.1.2`):
+release (for example, `0.1.3` after `0.1.2`):
 
 1. Create a branch from the current `main`; do not prepare a release from an
    unrelated or dirty working tree.
 2. Change the workspace version in `Cargo.toml` from the current version to
-   `0.1.2` and refresh `Cargo.lock`. Verify that both workspace packages report
-   `0.1.2` with `cargo metadata --no-deps --format-version 1`.
+   the new one and refresh `Cargo.lock`. Verify that both workspace packages
+   report the new version with `cargo metadata --no-deps --format-version 1`.
 3. Run the relevant tests and a locked release build:
    `cargo test -p ui`, then `cargo build -p ui --release --locked` from a
    Developer PowerShell prompt with the documented FFmpeg prerequisites.
@@ -166,8 +169,8 @@ release (for example, `0.1.2`):
    ```powershell
    git switch main
    git pull --ff-only origin main
-   git tag -a v0.1.2 -m "Nexir v0.1.2"
-   git push origin v0.1.2
+   git tag -a v0.1.3 -m "Nexir v0.1.3"
+   git push origin v0.1.3
    ```
 
 6. Watch the **Release Windows** workflow. It rejects a tag that differs from
@@ -213,10 +216,14 @@ Verified by tests:
   and codecs, with sane PTS/DTS and correct colour tags in the container
 - HDR10 export carries real 10-bit PQ pixels, not SDR pixels with HDR tags
 - A/V drift stays bounded over a simulated 3-hour playback
+- master audio effect chain: compressor, true-peak limiter, noise reduction,
+  reverb, delay — 118 tests covering parameter smoothing, latency, bypass,
+  reset, and preview/export agreement
 
 Known gaps:
 
-- audio effects (EQ, compression, noise reduction) are not implemented
+- no equaliser, and effects run on the master bus only — per-track and per-clip
+  effect chains are deferred
 - no media-compatibility matrix across codecs × containers × operations
 - crash recovery, missing-media relinking, and corrupted-project handling have
   UI and autosave plumbing but no end-to-end tests
