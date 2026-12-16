@@ -156,6 +156,33 @@ struct SourceTarget {
     /// Cleared once waited on, so a repeated decode with no render in between does
     /// not wait twice.
     last_read: Option<wgpu::SubmissionIndex>,
+    /// Consecutive `decode_into` failures on this target, reset by a success.
+    consecutive_target_errors: u32,
+    /// Set once [`Self::consecutive_target_errors`] reaches
+    /// [`target_error_is_latched`].
+    ///
+    /// **Why latch at all.** A driver that rejects the import rejects it for every
+    /// frame of that source, so an unlatched target is retried forever: on the
+    /// measured case one AVI source logged `HwTransfer("Import(\"invalid
+    /// argument\")")` and paid the failed import on every frame of every request,
+    /// which buried the rest of the log. The entry lives as long as the source, so
+    /// the latch does too — the same lifetime as the `rejected` map, and reached by
+    /// the same reasoning.
+    target_is_dead: bool,
+}
+
+/// Consecutive failed decode-into-target attempts after which the source is left on
+/// the CPU upload path for the rest of the session.
+///
+/// Three rather than one: a transient CUDA failure should not retire a target that
+/// would work on the next frame. Three rather than a hundred: a source that can
+/// never import costs three frames, not one frame per frame forever.
+const TARGET_ERROR_LATCH: u32 = 3;
+
+/// The latch rule, as a free function so it is unit-testable without a GPU — the
+/// same reason [`source_geometry_is_interop_capable`] exists.
+fn target_error_is_latched(consecutive_errors: u32) -> bool {
+    consecutive_errors >= TARGET_ERROR_LATCH
 }
 
 /// What a registry has actually done, for reporting.
@@ -602,6 +629,8 @@ impl InteropDecodeTargets {
                         held_pts: None,
                         held: None,
                         last_read: None,
+                        consecutive_target_errors: 0,
+                        target_is_dead: false,
                     },
                 );
                 Ok(())
@@ -692,6 +721,13 @@ impl InteropDecodeTargets {
             // costs one CPU frame.
             return InteropDecode::Unavailable("the source's target was evicted mid-decode");
         };
+        if entry.target_is_dead {
+            // Checked before any CUDA work: the whole point of the latch is that a
+            // source which can never import stops attempting to.
+            return InteropDecode::Unavailable(
+                "its decode target kept failing, so it uses the CPU upload path",
+            );
+        }
 
         // TIMED, from here, because this is where the interop decode's own cost
         // begins: the read-after-write wait plus `decode_into`'s NVDEC decode and
@@ -744,6 +780,7 @@ impl InteropDecodeTargets {
 
         match decoded {
             Ok(Some(frame)) => {
+                entry.consecutive_target_errors = 0;
                 let planes = InteropPlanes {
                     y: entry.target.y_import().clone(),
                     uv: entry.target.uv_import().clone(),
@@ -793,11 +830,22 @@ impl InteropDecodeTargets {
                 InteropDecode::Pending
             }
             Err(e) => {
-                log::warn!(
-                    "[interop] decode into source {}'s target failed ({e:?}) — this \
-                     frame falls back to the CPU path",
-                    source_id.index()
-                );
+                entry.consecutive_target_errors = entry.consecutive_target_errors.saturating_add(1);
+                if target_error_is_latched(entry.consecutive_target_errors) {
+                    entry.target_is_dead = true;
+                    log::warn!(
+                        "[interop] decode into source {}'s target failed \
+                         {TARGET_ERROR_LATCH} frames in a row (last error {e:?}) — the source \
+                         uses the CPU upload path from here on",
+                        source_id.index()
+                    );
+                } else {
+                    log::warn!(
+                        "[interop] decode into source {}'s target failed ({e:?}) — this \
+                         frame falls back to the CPU path",
+                        source_id.index()
+                    );
+                }
                 InteropDecode::Unavailable("the interop decode returned an error")
             }
         }
@@ -960,6 +1008,29 @@ mod tests {
         }
         source_geometry_is_interop_capable(&info(1920, 1080, PixelFormat::Nv12))
             .expect("an even 8-bit source must be allowed");
+    }
+
+    /// The CPU-path latch rule: three consecutive failures, not one, not a hundred.
+    ///
+    /// Tested as a rule rather than through `decode_into_target` because reaching a
+    /// real import failure needs NVDEC and a source the driver refuses. What this
+    /// pins is the decision the hot path makes, which is the part that was missing:
+    /// before the latch existed, a source whose import always failed logged and
+    /// attempted it on every frame forever.
+    #[test]
+    fn a_target_latches_to_the_cpu_path_after_three_failures() {
+        for errors in [0, 1, 2] {
+            assert!(
+                !target_error_is_latched(errors),
+                "{errors} consecutive failures must leave the target in play"
+            );
+        }
+        for errors in [TARGET_ERROR_LATCH, TARGET_ERROR_LATCH + 1, 4_000] {
+            assert!(
+                target_error_is_latched(errors),
+                "{errors} consecutive failures must retire the target"
+            );
+        }
     }
 
     /// A disabled registry must answer `Unavailable` without touching CUDA.

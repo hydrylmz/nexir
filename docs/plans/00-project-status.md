@@ -313,3 +313,51 @@ NOT measured: the audible result. No loopback capture and no listening test has
 been run, so no millisecond figure for the residual A/V offset is claimed here.
 The tests close the mechanism; only a capture of the render endpoint or the
 operator's ears settle the number.
+
+## Checkpoint - 2026-12-17 (interop log flood)
+
+- `InteropDecodeTargets::decode_into_target` logged a warning and attempted the
+  CUDA import again on every frame of a source whose import always fails. On the
+  reported AVI that was one `HwTransfer("Import("invalid argument")")` line per
+  frame, which buried everything else the session logged. The registry already
+  remembered sources known not to be interop-capable (`rejected`), for exactly
+  this reason; a target that starts failing had no equivalent.
+- A source now latches to the CPU upload path after three consecutive target
+  failures (`SourceTarget::target_is_dead`, `TARGET_ERROR_LATCH`), checked before
+  any CUDA work is issued and cleared by a success. Three warnings instead of one
+  per frame forever, and no import attempted afterwards.
+- `a_target_latches_to_the_cpu_path_after_three_failures` pins the rule as a free
+  function, the same way `source_geometry_is_interop_capable` is tested, because
+  reaching a real import failure needs NVDEC and a source the driver refuses. The
+  latch path itself is therefore not exercised against a real failure.
+
+## Open issues recorded 2026-12-17
+
+None of these is fixed. Recorded so they are not carried as resolved.
+
+- **OPEN - a deleted clip stayed audible across a new clip and a new project.**
+  The queued-tail mechanism is fixed (a removal now forces the re-seek that clears
+  the master ring), but the operator's description is of a ghost longer than the
+  1.365 s that can be queued and one that survived New Project, and no mechanism
+  for that was found: `desired` is rebuilt from `query_active` every frame,
+  pausing stops every decoder, and `new_project` calls `stop_playback`. Two
+  unproven candidates remain - a leftover audio clip on another track, and the
+  silent wall plus queued tail reading to the ear as one long ghost. Needs the
+  session reproduced with the timeline visible, or the autosave file from it.
+  **Not claimed fixed.**
+- **OPEN - the AVI's `Import("invalid argument")`.** Root cause unknown; only the
+  log flood is fixed. The candidate is a pitch or stride mismatch on the imported
+  D3D11 texture for that container's geometry, which is a hypothesis and not a
+  finding: it needs the file, and the file is not on this machine. The latch also
+  hides the per-frame evidence, so a diagnosis needs the latch temporarily
+  lifted.
+- **OPEN - a mid-stream decode stall now freezes the playhead.** Deliberate, and
+  a consequence of counting only frames the callback actually read: previously
+  the stall slipped the playhead forward by the stall and left a permanent offset.
+  What has not been checked is how the preview behaves when the playhead holds for
+  seconds - whether the render loop keeps presenting the last frame, and whether
+  the UI looks broken while it does.
+- **OPEN - the audible A/V offset is unmeasured.** Class B of
+  `docs/acceptance/physical-playback-harness.md` has never been executed on any
+  version, so there is no before-or-after number for this fix, only the mechanism
+  tests above.

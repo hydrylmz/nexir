@@ -134,6 +134,11 @@ Work:
 - One documented Class B run with a loopback capture of the render endpoint
   showing non-silent PCM at the expected times, using the generated 440 Hz
   fixture the harness specifies.
+- The same capture answers the question the 2026-12-17 clock-gate fix left open:
+  how large the residual A/V offset is. That fix is proved at the mechanism
+  level by tests and not at all by ear or by measurement, so the capture should
+  report the delay between a marker the eye sees and the same marker the mic
+  hears, before and after, with the device buffer size quoted as the floor.
 - One recorded execution of the Class C scripted procedure.
 - First start on a machine with no NVIDIA driver. The branch it depends on — the
   delay-load failing and `InteropCapability::probe` returning `None` — is the
