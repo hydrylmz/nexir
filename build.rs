@@ -79,17 +79,31 @@ fn main() {
 /// source tree.  The generated library is deliberately NOT called `cuda.lib`:
 /// `C:/ffmpeg/lib` is already on the link-search path and appears there first, so
 /// a same-named file would be shadowed by the stale one.  It is `cudaimp.lib`,
-/// linked by that name, and its `LIBRARY cuda.dll` line means the import records
-/// still resolve against `cuda.dll` exactly as before.
+/// linked by that name.
+///
+/// Its `LIBRARY nvcuda.dll` line is what makes the import records resolve against
+/// the DLL the consumer driver actually installs.  The stale `C:/ffmpeg/lib/cuda.lib`
+/// still imports `cuda.dll` (verified with `dumpbin /headers`), so it must not be
+/// linked: `/DELAYLOAD` now names `nvcuda.dll`, and an un-delay-loaded `cuda.dll`
+/// import would kill the process at load time on every driver-only machine.
+/// `cargo clean` after changing either name, and confirm the result with
+/// `dumpbin /dependents` on the built executable.
 ///
 /// Falls back to `-l cuda` with a warning when `lib.exe` is unavailable, so a
-/// machine that has a real Toolkit `cuda.lib` keeps building.
+/// machine that has a real Toolkit `cuda.lib` keeps building.  That fallback links
+/// whatever `cuda.lib` the search path finds first, which here is the stale
+/// `C:/ffmpeg/lib` stub; the warning says so rather than letting a binary that
+/// cannot start be produced quietly.
 #[cfg(target_os = "windows")]
 fn link_cuda_windows() {
     println!("cargo:rerun-if-changed=build/cuda.def");
 
     let fall_back = |reason: String| {
         println!("cargo:warning={reason}");
+        println!(
+            "cargo:warning=the prebuilt cuda.lib may import cuda.dll, which this build no \
+                  longer delay-loads; check `dumpbin /dependents` on the built executable"
+        );
         println!("cargo:rustc-link-lib=cuda");
     };
 

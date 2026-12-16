@@ -16,15 +16,29 @@
 ; `src/interop/ffi/cuda_*.rs` now means adding one line here, and the error you
 ; get for forgetting names the symbol.
 ;
+; WHY `LIBRARY` IS `nvcuda.dll` AND NOT `cuda.dll`.  The name on this line is
+; baked into the import records, so it decides which DLL the delay-load resolver
+; opens at run time.  `cuda.dll` is the CUDA *Toolkit* name; the consumer driver
+; that every end user has installs `nvcuda.dll`, and the release ZIP ships
+; neither, so with `cuda.dll` here CUDA decode and zero-copy NVENC export were
+; dead on every machine without the Toolkit.  Keep this name, the `/DELAYLOAD`
+; entry in `.cargo/config.toml` and the probe in `src/interop/capability.rs`
+; identical: if they disagree, either the process dies at the first CUDA call or
+; the probe approves a DLL the loader cannot find.
+;
+; A stale hand-made `C:/ffmpeg/lib/cuda.lib` still imports `cuda.dll`.  It must
+; never be linked: `build.rs` links the generated `cudaimp.lib` instead precisely
+; so that the old stub cannot shadow it.
+;
 ; NOTE the `_v2` suffixes.  The driver exports the ABI-versioned name and
 ; `cuda.h` `#define`s the plain name onto it; there is no `cuMemFree` export at
 ; all, only `cuMemFree_v2`.  Declare the versioned name in Rust too, as
 ; `src/interop/ffi/cuda_driver.rs` does.
 ;
-; The delay-load flags in `.cargo/config.toml` mean a missing `cuda.dll` is a
+; The delay-load flags in `.cargo/config.toml` mean a missing `nvcuda.dll` is a
 ; recoverable runtime condition rather than a load-time process kill; see
 ; `InteropCapability::probe`, which LoadLibraryA-probes before the first call.
-LIBRARY cuda.dll
+LIBRARY nvcuda.dll
 
 EXPORTS
 ; --- init / device / context / stream (cuda_driver.rs) ---

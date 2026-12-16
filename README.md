@@ -98,12 +98,12 @@ blend modes in the compositor.
   present and fall back cleanly when not. DX12 is forced on Windows and Vulkan
   on Linux, because CUDA interop shares memory through
   `D3D12_HANDLE_TYPE_WIN32` / `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD`.
-- **For NVENC export:** an NVIDIA driver providing `cuda.dll` on the DLL search
-  path. The consumer driver installs it as `nvcuda.dll`, which is *not* the name
-  the delay-load resolver looks for — `target/debug/` holds a copy under the
-  right name. The CUDA **Toolkit** is not required: `build.rs` generates the
-  import library from `build/cuda.def` with `lib.exe`.
-- `.cargo/config.toml` sets `/DELAYLOAD:cuda.dll` and
+- **For NVENC export:** an installed NVIDIA driver. The CUDA driver is loaded as
+  `nvcuda.dll`, which the consumer driver puts in `System32`, so it needs to be
+  neither copied next to the executable nor shipped in the release ZIP. The CUDA
+  **Toolkit** is not required: `build.rs` generates the import library from
+  `build/cuda.def` with `lib.exe`.
+- `.cargo/config.toml` sets `/DELAYLOAD:nvcuda.dll` and
   `/DELAYLOAD:nvEncodeAPI64.dll`, so a machine without NVIDIA hardware still
   runs — CUDA absence becomes a runtime capability probe instead of a load-time
   process kill.
@@ -118,10 +118,12 @@ cargo test -p nexir --lib        # engine tests only
 cargo run -p nexir --bin bench --release   # frame-timing benchmarks
 ```
 
-The benchmark suite needs the FFmpeg and `cuda.dll` DLLs beside the binary it
-builds; if `target/release/` lacks them, copy them from `target/debug/`.
-Anything it cannot measure prints `n/a`, and a benchmark whose hardware is
-missing prints a skip with the reason rather than a row of zeros.
+The benchmark suite needs the FFmpeg DLLs beside the binary it builds; if
+`target/release/` lacks them, copy them from `target/debug/`. The NVIDIA DLLs
+(`nvcuda.dll`, `nvEncodeAPI64.dll`) come from the system driver and are never
+copied or shipped. Anything it cannot measure prints `n/a`, and a benchmark
+whose hardware is missing prints a skip with the reason rather than a row of
+zeros.
 
 ### Windows releases and updates
 

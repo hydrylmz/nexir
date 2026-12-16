@@ -57,7 +57,11 @@ Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC test
 ## Windows Dependencies
 
 - FFmpeg development libraries default to `C:/ffmpeg`; override with `VE_FFMPEG_LIB_DIR`.
-- `cuda.dll` and `nvEncodeAPI64.dll` are delay-loaded for optional NVIDIA support.
+- `nvcuda.dll` (the CUDA driver the NVIDIA driver installs) and
+  `nvEncodeAPI64.dll` are delay-loaded for optional NVIDIA support. Keep the
+  `LIBRARY` name in `build/cuda.def`, the `/DELAYLOAD` name in
+  `.cargo/config.toml`, and the name probed in `src/interop/capability.rs`
+  identical.
 - Native probes under `nvchk/` are outside Cargo and must remain independent of `build.rs`.
 
 ## Change Discipline

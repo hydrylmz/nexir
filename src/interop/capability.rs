@@ -35,13 +35,15 @@ impl InteropCapability {
             return Self::none();
         }
 
-        // Before calling any CUDA driver function we must verify that cuda.dll
-        // is loadable. Our cuda.lib (from the FFmpeg dev package) was built against
-        // cuda.dll, so the /DELAYLOAD resolver will look for *exactly* "cuda.dll".
-        // Most consumer NVIDIA driver installs ship the CUDA runtime as "nvcuda.dll"
-        // in System32, NOT as "cuda.dll". If "cuda.dll" is absent the first call to
-        // cuInit() raises SEH 0xc06d007e (delay-load failure) and kills the process.
-        // We probe here with LoadLibraryA so we can bail out gracefully instead.
+        // Before calling any CUDA driver function we must verify that nvcuda.dll
+        // is loadable. The import library built from build/cuda.def declares
+        // `LIBRARY nvcuda.dll`, so the /DELAYLOAD resolver looks for *exactly*
+        // "nvcuda.dll", the name the consumer NVIDIA driver installs in System32.
+        // ("cuda.dll" is the CUDA Toolkit name and is absent on a driver-only
+        // machine.) If the name the resolver uses is absent, the first call to
+        // cuInit() raises SEH 0xc06d007e (delay-load failure) and kills the
+        // process. We probe here with LoadLibraryA, using the same name the
+        // resolver will use, so we can bail out gracefully instead.
         #[cfg(target_os = "windows")]
         {
             #[link(name = "kernel32")]
@@ -50,9 +52,11 @@ impl InteropCapability {
                 fn FreeLibrary(h_lib_module: *mut std::ffi::c_void) -> i32;
             }
 
-            let h = unsafe { LoadLibraryA(c"cuda.dll".as_ptr().cast()) };
+            let h = unsafe { LoadLibraryA(c"nvcuda.dll".as_ptr().cast()) };
             if h.is_null() {
-                log::warn!("InteropCapability::probe rejected: cuda.dll not found (CUDA Toolkit not installed)");
+                log::warn!(
+                    "InteropCapability::probe rejected: nvcuda.dll not found (no NVIDIA driver)"
+                );
                 return Self::none();
             }
             unsafe { FreeLibrary(h) };

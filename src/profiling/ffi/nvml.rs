@@ -25,7 +25,7 @@
 //
 // LINKAGE. `nvml.dll` is loaded with `LoadLibraryA` and every entry point resolved
 // with `GetProcAddress`. It is deliberately NOT linked and NOT added to
-// `build/cuda.def`: it is a different DLL from `cuda.dll`, so no
+// `build/cuda.def`: it is a different DLL from `nvcuda.dll`, so no
 // `.cargo/config.toml` `/DELAYLOAD` entry is needed either, and a machine without
 // NVML degrades to `None` instead of failing to start.
 //

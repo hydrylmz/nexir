@@ -18,7 +18,7 @@
 //
 // Run:
 //     cargo build --example g1_decode_probe --release
-//     cp target/debug/*.dll target/release/     # cuda.dll beside the binary
+//     cp target/debug/*.dll target/release/     # FFmpeg DLLs beside the binary
 //     RUST_LOG=info ./target/release/examples/g1_decode_probe.exe <file.mp4> [more.mp4 ...]
 //
 // With no arguments it looks for the fixtures `bench --media` writes (see

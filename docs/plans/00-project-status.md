@@ -721,3 +721,38 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   passes: the NVENC export tests pass via their printed-skip contract with
   0/5 cases ran because CUDA interop is unavailable (`transport=None`), so
   the zero-copy GPU export path was not exercised.
+
+## Checkpoint — 2026-12-16 (CUDA driver loaded as nvcuda.dll)
+
+- Reproduced the reported defect before changing code. `where.exe cuda.dll`
+  found no `cuda.dll` on this machine and none was beside `target/debug/ui.exe`,
+  while `C:\Windows\System32\nvcuda.dll` was present. `dumpbin /dependents`
+  showed the binary delay-loading `cuda.dll`, and a live run logged
+  `InteropCapability::probe rejected: cuda.dll not found (CUDA Toolkit not
+  installed)` followed by `transport: None`. CUDA decode and zero-copy NVENC
+  export were therefore dead on a machine that has an RTX 3050, and the release
+  ZIP ships no `cuda.dll`, so every end user was in that state.
+- `build/cuda.def` (`LIBRARY`), `.cargo/config.toml` (`/DELAYLOAD`) and the
+  `LoadLibraryA` probe in `src/interop/capability.rs` now name `nvcuda.dll`, the
+  DLL the consumer driver installs; the matching comments in `build.rs`,
+  `README.md`, `AGENTS.md`, four `examples/` probes, `nvchk/nvml_probe.c` and
+  `src/profiling/ffi/nvml.rs` were corrected with them. The README no longer
+  tells developers to keep a renamed copy of the driver DLL in `target/debug/`.
+- Rebuilt after `cargo clean` (25,912 files, 15.1 GiB) so the stale hand-made
+  `C:/ffmpeg/lib/cuda.lib` — `dumpbin /headers` confirms it still declares
+  `DLL name : cuda.dll` — could not be linked in place of the generated
+  `cudaimp.lib`, which was used with no `cargo::warning` from `build.rs`.
+- Measured after the change, with no `cuda.dll` anywhere on the machine:
+  `dumpbin /dependents` lists `nvcuda.dll` and `nvEncodeAPI64.dll` under
+  "Image has the following delay load dependencies" and no `cuda.dll`; a live
+  run logs `InteropCapability { transport: D3D12Win32Handle,
+  cuda_device_ordinal: 0, driver_version: "13.3" }` and `[interop] GPU decode
+  targets enabled`; and `NEXIR_REQUIRE_NVENC=1 cargo test` passed (nexir lib
+  418, `audio_dsp_bench` 3, `bench` 4, doctests 0, 0 failed) with the NVENC
+  cases running instead of skipping — "resolution matrix: 5/5 case(s) ran",
+  "EOS flush: 4/4 length(s) ran", and a case logging "[export] Using zero-copy
+  GPU NVENC backend!". The 2026-12-14 note about 0/5 cases no longer applies.
+- Not run: first start on a machine with no NVIDIA driver or GPU. The branch it
+  depends on — the probe returning `None` when the DLL cannot be loaded — is the
+  same path this machine took before the fix, but no non-NVIDIA machine was
+  exercised. `cargo test -p ui` was not run in this checkpoint.
