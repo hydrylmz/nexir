@@ -10,7 +10,9 @@ use egui::Context;
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use egui_winit::State;
 use nexir::audio::audio_decoder::AudioDecoder;
-use nexir::audio::output_stream::{AudioOutputStream, MasterAudioRenderer};
+use nexir::audio::output_stream::{
+    AudioGate, AudioOutputStream, CLOCK_GATE_TIMEOUT, MasterAudioRenderer,
+};
 use nexir::audio::ring_buffer::AudioRingBuffer;
 use nexir::io::demuxer::Demuxer;
 use nexir::project::Project;
@@ -329,19 +331,39 @@ impl NexirApp {
             Arc::new(Mutex::new(Vec::new()));
         let master_ring = AudioRingBuffer::new(1 << 17);
         let audio_clock = MasterClock::new(project_tb, 48_000);
+        // The audio callback advances the master clock, and the master clock drives
+        // the playhead, so any sample drained before the first audible one moves the
+        // picture ahead of the sound. The renderer primes this gate when it publishes
+        // its first real block; until then the callback emits silence and the
+        // playhead stays on the point playback was asked for.
+        let audio_gate = AudioGate::new(CLOCK_GATE_TIMEOUT);
 
         let audio_renderer = MasterAudioRenderer::start(
             Arc::clone(&audio_mixer_bufs),
             Arc::clone(&master_ring),
             project.master_audio_effects.clone(),
+            Arc::clone(&audio_gate),
         )
         .map_err(|e| eprintln!("[audio] Failed to prepare preview effects: {:?}", e))
         .ok();
+        if audio_renderer.is_none() {
+            // The master renderer is the only writer of the master ring in this app, so
+            // with no renderer nothing will ever be audible and the gate would hold the
+            // playhead against audio that cannot arrive: the timeout releases the hold,
+            // but an empty ring then advances the clock by nothing and playback would
+            // freeze. Silence is all this session has, so let the playhead keep wall
+            // time, which is what it did before the gate existed.
+            audio_gate.set_audio_expected(false);
+        }
 
         log::info!("NexirApp::new: CPAL audio stream opening...");
-        let audio_out = AudioOutputStream::open(Arc::clone(&master_ring), Arc::clone(&audio_clock))
-            .map_err(|e| eprintln!("[audio] Failed to open output: {:?}", e))
-            .ok();
+        let audio_out = AudioOutputStream::open(
+            Arc::clone(&master_ring),
+            Arc::clone(&audio_clock),
+            Arc::clone(&audio_gate),
+        )
+        .map_err(|e| eprintln!("[audio] Failed to open output: {:?}", e))
+        .ok();
         log::info!(
             "NexirApp::new: CPAL audio stream status: {:?}",
             audio_out.is_some()
@@ -813,7 +835,7 @@ impl NexirApp {
         let playhead_pts = self.project.frame_to_pts(self.timeline.playhead_frame);
         if playhead_pts != self.last_playhead || just_started_playing {
             let pts_delta = playhead_pts - self.last_playhead;
-            let force_seek = just_started_playing
+            let mut force_seek = just_started_playing
                 || !(0..=180_000).contains(&pts_delta)
                 || !self.timeline.playing;
             self.last_playhead = playhead_pts;
@@ -902,6 +924,13 @@ impl NexirApp {
                     .filter(|id| !desired_ids.contains(id))
                     .cloned()
                     .collect();
+                // A clip that stopped existing must not stay audible through the audio
+                // that is already mixed into the master ring, and the clips that survive
+                // it have to be re-seeked to the playhead once that queue is dropped.
+                // That is what the force-seek path does, so a removal forces one.
+                if !to_remove.is_empty() {
+                    force_seek = true;
+                }
                 for id in to_remove {
                     self.stop_audio_decoder(id);
                 }
@@ -1195,6 +1224,16 @@ impl NexirApp {
 
     /// Stop any running audio decoder and reset audio state.
     fn stop_playback(&mut self) {
+        // The play/pause sync above only reacts to a difference between
+        // `timeline.playing` and `audio_was_playing`, and this clears both at once, so
+        // the output stream has to be paused here. Left running it keeps draining an
+        // empty master ring and, once the clock gate's timeout passes, keeps advancing
+        // the master clock while nothing is playing.
+        if self.audio_was_playing {
+            if let Some(audio_out) = &self._audio_out {
+                let _ = audio_out.pause();
+            }
+        }
         self.stop_all_audio_decoders();
         self.audio_was_playing = false;
         self.timeline.playing = false;

@@ -208,3 +208,108 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
 - Restored the 636 `target/overnight-logs` scratch files (6,163,382 bytes) that
   the `cargo clean` in the CUDA checkpoint deleted, back to
   `target/overnight-logs/`. They are untracked and not Cargo's build output.
+
+## Checkpoint - 2026-12-17 (preview A/V offset on playback start)
+
+Reported by the operator: every clip starts with roughly two seconds of silence
+with the picture ahead of the sound, on every start rather than once, and a
+deleted clip stayed audible after a new clip was added and after a new project.
+
+Two separate defects in the live preview path, both the same mistake: samples
+that were never heard were counted as media time.
+
+- **Filler published into the master ring.** `MasterAudioRenderer`'s loop
+  published a full block on every iteration whenever the ring had room, padding
+  empty source rings with zeros; `has_input` was consulted only by the flush
+  branch. The master ring is `1 << 17` samples (65,536 stereo frames, 1.365 s at
+  48 kHz), so the pump filled it with silence within a millisecond of Play while
+  the decode threads were still opening files.
+- **Padding counted by the callback.** `audio_callback` advanced the master clock
+  by `output.len() / 2`, the size of the buffer it was asked to fill, rather than
+  by the samples `AudioRingBuffer::read` actually returned, and `read` zero-pads
+  when the ring is short. The playhead comes from this clock
+  (`tick_playhead`), so every zero the callback invented moved the picture
+  through media time that was never audible, and the offset never came back.
+- Pausing only paused the CPAL stream, so the silent wall was rebuilt between
+  pause and resume. That is why it reproduced on every start.
+- Deleting a clip went through the "decoders no longer needed" branch, which
+  stopped the decoder but never asked for the renderer reset and the re-seek a
+  seek performs, so the up-to-1.365 s already mixed into the master ring played
+  on while the surviving clips kept their old positions.
+
+Counting only the frames the callback actually read fixes the offset, and on its
+own it would have introduced a worse bug: an empty master ring is two different
+situations that look identical. Audio that has not arrived yet must not move the
+playhead; a stretch of timeline with no audio stream at all is genuinely silent,
+and there the silence is real media time. Without distinguishing them a video-only
+clip, which has no block to prime the gate with, would freeze after 250 ms and
+never move again.
+
+Fixes:
+
+- `src/audio/output_stream.rs`: a new `AudioGate`. Armed on seek and on playback
+  start; primed when the renderer publishes its first block that came from a
+  source ring, waiting for `written > 0` so an effects chain's preroll cannot
+  prime it. While it is unprimed the callback emits silence without draining and
+  leaves the clock at the seek target, and the renderer publishes nothing at all
+  while no source has data.
+- `AudioGate::expects_audio`, which is what separates the two kinds of empty
+  ring. The renderer sets it from whether any source ring is registered (one
+  atomic store per block, because the callback may not lock a mutex): with no
+  source registered the callback treats every frame it hands the device as media
+  time, so a video-only clip plays in real time; with a source registered the
+  callback advances only by the samples it read, so a decode that has not arrived
+  freezes the picture instead of outrunning it. The 250 ms timeout is now the
+  backstop for a registered source that never delivers, not the mechanism that
+  keeps silent timelines moving.
+- `ui/src/app.rs`: a clip that stopped existing sets `force_seek`, which
+  re-seeks the survivors to the playhead, clears the master ring, re-seeks the
+  clock and re-arms the gate. `stop_playback` pauses the output stream, which its
+  play/pause sync could never observe because it clears `playing` and
+  `audio_was_playing` in the same statement. When the master renderer fails to
+  prepare, the app tells the gate no audio is expected: the renderer is the only
+  writer of the master ring, so without it the gate would freeze a preview that
+  used to at least play.
+- Master ring capacity was deliberately NOT reduced. With the gate in place the
+  clock advances only as samples are drained, so queue depth is decode
+  look-ahead rather than latency, and shrinking it would only cut the margin
+  against an underrun.
+
+Measured, in `a_decoder_later_than_the_gate_timeout_does_not_move_the_clock` (a
+source that delivers its first block 800 ms after playback is asked for, with the
+callback pumped at a 480-frame cadence):
+
+- Before the fix: the ring recorded 53 padded drains, 25,440 frames = **0.530 s**
+  of playhead movement while no sample was audible. The rule is
+  `lateness - CLOCK_GATE_TIMEOUT`, at real-time rate and permanent: the 250 ms
+  timeout did not bound the damage, it only decided when the damage started.
+- After the fix: **0 frames**. The first callback that puts a nonzero sample on
+  the wire still finds the clock at the position playback was asked for, so a
+  late decoder costs a frozen picture instead of a permanent offset.
+- The test fails with only the gate in place and the old `advance` restored,
+  which is why both halves of the fix are needed.
+- `a_timeline_with_no_audio_keeps_the_picture_in_real_time` holds the other side:
+  over 400 ms with no source registered the clock equals the emitted frame count
+  exactly, no filler is queued, and the hold returns as soon as a real clip's
+  audio is the thing that is missing.
+
+Passed: `cargo test -p nexir --lib` 427/427, `cargo test -p ui` 16/16,
+`cargo test --workspace` exit 0, `cargo fmt --check` clean, and
+`NEXIR_REQUIRE_NVENC=1 cargo test --workspace` exit 0 with the NVENC export and
+flush cases running. Eight new tests in `src/audio/output_stream.rs` (six before,
+fourteen now): the callback holds the clock, the ring and the output while
+unprimed and releases them when primed; the gate times out and re-arms on reset;
+a decoder later than the timeout moves nothing; a silent timeline keeps wall
+time; the renderer publishes nothing while its only source ring is empty and
+primes on the first real block; `reset()` re-arms and clears the queue; and a
+removed source leaves nothing queued while the survivor still plays.
+
+Behaviour this changes on purpose, not yet measured in the UI: a mid-stream
+decode stall now freezes the playhead for the length of the stall instead of
+slipping it forward and leaving a permanent offset. A stall of seconds therefore
+looks like a paused preview rather than a preview running late.
+
+NOT measured: the audible result. No loopback capture and no listening test has
+been run, so no millisecond figure for the residual A/V offset is claimed here.
+The tests close the mechanism; only a capture of the render endpoint or the
+operator's ears settle the number.

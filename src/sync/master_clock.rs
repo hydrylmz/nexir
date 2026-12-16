@@ -65,7 +65,7 @@ impl MasterClock {
 }
 
 /// Current wall clock in nanoseconds since an arbitrary epoch.
-fn now_ns() -> i64 {
+pub(crate) fn now_ns() -> i64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let start = START.get_or_init(std::time::Instant::now);
     start.elapsed().as_nanos() as i64
