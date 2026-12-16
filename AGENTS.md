@@ -57,7 +57,7 @@ Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC test
 ## Windows Dependencies
 
 - FFmpeg development libraries default to `C:/ffmpeg`; override with `VE_FFMPEG_LIB_DIR`.
-- `nvcuda.dll` (the CUDA driver the NVIDIA driver installs) and
+- `nvcuda.dll` (the CUDA driver DLL the NVIDIA driver installs) and
   `nvEncodeAPI64.dll` are delay-loaded for optional NVIDIA support. Keep the
   `LIBRARY` name in `build/cuda.def`, the `/DELAYLOAD` name in
   `.cargo/config.toml`, and the name probed in `src/interop/capability.rs`
@@ -73,6 +73,7 @@ Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC test
 - Run `cargo fmt --check` and the narrowest relevant tests before broad tests.
 - Update the relevant plan and `00-project-status.md` when a milestone changes state.
 - Do not commit unless the user asks for a commit.
+- If there is no selectable task, report it and stop. Do not commit.
 
 ## Indexing
 

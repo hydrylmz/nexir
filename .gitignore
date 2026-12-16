@@ -1,7 +1,6 @@
 # Rust build artifacts
 /target/
 **/*.rs.bk
-Cargo.lock
 
 # IDE
 .idea/
@@ -11,6 +10,13 @@ Cargo.lock
 *~
 .DS_Store
 /nexir_dist/
+
+# Scratch analysis output (dumpbin dumps, editor extension reports)
+imports.txt
+.VSCodeCounter/
+
+# Export output written by examples/ into the working directory
+/test_export.mp4
 
 # Local codebase-memory index
 /.codebase-memory/
