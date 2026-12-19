@@ -309,6 +309,11 @@ decode stall now freezes the playhead for the length of the stall instead of
 slipping it forward and leaving a permanent offset. A stall of seconds therefore
 looks like a paused preview rather than a preview running late.
 
+2026-12-19: that sentence is superseded. The hold has since been seen in the UI,
+and the freeze that came with a clip that had simply finished is fixed by the
+2026-12-19 checkpoint below; a decoder that still owes samples holds the playhead
+and now logs why.
+
 NOT measured: the audible result. No loopback capture and no listening test has
 been run, so no millisecond figure for the residual A/V offset is claimed here.
 The tests close the mechanism; only a capture of the render endpoint or the
@@ -331,9 +336,91 @@ operator's ears settle the number.
   reaching a real import failure needs NVDEC and a source the driver refuses. The
   latch path itself is therefore not exercised against a real failure.
 
-## Open issues recorded 2026-12-17
+## Checkpoint - 2026-12-19 (preview stopped on its own)
 
-None of these is fixed. Recorded so they are not carried as resolved.
+Reported by the operator: playback stopped during preview with no key press, and the transport
+still showed pause, which on screen is indistinguishable from a pause. No reason was logged,
+because nothing that stops the playhead had a reason to print before this.
+
+Reproduced against the built release with injected input, on a synthetic one-clip project (8.000 s,
+`duration_frames` 240): seek first, press Play, and the picture froze at frame 239 (media 7.967 s)
+and stayed there for 24 s with `playing` still true; pause and Play did not recover it. Played from
+frame 0 it looked alive, because it wrapped at the end forever. A pre-`dce74cf` build of the same
+project ran through the same silence and kept looping, which is what moved the diagnosis off the
+fixture and onto the clock change.
+
+Mechanism: the playhead is the master clock, and `dce74cf` made that clock advance only by the
+samples the callback actually read. After a seek the last block of a clip ends where the audio
+really ended, not where the out point is - the decoder declared end of stream at 7.956 s, 7.957 s
+and 7.948 s against an 8.000 s out point in three runs. The clock comes to rest one or two frames
+short of `duration_frames()`, the end-of-timeline check never fires, and the app draws one frame
+forever with `playing` still true. The clock gate was ruled out by measurement rather than by
+inference: the stall report read `master ring 0 sample(s), source ring(s) 0 sample(s), gate
+primed=true`, so the chain was dry and permitted to move, and nothing told it which was which.
+
+Fixes:
+
+- `src/audio/ring_buffer.rs`: the ring carries the producer's declaration
+  (`mark_exhausted` / `is_exhausted`), which `write` and `clear` undo, because a queue emptied and
+  told to seek is a fresh start and not a finished one. An empty ring only says the producer is
+  behind, and the two cases want opposite things of the playhead.
+- `src/audio/audio_decoder.rs`: the decoder declares itself at a clip's out point and at the end of
+  the stream, and deliberately not on a demux error - a failed read is not the end of the audio, so
+  that case keeps holding the playhead and warns. A decoder that fails to open declares itself from
+  the spawn error branch in `ui/src/app.rs`, otherwise a bad file freezes the preview exactly like a
+  clip that ran out.
+- `ui/src/app.rs`: the playhead follows the audio clock while the chain can deliver, and the wall
+  clock carries the picture once every registered decoder has declared itself finished and the
+  source rings and the master ring are dry. A decoder that starts after such a stretch re-anchors
+  the clock to the playhead, and only the clock moves, so a mid-timeline start keeps the master
+  chain's state.
+- `ui/src/app.rs`: two rules about `last_tick`, both earned by measurement. The frames the audio
+  clock drives re-stamp it, because leaving it alone credited the first wall-driven frame with
+  everything since Play: a jump from 12.000 s to 24.1 s in one frame on the gap project. The
+  wall-driven branch credits only `frames_due / fps` and keeps the remainder, because stamping
+  `now` there left the playhead advancing by `(0.016 * 30) as i64` = 0 frames forever, which
+  reproduced the original freeze at frame 239 with the fix supposedly in place.
+- `ui/src/app.rs`: the end of the timeline stops playback
+  (`stop_playback("reached the end of the timeline")`, clamped to `duration_frames()`) instead of
+  wrapping to frame 0, and pressing Play with the playhead at or past the end restarts from frame
+  0, in `advance_playhead` so Space, both transport buttons and any later caller share the rule.
+- Every path that starts, stops or holds playback now says so: play/pause requested with the frame
+  and media position, the stop reason, decoder started/seeked/out point/end of stream plus a
+  one-shot demux error, a clip that stopped being active, the CPAL stream error callback, and
+  `report_playhead_stall`, which warns once after 500 ms with the clock that drives the playhead,
+  the clock position, the decoder count, how many declared themselves finished, and the ring
+  levels. It watches `playhead_frame` and re-arms whenever standing still is explained (stopped,
+  just started, the frame moved); a first version that watched the audio clock and exempted the
+  finished chain reported a deliberate 1.69 s pause as `playhead held ... Nothing asked for a
+  pause`, contradicted by the `pause requested` line 1.7 s earlier.
+
+Behaviour this changes on purpose, seen in the UI and not only reasoned about: the preview no
+longer loops at the end of the timeline. It stops, pauses the output stream and leaves the playhead
+at `duration_frames()`, and Play from there starts over at frame 0. Pressing Play at the end before
+that rule existed was measured to be inert - `00:00:08:00` unchanged at +1.5 s, +4.5 s and +7.5 s,
+no `play requested` line, and a second identical stop line in the log.
+
+Passed: `cargo fmt --check` clean; `cargo test -p nexir --lib audio::` 138 passed; `cargo test
+--workspace` exit 0 with 428 lib + 3 + 4 bin + 16 ui = 451 passed, 0 failed, 0 ignored, 0 skipped;
+`cargo build -p ui --release --locked` exit 0. Verified by running the built app with injected
+input rather than by an automated test, because the defect needs both playhead drivers and a real
+device: play from frame 0 stops once at frame 240; seek to frame 7 then play stops at frame 240
+after the decoder declared end of stream at 7.956 s; the gap project (12 s clip, 2 s gap, 12 s
+clip) crosses the gap in real time at about 101 frames per 3.4 s of wall with the second decoder
+seeking to source pts 0 at timeline pts 1260000 rather than a mid-file pts, and stops at frame 780;
+pause at frame 129, hold 6.63 s, resume, zero stall warnings; Play at the end restarts and stops at
+the end again; Play from frame 0 does not log a restart. Wall and media agreed to the frame
+(+1.87 s showed `01:26`, +5.23 s showed `05:07`).
+
+NOT proven: the stall warning's positive path. It fired zero times in every passing run, which is
+what those runs wanted, and nothing has shown it would fire for a freeze other than the ones this
+change removed; forcing one needs a test hook in the app or the operator's AVI. NOT measured: the
+audible A/V offset - no loopback capture and no listening test, so nothing here is a sync number.
+
+## Open issues
+
+Recorded 2026-12-17 unless dated otherwise. None of these is fixed. Recorded so they are not
+carried as resolved.
 
 - **OPEN - a deleted clip stayed audible across a new clip and a new project.**
   The queued-tail mechanism is fixed (a removal now forces the re-seek that clears
@@ -354,9 +441,20 @@ None of these is fixed. Recorded so they are not carried as resolved.
 - **OPEN - a mid-stream decode stall now freezes the playhead.** Deliberate, and
   a consequence of counting only frames the callback actually read: previously
   the stall slipped the playhead forward by the stall and left a permanent offset.
-  What has not been checked is how the preview behaves when the playhead holds for
-  seconds - whether the render loop keeps presenting the last frame, and whether
-  the UI looks broken while it does.
+  The half that was open - what the preview does when the playhead holds for
+  seconds - was answered on 2026-12-19 by the reproduction in the checkpoint above:
+  it keeps presenting the last frame and reads exactly like a pause, which is why
+  the hold now warns after 500 ms and why a chain that has finished is no longer
+  held at all. What is still open is the stall itself: a decoder that is registered
+  and owes samples holds the picture for as long as it owes them.
+- **OPEN - 2026-12-19 - a clip's audio ends short of its out point after a seek.**
+  Raw measurements, three runs: the decoder declared end of stream at 7.956 s,
+  7.957 s and 7.948 s for an 8.000 s out point, and the headless probe stopped the
+  clock 38-49 ms short of the out point after a seek while the pre-`dce74cf` clock
+  ran past it. Harmless to playback now, because the wall clock carries the last
+  frames and the end stops on purpose, but it is a real shortfall in the decoder's
+  seek bookkeeping. Not investigated: which samples the seek target drops, and
+  whether the out point should be read as inclusive.
 - **OPEN - the audible A/V offset is unmeasured.** Class B of
   `docs/acceptance/physical-playback-harness.md` has never been executed on any
   version, so there is no before-or-after number for this fix, only the mechanism
