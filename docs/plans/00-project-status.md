@@ -417,6 +417,96 @@ what those runs wanted, and nothing has shown it would fire for a freeze other t
 change removed; forcing one needs a test hook in the app or the operator's AVI. NOT measured: the
 audible A/V offset - no loopback capture and no listening test, so nothing here is a sync number.
 
+## Checkpoint - 2026-12-19 (LGPL FFmpeg switch and v0.1.3 licensing)
+
+The owner chose option (b) in `docs/licensing.md`: switch the release to an LGPL
+FFmpeg shared build and keep Nexir proprietary ("All rights reserved"). All of
+this is on branch `release/0.1.3`, uncommitted at the time of writing.
+
+- **Baseline.** `cargo test --workspace` on the untouched tree (GPL FFmpeg):
+  `nexir` lib 428, `audio_dsp_bench` 3, `bench` 4, `ui` 16, doc-tests 0 -> 451
+  passed, 0 failed, 0 ignored.
+- **Pinned archive.** `release.yml` now pins
+  `ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip` from
+  `System233/ffmpeg-msvc-prebuilt` tag `ffmpeg-8.0.1-r3`, SHA-256
+  `4a84ba543272d275060d67eadb9c0addea7360683b55d0822154881372619e43` (502,541,831
+  bytes), recomputed locally and equal to the digest GitHub publishes for the
+  asset. The `-develop` variant is required because only it ships `include/` and
+  `lib/*.lib` for `build.rs`; the plain `shared-lgpl.zip` is a runtime-only drop.
+  All seven DLL names are unchanged between the GPL and LGPL archives, so neither
+  packaging script's DLL list needed editing.
+- **Dev machine.** `C:\ffmpeg` swapped to the same LGPL build (old tree renamed
+  to `C:\ffmpeg-gpl-8.0.1-r3-backup`, not deleted). `ffprobe -version` on it
+  reports `--enable-version3`, `--enable-libopenh264`, `--enable-nvenc`,
+  `--enable-amf`, and no `--enable-gpl`, `libx264` or `libx265`.
+- **What the LGPL build actually contains, measured** (`ffprobe -encoders`
+  etc. diffed against the GPL build):
+  - `libopenh264` **is** present and `avcodec_find_encoder(AV_CODEC_ID_H264)`
+    returns it — `ffmpeg -c:v h264` resolves to `libopenh264`. HEVC default
+    resolves to `hevc_amf`. The earlier note in `docs/licensing.md` that the
+    lookup "returns null" was wrong: the LGPL archive bundles OpenH264.
+  - All `*_qsv` encoders/decoders and `*_cuvid` decoders are **gone** (built
+    without `--enable-libvpl` / `--enable-cuvid`). Intel QSV export is therefore
+    unavailable in the pinned build; NVENC, AMF, NVDEC (via the generic
+    `AVHWDeviceContext` path), D3D11VA/D3D12VA, Vulkan, libvpx (VP9), libaom /
+    libsvtav1 (AV1) and ProRes are present.
+  - Dropped relative to GPL: `libx264*`, `libx265`, `libkvazaar`, `librav1e`,
+    `libxvid`, all `*_vaapi`, `h264_d3d12va`, `av1_d3d12va`, muxers
+    `chromaprint`/`pdv`, demuxers `avisynth`/`dvdvideo`/`hxvs`/`jpegxs_pipe`/
+    `webp_anim`, protocol `rist`, and a few niche decoders. None is used by Nexir.
+- **No silent software H.264/HEVC.** `VideoCodec::display_name` and
+  `VideoCodec::requires_hardware_encoder` added (`src/export/job.rs`);
+  `VideoEncoder::open` now returns `EncodeError::HardwareEncoderRequired { codec,
+  probed }` instead of reaching `avcodec_find_encoder` for H.264/H.265, so it
+  never falls back to OpenH264 even though FFmpeg offers it. `EncodeError` and
+  `ExportError` gained `Display`; the UI shows `{e}` instead of `{:?}`. ProRes and
+  VP9 still encode on the CPU. The stale "minimal libx264 context" comments on
+  `CudaNvenc`/`Muxer` were corrected.
+- **Licence files.** Added `LICENSE` (proprietary), `THIRD_PARTY_NOTICES.md`
+  (FFmpeg source reference with archive name + SHA-256 + full configure line,
+  367-crate Windows licence table measured from `cargo metadata
+  --filter-platform x86_64-pc-windows-msvc`, Roboto Apache-2.0, NVIDIA headers),
+  `license = "LicenseRef-Proprietary"` in `Cargo.toml`/`ui/Cargo.toml`, a
+  `## Licence` section in `README.md`. Both `release.yml` and
+  `package_windows.ps1` copy `LICENSE` (as `LICENSE.txt`), `THIRD_PARTY_NOTICES.md`
+  and `FFMPEG_LICENSE.txt` into the ZIP, and both refuse to package a DLL whose
+  `avcodec-62.dll` string contains `--enable-gpl`, `--enable-nonfree`, `libx264`
+  or `libx265`.
+- **Test-time licence guard.** `io::ffi::avutil::license()` / `configuration()`
+  wrap `avutil_license` and `avutil_configuration`;
+  `the_loaded_ffmpeg_build_is_the_lgpl_one` fails the test run if the DLL that is
+  actually loaded is a GPL build (both are named `avutil-60.dll`, so the file name
+  cannot be trusted). (`av_version_configuration` does not exist in FFmpeg 8.0.1 —
+  it failed to link and was replaced after checking `libavutil/avutil.h`.)
+- **Passed on the LGPL build:** `cargo fmt --all -- --check` exit 0;
+  `cargo build --workspace` exit 0 (3 pre-existing warnings only);
+  `cargo test --workspace`: `nexir` lib **432** passed (428 + 4 new), 0 failed,
+  0 ignored; `audio_dsp_bench` 3; `bench` 4; `ui` 16; doc-tests 0 -> **455 passed,
+  0 failed, 0 ignored**. Key cases: `nvenc_export_matches_pattern`,
+  `nvenc_export_is_correct_across_resolutions_and_codecs`,
+  `nvenc_flush_emits_every_frame_for_short_exports`,
+  `hdr10_export_carries_10bit_pq_pixels`, `cpu_export_decodes_to_the_source_pattern`,
+  `media_compatibility_matrix_imports_decodes_and_seeks`,
+  `decode_interop_matches_cpu_path`, `export_interop_decodable_and_faster`,
+  `the_loaded_ffmpeg_build_is_the_lgpl_one`, and the new
+  `export::video_encoder::tests::*`.
+- **ZIP rehearsal.** `package_windows.ps1` exit 0, ZIP
+  `nexir-x86_64-pc-windows-msvc.zip` (53,408,452 bytes) with 12 entries: `nexir.exe`,
+  seven DLLs, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`,
+  `FFMPEG_LICENSE.txt`. Extracted and re-checked independently: the ZIP's
+  `avcodec-62.dll` contains none of `--enable-gpl`/`--enable-nonfree`/`libx264`/
+  `libx265` and does contain `--enable-version3`; the seven DLLs hash-match
+  `C:\ffmpeg\bin`. The script now prints `Verified the FFmpeg build reports an
+  LGPL configuration`.
+- **Not run:** publishing/tagging/pushing/merging (not asked for); CI itself (the
+  workflow was not executed — only its PowerShell steps were mirrored locally);
+  the live GUI with the packaged ZIP (`acceptance_smoke.ps1` not run this time);
+  one-by-one licence review of the FFmpeg archive's statically-linked extra
+  libraries (LensFun GPLv3, libbluray GPLv2+ among them — recorded in
+  `THIRD_PARTY_NOTICES.md` §6); and the updater change, which is waiting on the
+  owner's approval (see §6 of `THIRD_PARTY_NOTICES.md` and the proposal in the
+  release report).
+
 ## Open issues
 
 Recorded 2026-12-17 unless dated otherwise. None of these is fixed. Recorded so they are not
@@ -459,3 +549,14 @@ carried as resolved.
   `docs/acceptance/physical-playback-harness.md` has never been executed on any
   version, so there is no before-or-after number for this fix, only the mechanism
   tests above.
+- **OPEN - 2026-12-19 - an installed v0.1.2 will update itself into a mixed bundle.**
+  `ui/src/self_update.rs` (`WINDOWS_ASSET = "nexir-x86_64-pc-windows-msvc.zip"`,
+  `install_version` with `bin_name("nexir")`) extracts only `nexir.exe` from the
+  release ZIP. A v0.1.2 machine that accepts v0.1.3 therefore ends up with the
+  new binary next to the *old GPL* FFmpeg DLLs, and nothing in the updater
+  replaces or checks them. Proposed fix (waiting for owner approval, not
+  implemented): give v0.1.3 a different asset name so `select_update` — which
+  requires an exact asset name match — makes old clients report "up to date",
+  and link the new ZIP for a manual reinstall. v0.1.1 and v0.1.2 assets still
+  contain the GPL build and no licence files; `docs/licensing.md` records the
+  options.

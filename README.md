@@ -63,8 +63,11 @@ Export takes one of two paths off `FINAL_COLOR`:
   `NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR`. The frame never touches system
   memory. Four pipeline slots keep the GPU ahead of the encoder.
 - **`FfmpegEncoder`** — readback + libavcodec. Still probes `h264_nvenc` /
-  `hevc_nvenc` (then AMF, then QSV) before libx264/libx265, so it is usually
-  also a GPU encode; what it gives up is the zero-copy upload. Chosen when CUDA
+  `hevc_nvenc` (then AMF, then QSV) and stops with
+  `EncodeError::HardwareEncoderRequired` if none opens — there is no software
+  H.264/HEVC fallback ([why](#no-software-h264hevc-encoding)) — so for those two
+  codecs it is always a GPU encode; what it gives up is the zero-copy upload.
+  Chosen when CUDA
   interop is unavailable, for codecs outside NVENC's H.264/HEVC scope (ProRes,
   VP9), or when the output's bit depth or range cannot be signalled by the direct
   interop session — 10-bit HDR10 exports go here for exactly that reason.
@@ -92,12 +95,25 @@ blend modes in the compositor.
 - Rust (edition 2021 for `nexir`, 2024 for `ui`)
 - **FFmpeg development libraries** at `C:/ffmpeg/` on Windows. Override the
   location with `VE_FFMPEG_LIB_DIR`. `build.rs` links `avformat`, `avcodec`,
-  `avutil`, `swscale`, `swresample`.
+  `avutil`, `swscale`, `swresample`. Use an **LGPL shared** build: the one CI
+  pins, and the one the release ZIP ships, is
+  `ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip` from
+  [`System233/ffmpeg-msvc-prebuilt`](https://github.com/System233/ffmpeg-msvc-prebuilt/releases/tag/ffmpeg-8.0.1-r3)
+  — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the checksum and
+  build configuration. A GPL build links and ships `libx264`/`libx265`, which
+  would put a GPL obligation on the whole release, and
+  `package_windows.ps1` refuses to package one.
 - **A GPU** with `PUSH_CONSTANTS`. `TEXTURE_BINDING_ARRAY` +
   `SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING` are used when
   present and fall back cleanly when not. DX12 is forced on Windows and Vulkan
   on Linux, because CUDA interop shares memory through
   `D3D12_HANDLE_TYPE_WIN32` / `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD`.
+- **For H.264 / H.265 export:** a working hardware encoder — NVIDIA NVENC or AMD
+  AMF. There is no CPU fallback for these two codecs
+  ([why](#no-software-h264hevc-encoding)); export stops early with an explanation
+  instead. Apple ProRes and VP9 encode on the CPU. Decoding and playback need no
+  hardware encoder. Intel QSV is probed too, but the pinned FFmpeg build is built
+  without `libvpl`, so `h264_qsv`/`hevc_qsv` are not there to open.
 - **For NVENC export:** an installed NVIDIA driver. The CUDA driver is loaded as
   `nvcuda.dll`, which the consumer driver puts in `System32`, so it needs to be
   neither copied next to the executable nor shipped in the release ZIP. The CUDA
@@ -136,17 +152,25 @@ Build a redistributable Windows archive from a Developer PowerShell prompt:
 .\package_windows.ps1
 ```
 
-This creates `nexir-x86_64-pc-windows-msvc.zip`, containing `nexir.exe` and the
-required FFmpeg runtime DLLs. Extract the complete archive into a directory the
-current user can write to (for example, under `%LOCALAPPDATA%`); installing under
-`Program Files` can prevent the updater from replacing the executable without
-UAC elevation.
+This creates `nexir-x86_64-pc-windows-msvc.zip`, containing `nexir.exe`, the
+required FFmpeg runtime DLLs, `README.txt`, `LICENSE.txt`,
+`THIRD_PARTY_NOTICES.md` and `FFMPEG_LICENSE.txt`. Extract the complete archive
+into a directory the current user can write to (for example, under
+`%LOCALAPPDATA%`); installing under `Program Files` can prevent the updater from
+replacing the executable without UAC elevation.
 
 Nexir checks `hydrylmz/nexir` releases in the background and only accepts the
 exact asset name above. When a release has a version newer than the running
 application, the UI offers **Update & Restart**. The initial ZIP provides the
 runtime DLLs, while subsequent in-app updates replace only `nexir.exe`, so do
 not delete the DLLs from the installation directory.
+
+> **Before updating a pre-0.1.3 install:** up to v0.1.2 the ZIP bundled a GPL
+> FFmpeg build and in-app updates replace only `nexir.exe`. A v0.1.2 install
+> that updated in place to v0.1.3 would keep the old GPL DLLs next to the new
+> binary. Install v0.1.3 from its ZIP into a fresh or emptied folder instead.
+> The release asset handling for this is pending the owner's decision (see
+> `docs/licensing.md` §6).
 
 #### Publishing the next release
 
@@ -177,7 +201,8 @@ release (for example, `0.1.3` after `0.1.2`):
    the Cargo workspace version, builds with `--locked`, creates
    `nexir-x86_64-pc-windows-msvc.zip`, and publishes the GitHub release.
 7. On the release page, confirm that the ZIP exists and contains root-level
-   `nexir.exe` plus all required FFmpeg DLLs.
+   `nexir.exe`, all required FFmpeg DLLs, and the licence files (`LICENSE.txt`,
+   `THIRD_PARTY_NOTICES.md`, `FFMPEG_LICENSE.txt`).
 
 Always increment the version and create a new tag. Never move, delete, or reuse
 a public release tag to repair a failed release; merge the fix, increment the
@@ -234,3 +259,51 @@ Known gaps:
 
 Contributor notes, conventions, and the gotchas worth knowing before touching
 the FFI or the export path are in [`AGENTS.md`](AGENTS.md).
+
+## Licence
+
+Nexir is proprietary software — "All rights reserved" — see
+[`LICENSE`](LICENSE). Running it for your own use is permitted; copying,
+modifying, redistributing, relicensing, selling or reverse engineering it is not,
+absent written permission.
+
+That reservation stops at Nexir's own code. What Nexir is built from and ships
+alongside keeps its own licence, and one of those licences is the reason the
+release is built the way it is:
+
+- **FFmpeg** (GNU LGPL v3) ships as seven DLLs next to `nexir.exe`. It is linked
+  through those DLLs at run time and never compiled into `nexir.exe`, so swapping
+  in a rebuilt FFmpeg works — which is the relinking the LGPL asks for. The exact
+  upstream archive, tag and SHA-256 the DLLs came from are recorded in
+  [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and the release ZIP carries
+  the licence text as `FFMPEG_LICENSE.txt`.
+- **Rust crates** (MIT / Apache-2.0 / BSD / Zlib / ISC / Unicode-3.0 family) and
+  the **Roboto** font (Apache-2.0) are itemised in `THIRD_PARTY_NOTICES.md`
+  against the licences their own manifests declare.
+- **NVIDIA's `nvcuda.dll` and `nvEncodeAPI64.dll`** belong to the driver already
+  on the user's machine. They are delay-loaded, never copied, never shipped.
+
+### No software H.264/HEVC encoding
+
+The LGPL choice is what makes a GPU encoder a requirement for H.264 and HEVC.
+
+`libx264` and `libx265` are GPL code, and a GPL FFmpeg would put a GPL obligation
+on everything shipped beside it. Nexir is closed source, so the pinned build is
+the LGPL one and contains neither encoder. The consequence is deliberate:
+
+| Codec | On the CPU | On the GPU |
+|---|---|---|
+| H.264 | no | NVENC, AMF |
+| H.265 / HEVC | no | NVENC, AMF |
+| Apple ProRes | yes — FFmpeg's own encoder | — |
+| VP9 | yes — libvpx | — |
+
+The linked build does contain `libopenh264`, Cisco's binary H.264 encoder, and
+`avcodec_find_encoder` will offer it as the default for H.264. Nexir declines it:
+`VideoCodec::requires_hardware_encoder` makes H.264 and HEVC stop with
+`EncodeError::HardwareEncoderRequired` — one sentence, shown verbatim in the UI
+— rather than quietly shipping an OpenH264 encode whose quality the product does
+not undertake to support.
+
+Decoding is not affected. H.264, HEVC, AV1 and VP9 decode is LGPL code, and
+playback needs no GPU encoder.

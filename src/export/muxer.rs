@@ -57,10 +57,11 @@ impl Muxer {
             //
             // On the FFmpeg CPU path `avcodec_parameters_from_context` has already
             // copied these from the live encoder context, so this is a no-op. On the
-            // NVENC path the context is `param_enc` — a parameter-only libx264
-            // context that never sees a frame — and the bitstream comes from NVENC,
-            // so the container element is the only place the colour description can
-            // land. Writing it unconditionally keeps the two paths byte-identical in
+            // NVENC path the context is `param_enc` — a parameter-only vendor
+            // encoder context that never sees a frame — and the bitstream comes
+            // from NVENC, so the container element is the only place the colour
+            // description can land. Writing it unconditionally keeps the two
+            // paths byte-identical in
             // the `colr` box / Matroska colour element.
             let color = &job.output_color;
             avcodecpar_set_color_space(v_par, color.av_color_space());

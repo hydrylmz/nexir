@@ -9,9 +9,13 @@ permissions:
   contents: write
 
 env:
-  FFMPEG_ARCHIVE: ffmpeg-8.0.1-r3_x64-windows-shared-gpl-develop.zip
-  FFMPEG_SHA256: 3e4f020329143410b1e3872acee1406b57e30796e9ca5244cfe2f0e7c0d1503b
-  FFMPEG_URL: https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/ffmpeg-8.0.1-r3/ffmpeg-8.0.1-r3_x64-windows-shared-gpl-develop.zip
+  # LGPL build: no libx264/libx265. Nexir exports H.264/HEVC through a hardware
+  # encoder only, so the GPL build is not needed and would oblige the shipped
+  # binaries to be GPL. Checksum verified against the archive downloaded from
+  # the release tag, and recorded in THIRD_PARTY_NOTICES.md.
+  FFMPEG_ARCHIVE: ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip
+  FFMPEG_SHA256: 4a84ba543272d275060d67eadb9c0addea7360683b55d0822154881372619e43
+  FFMPEG_URL: https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/ffmpeg-8.0.1-r3/ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip
   RELEASE_ASSET: nexir-x86_64-pc-windows-msvc.zip
 
 jobs:
@@ -49,6 +53,8 @@ jobs:
           Copy-Item "ffmpeg-package\include" C:\ffmpeg\include -Recurse
           Copy-Item "ffmpeg-package\lib" C:\ffmpeg\lib -Recurse
           Copy-Item "ffmpeg-package\bin" C:\ffmpeg\bin -Recurse
+          # The archive's own licence text ships in the release ZIP.
+          Copy-Item "ffmpeg-package\LICENSE.txt" C:\ffmpeg\LICENSE.txt
 
       - name: Validate required FFmpeg files
         shell: pwsh
@@ -67,6 +73,24 @@ jobs:
           $missing = $required | Where-Object { -not (Test-Path $_) }
           if ($missing) { throw "Required FFmpeg files are missing:`n$($missing -join "`n")" }
 
+      - name: Validate the LGPL FFmpeg configuration
+        shell: pwsh
+        run: |
+          # The whole licence posture of the release depends on this being an LGPL
+          # build: --enable-gpl means libx264/libx265, which would put a GPL
+          # obligation on everything shipped next to it. FFmpeg compiles its
+          # configuration string into libavcodec, so read it out of the exact DLL
+          # that goes into the ZIP.
+          $text = [IO.File]::ReadAllText("C:\ffmpeg\bin\avcodec-62.dll", [Text.Encoding]::ASCII)
+          $forbidden = @("--enable-gpl", "--enable-nonfree", "libx264", "libx265")
+          $found = $forbidden | Where-Object { $text.Contains($_) }
+          if ($found) {
+            throw "the FFmpeg build is not LGPL, it mentions: $($found -join ', ')"
+          }
+          if (-not $text.Contains("--enable-version3")) {
+            throw "the FFmpeg build does not report the expected LGPL configuration"
+          }
+
       - name: Build release binary
         shell: pwsh
         env:
@@ -84,7 +108,31 @@ jobs:
             "avformat-62.dll", "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"
           )
           foreach ($dll in $dlls) { Copy-Item "C:\ffmpeg\bin\$dll" "$dist\$dll" }
+          Copy-Item LICENSE "$dist\LICENSE.txt"
+          Copy-Item THIRD_PARTY_NOTICES.md "$dist\THIRD_PARTY_NOTICES.md"
+          Copy-Item C:\ffmpeg\LICENSE.txt "$dist\FFMPEG_LICENSE.txt"
           Compress-Archive -Path "$dist\*" -DestinationPath $env:RELEASE_ASSET
+
+      - name: Check the release asset contents
+        shell: pwsh
+        run: |
+          # A ZIP that ships the engine without its licence files is a licence
+          # problem, and one that ships a GPL DLL is a different one. Check the
+          # archive that is about to be published, not the staging folder.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $env:RELEASE_ASSET))
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName }
+            $required = @(
+              "nexir.exe", "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "FFMPEG_LICENSE.txt",
+              "avcodec-62.dll", "avdevice-62.dll", "avfilter-11.dll", "avformat-62.dll",
+              "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"
+            )
+            $missing = $required | Where-Object { $names -notcontains $_ }
+            if ($missing) { throw "the release ZIP is missing: $($missing -join ', ')" }
+          } finally {
+            $zip.Dispose()
+          }
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65

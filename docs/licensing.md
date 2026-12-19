@@ -1,13 +1,20 @@
-# Licensing audit and options — decision required
+# Licensing audit and options — option (b) chosen, implemented on `release/0.1.3`
 
-Status: **audit complete, decision pending with the project owner.** This is an
-engineering audit of what the release ships, not legal advice. Before the choice
-is implemented, a lawyer should read the selected option.
+Status: **decided and implemented on 2026-12-19.** The owner chose option (b): the
+release ships an LGPL FFmpeg shared build and Nexir stays proprietary. The audit
+below is kept as the record of why, with the parts that measurement corrected
+marked as such. This is an engineering audit, not legal advice; the recommendation
+that a lawyer read the chosen option before v0.1.3 is published still stands.
 
-The blocker: `package_windows.ps1` and `.github/workflows/release.yml` put a
-**GPL** FFmpeg build's DLLs into the downloadable ZIP next to `nexir.exe`, and
-the repository has **no `LICENSE`, no third-party notices, and no source
-reference** for the bundled FFmpeg.
+What was done, and what is still the owner's call, is in
+[`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) §6 and the
+`Checkpoint - 2026-12-19 (LGPL FFmpeg switch and v0.1.3 licensing)` entry in
+[`plans/00-project-status.md`](plans/00-project-status.md).
+
+The blocker this document described: `package_windows.ps1` and
+`.github/workflows/release.yml` put a **GPL** FFmpeg build's DLLs into the
+downloadable ZIP next to `nexir.exe`, and the repository had **no `LICENSE`, no
+third-party notices, and no source reference** for the bundled FFmpeg.
 
 Already distributed: `hydrylmz/nexir` is a **public** repository with **no
 licence detected** by GitHub, and releases `v0.1.1` (3 downloads) and `v0.1.2`
@@ -100,25 +107,45 @@ What it breaks — checked against the code, not assumed:
 1. **`libx264` and `libx265` are gone.** They are GPL-only, so an LGPL build
    omits them. `VideoEncoder::open` (`src/export/video_encoder.rs`) probes
    `h264_nvenc|h264_amf|h264_qsv` and `hevc_nvenc|hevc_amf|hevc_qsv` **first**,
-   and only then falls back to `avcodec_find_encoder(codec_id)`. FFmpeg has no
-   native H.264 or HEVC *encoder*, so on a machine where no vendor encoder opens
-   that lookup returns null and the export fails with `EncodeError::CodecNotFound`
-   instead of quietly encoding on the CPU.
-   - On a machine with an NVIDIA/AMD/Intel encoder available: **no visible change.**
-   - On a machine with none: H.264 and HEVC export stop working. Today they work,
-     on the CPU, through `libx264`/`libx265`.
-   - Note: the doc comments on `VideoEncoderBackend::CudaNvenc` call `param_enc`
-     "a minimal libx264 context". That is inaccurate — it calls the same
+   and only then falls back to `avcodec_find_encoder(codec_id)`.
+   - *Corrected by measurement on 2026-12-19:* this paragraph predicted the
+     fallback lookup would "return null". It does not. The pinned LGPL archive
+     bundles **`libopenh264`**, and `ffmpeg -c:v h264` against that build resolves
+     to `libopenh264`; `-c:v hevc` resolves to `hevc_amf`. So the choice was never
+     "fails with `CodecNotFound` versus CPU encode" — a silent OpenH264 encode was
+     available and would have been used. The shipped behaviour refuses it by
+     policy (`VideoCodec::requires_hardware_encoder` →
+     `EncodeError::HardwareEncoderRequired`) rather than shipping a quality this
+     product does not undertake to support.
+   - On a machine with an NVIDIA/AMD encoder available: **no visible change.**
+   - On a machine with none: H.264 and HEVC export stop working, with a message
+     that says what to do. Today they work, on the CPU, through
+     `libx264`/`libx265`.
+   - Note: the doc comments on `VideoEncoderBackend::CudaNvenc` called `param_enc`
+     "a minimal libx264 context". That was inaccurate — it calls the same
      `VideoEncoder::open`, which prefers a vendor encoder. So the flagship
      zero-copy NVENC path does **not** pin `libx264`; only the last-resort
-     fallback does.
+     fallback did. The comment is fixed.
 2. **HEVC software fallback has no LGPL-quality encoder.** Options are
    `libkvazaar` (LGPLv2.1+, behind x265) or nothing. HDR10 export currently
    resolves `hevc_nvenc` first, so a machine with NVENC is unaffected; a machine
-   without one loses its 10-bit HEVC encoder.
+   without one loses its 10-bit HEVC encoder. *Measured:* the pinned archive does
+   not carry `libkvazaar` at all, and its HEVC candidates resolve to `hevc_amf`.
 3. **H.264 software fallback** can be restored with `libopenh264`
    (BSD-2-Clause, binary redistribution under Cisco's royalty terms) at a
-   quality/speed cost versus x264, or left out deliberately.
+   quality/speed cost versus x264, or left out deliberately. *Decided 2026-12-19:*
+   left out deliberately. The encoder is in the DLLs and works (a 1-second
+   Constrained Baseline clip encoded with `-c:v libopenh264` is valid); Nexir does
+   not ask for it.
+3b. **New finding: Intel QSV and the `*_cuvid` decoders are gone too.** The LGPL
+   archive is configured without `--enable-libvpl` and without `--enable-cuvid`,
+   so `h264_qsv`/`hevc_qsv` and every `*_cuvid` decoder are absent from the
+   shipped DLLs (the GPL build on the developer machine had them). `VideoEncoder::open`
+   still lists the QSV names; the lookup returns null and the next candidate is
+   tried, so nothing crashes — but the practical hardware set is NVENC and AMF.
+   NVDEC decode is unaffected because Nexir uses the generic `AVHWDeviceContext`
+   API, and `decode_interop_matches_cpu_path` / `export_interop_decodable_and_faster`
+   pass against the LGPL DLLs.
 4. **Unaffected:** decode (FFmpeg's own decoders are LGPL), ProRes via
    `prores_aw` (native), VP9 via `libvpx-vp9` (BSD-style), AAC/Opus/MP3 via
    native or LGPL encoders. Nexir never calls `libavfilter` — no `avfilter`,
@@ -143,31 +170,46 @@ What it means commercially:
 
 ## 5. Required either way (not part of the decision)
 
-1. `LICENSE` for Nexir plus `THIRD_PARTY_NOTICES` covering FFmpeg, the crates
-   listed in §2 as groups, and the Apache-2.0 Roboto font.
-2. A statement of **where the corresponding FFmpeg source is**: the upstream
-   repository and release tag, the exact archive file name, its SHA-256, and the
-   build configuration — for the current build that is
+Status on `release/0.1.3` (2026-12-19):
+
+1. ✅ `LICENSE` for Nexir ("All rights reserved", `LicenseRef-Proprietary` in
+   `Cargo.toml`), `THIRD_PARTY_NOTICES.md` covering FFmpeg, the 367 crates in the
+   Windows binary (licence groups) and the Apache-2.0 Roboto font.
+2. ✅ A statement of **where the corresponding FFmpeg source is**:
    `System233/ffmpeg-msvc-prebuilt`, tag `ffmpeg-8.0.1-r3`, archive
-   `ffmpeg-8.0.1-r3_x64-windows-shared-gpl-develop.zip`, SHA-256
-   `3e4f020329143410b1e3872acee1406b57e30796e9ca5244cfe2f0e7c0d1503b`, plus that
-   project's build recipes.
-3. Both `.github/workflows/release.yml` ("Package release asset") and
-   `package_windows.ps1` (the `README.txt` block before the ZIP step) must copy
-   these files into the ZIP; neither does today.
-4. `README.md` gains a licence section, and `Cargo.toml` a `license` field.
-5. A decision about the already-published `v0.1.1`/`v0.1.2` assets.
+   `ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip`, SHA-256
+   `4a84ba543272d275060d67eadb9c0addea7360683b55d0822154881372619e43`, plus the
+   build configuration read back from the DLL (`--enable-version3`, no
+   `--enable-gpl`), in `THIRD_PARTY_NOTICES.md` §1.
+3. ✅ Both `.github/workflows/release.yml` and `package_windows.ps1` copy
+   `LICENSE` (as `LICENSE.txt`), `THIRD_PARTY_NOTICES.md` and the FFmpeg
+   `LICENSE.txt` (as `FFMPEG_LICENSE.txt`) into the ZIP, and refuse a GPL DLL.
+4. ✅ `README.md` has a `## Licence` section (including "No software H.264/HEVC
+   encoding") and `Cargo.toml`/`ui/Cargo.toml` carry
+   `license = "LicenseRef-Proprietary"`.
+5. ⏳ **Still the owner's decision:** what to do about the already-published
+   `v0.1.1`/`v0.1.2` assets (they contain the GPL build and no licence files),
+   and the in-app updater. The updater plan is drafted and waiting for approval:
+   a v0.1.2 install would otherwise pull v0.1.3's `nexir.exe` only and keep its
+   GPL DLLs. The proposal is to rename the v0.1.3 asset so `select_update`'s
+   exact-name match makes old clients report "up to date", and link the new ZIP
+   for a manual reinstall.
+6. ⏳ `epaint`'s four embedded fonts include OFL-1.1 (Noto Emoji) and UFL-1.0
+   (Ubuntu Light); their licence texts are not yet copied into the ZIP. See
+   `THIRD_PARTY_NOTICES.md` §6.
 
 ## 6. What the owner must decide
+
+**Decided 2026-12-19: (b).** Kept below as the record of the trade-off.
 
 | | (a) GPL licence, keep FFmpeg as-is | (b) LGPL FFmpeg, keep Nexir closed |
 |---|---|---|
 | Work now | documents only | new FFmpeg build + full re-verification |
-| Software features | unchanged | H.264/HEVC CPU export lost or degraded |
+| Software features | unchanged | H.264/HEVC CPU export lost; Intel QSV lost with the pinned archive |
 | Closed-source sales | no | yes |
 | Copying by others | allowed, must stay open | allowed, must stay open (FFmpeg part only) |
 | Ongoing compliance | one licence file | permanent build-hygiene duty |
 
-Pick (a), (b), or a third route (e.g. ship the software without FFmpeg DLLs and
-require users to provide their own). Then have the choice reviewed before
-`LICENSE` is committed and v0.1.3 is published.
+Still to decide: the v0.1.1/v0.1.2 assets, the updater asset-name change (§5 item
+5), and whether to vendor the OFL/UFL font texts (§5 item 6). Have the choice
+reviewed by a lawyer before v0.1.3 is published.

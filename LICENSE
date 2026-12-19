@@ -1,0 +1,35 @@
+Copyright (c) 2026 the Nexir authors.
+All rights reserved.
+
+Nexir is proprietary software.
+
+You may run Nexir for your own use. You may not copy, modify, distribute,
+relicense, sell, rent, sublicense, reverse engineer, decompile, disassemble or
+otherwise attempt to derive the source code of Nexir, or provide a service that
+makes Nexir available to others, without the prior written permission of the
+copyright holder.
+
+No licence is granted to the source code of Nexir by this file, by the
+repository, or by any notice in it.
+
+Third-party components
+----------------------
+
+Nexir is distributed together with, and depends on, software under its own free
+and open source licences - most importantly the FFmpeg shared libraries, which
+are GNU LGPL version 3, plus the Rust crates linked into the executable and the
+Roboto font. Those components are NOT covered by the reservation above: their
+own licences permit what they permit, and nothing here removes or narrows them.
+
+See THIRD_PARTY_NOTICES.md for the full list, and FFMPEG_LICENSE.txt in a
+released archive for the LGPL text that accompanies the bundled FFmpeg DLLs.
+
+Warranty
+--------
+
+The software is provided "as is", without warranty of any kind, express or
+implied, including but not limited to the warranties of merchantability, fitness
+for a particular purpose and noninfringement. In no event shall the copyright
+holders be liable for any claim, damages or other liability, whether in an
+action of contract, tort or otherwise, arising from, out of or in connection
+with the software or the use or other dealings in the software.

@@ -58,6 +58,21 @@ Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC test
 
 ## Windows Dependencies
 
+- **FFmpeg must be an LGPL shared build**, on a developer machine and in CI. The
+  pinned archive is named in `.github/workflows/release.yml` and documented in
+  `THIRD_PARTY_NOTICES.md`; `package_windows.ps1`, that workflow, and the
+  `io::ffi::avutil::tests::the_loaded_ffmpeg_build_is_the_lgpl_one` test all
+  refuse a GPL build, because Nexir ships "All rights reserved" and a GPL
+  `avcodec` would put a GPL obligation on the whole bundle. Do not "fix" a GPL
+  failure by relaxing those checks; replace `C:/ffmpeg` instead.
+- **H.264 and HEVC export requires a hardware encoder (NVENC or AMF).** There is
+  no software fallback on purpose: the linked build has no `libx264`/`libx265`, and
+  the `libopenh264` encoder it does have is declined by
+  `VideoCodec::requires_hardware_encoder`. A missing GPU encoder must stay an early
+  `EncodeError::HardwareEncoderRequired` with readable `Display` text, not a
+  silent CPU encode. Intel QSV is probed but the pinned archive lacks `libvpl`, and
+  the `*_cuvid` wrapper decoders are absent too - NVDEC works through the generic
+  `AVHWDeviceContext` path, so do not add `h264_cuvid`-style lookups.
 - FFmpeg development libraries default to `C:/ffmpeg`; override with `VE_FFMPEG_LIB_DIR`.
 - `nvcuda.dll` (the CUDA driver DLL the NVIDIA driver installs) and
   `nvEncodeAPI64.dll` are delay-loaded for optional NVIDIA support. Keep the

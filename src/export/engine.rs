@@ -104,8 +104,11 @@ impl ExportEngine {
 
         let (prog_tx, prog_rx) = progress_channel(self.job.total_frames());
 
-        // Select NVENC (GPU) or libx264/libx265 (CPU) encoder based on hardware
-        // availability and user preference. force_cpu overrides auto-detection.
+        // Select the encoder backend: zero-copy NVENC, or libavcodec resolving
+        // h264_nvenc/hevc_nvenc/AMF/QSV. H.264 and HEVC have no software
+        // fallback (see `VideoCodec::requires_hardware_encoder`), so an
+        // unavailable GPU encoder fails here, before any frame is rendered.
+        // force_cpu overrides auto-detection.
         let video_enc = if self.force_cpu {
             log::info!("[export] backend: FfmpegEncoder (forced by user)");
             VideoEncoderBackend::FfmpegEncoder(
@@ -1042,6 +1045,25 @@ pub enum ExportError {
     MuxerOpen(crate::export::muxer::MuxError),
     ThreadSpawn(std::io::Error),
 }
+
+/// One line a UI can show as-is.
+///
+/// `Exporter::start` returns this before a single frame is rendered, so the
+/// encoder's own message — "H.264 export needs a hardware encoder …" — is the
+/// whole of what the user sees. The other variants keep their structured
+/// detail through `Debug`.
+impl std::fmt::Display for ExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::JobInvalid(error) => write!(f, "invalid export settings: {error:?}"),
+            Self::EncoderOpen(error) => write!(f, "{error}"),
+            Self::MuxerOpen(error) => write!(f, "could not open the output file: {error:?}"),
+            Self::ThreadSpawn(error) => write!(f, "could not start the export worker: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
 
 #[cfg(test)]
 mod tests {

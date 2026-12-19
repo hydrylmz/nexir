@@ -36,23 +36,27 @@ or code fact that motivates it.
 
 ## Theme A — Licence compliance for the distributed ZIP
 
-Blocked on the owner's choice recorded in `docs/licensing.md`. Either option
-needs:
+**Done 2026-12-19 on `release/0.1.3`** with option (b), LGPL FFmpeg. Recorded in
+`docs/licensing.md` and the checkpoint in `00-project-status.md`.
 
-- A `LICENSE` for Nexir and a `license` field in `Cargo.toml`.
-- `THIRD_PARTY_NOTICES` covering FFmpeg, the Rust crates (measured: 367 packages
-  in the Windows resolve graph, all permissive, none copyleft), and the
-  Apache-2.0 Roboto font that is compiled into the binary.
-- A written source location for the exact bundled FFmpeg build, with archive
-  name, SHA-256, and configuration.
-- `.github/workflows/release.yml` ("Package release asset") and
-  `package_windows.ps1` (the `README.txt` block) copying those files into the
-  ZIP. Neither does today, which the 2026-12-16 packaging run confirmed.
-- A decision about the already-published `v0.1.1` and `v0.1.2` assets.
+- ✅ `LICENSE` for Nexir ("All rights reserved") and `license` in
+  `Cargo.toml`/`ui/Cargo.toml`.
+- ✅ `THIRD_PARTY_NOTICES.md` covering FFmpeg, the 367 crates in the Windows
+  resolve graph (all permissive), and the Apache-2.0 Roboto font.
+- ✅ The FFmpeg source reference: archive
+  `ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip`, SHA-256
+  `4a84ba543272d275060d67eadb9c0addea7360683b55d0822154881372619e43`, and the
+  configure line read back from the DLL.
+- ✅ `release.yml` and `package_windows.ps1` copy `LICENSE.txt`,
+  `THIRD_PARTY_NOTICES.md` and `FFMPEG_LICENSE.txt` into the ZIP and refuse a GPL
+  DLL; the built ZIP was extracted and checked.
+- ⏳ Still open: the already-published `v0.1.1`/`v0.1.2` assets, and the update
+  asset name (see Theme B — a v0.1.2 install pulling v0.1.3 would keep its GPL
+  DLLs). `THIRD_PARTY_NOTICES.md` §6 lists both plus the OFL/UFL font texts that
+  `epaint` embeds.
 
-Acceptance: a ZIP built from the release branch contains the licence files, and
-`README.md` states the licence. Verification: run the packaging script and list
-the archive entries.
+Original acceptance (met): a ZIP built from the release branch contains the
+licence files, and `README.md` states the licence.
 
 ## Theme B — Keep in-app updates from bricking installed machines
 
@@ -66,6 +70,13 @@ inside the application that no longer starts.
 
 Work:
 
+- **Now also a licence question, added 2026-12-19.** `select_update` only offers a
+  release that carries the exact asset name `nexir-x86_64-pc-windows-msvc.zip`, and
+  an in-place update replaces `nexir.exe` alone. So a v0.1.2 install that updates
+  to v0.1.3 keeps the **GPL** FFmpeg DLLs it downloaded in 2026 and ends up with a
+  mixed bundle. Proposal awaiting the owner's approval: publish v0.1.3 under a new
+  asset name (old clients then answer "up to date" and must reinstall from the
+  linked ZIP), and have clients from v0.1.3 on look for that new name.
 - Choose the policy: verify the DLL set before installing, refuse the update
   with an explicit message naming the mismatch, or install the whole archive
   instead of only the binary.

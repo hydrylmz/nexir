@@ -2119,7 +2119,10 @@ impl NexirApp {
                 self.export_status = Some("Export started...".to_string());
             }
             Err(e) => {
-                self.export_status = Some(format!("Export failed: {:?}", e));
+                // `Display`, not `Debug`: the encoder's failure text is written
+                // to be read ("H.264 export needs a hardware encoder …"), and
+                // `{:?}` would bury it in variant noise.
+                self.export_status = Some(format!("Export failed: {e}"));
             }
         }
     }

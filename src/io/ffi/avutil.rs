@@ -207,6 +207,26 @@ unsafe extern "C" {
         errbuf: *mut std::ffi::c_char,
         errbuf_size: usize,
     ) -> std::ffi::c_int;
+
+    /// The `./configure` line the loaded library was built with.
+    ///
+    /// FFmpeg compiles its own build configuration into libavutil, so this is the
+    /// build's own statement of what it is. Both the LGPL and the GPL package
+    /// ship as `avutil-60.dll`, and the difference between them decides what Nexir
+    /// is allowed to ship, so it is the one thing that has to be read from the
+    /// library rather than from a filename.
+    ///
+    /// (`av_version_configuration()`, the equivalent in newer libavutil, is not
+    /// exported by the pinned 8.0.1 build — checked against
+    /// `C:/ffmpeg/include/libavutil/version.h`. These two are what it declares.)
+    pub fn avutil_configuration() -> *const std::ffi::c_char;
+
+    /// The licence FFmpeg's `configure` recorded for this build.
+    ///
+    /// `configure` picks `GPL version 3 or later` when `--enable-gpl` was passed
+    /// and `LGPL version 3 or later` for a `--enable-version3` build, so this
+    /// single string carries the answer to "may we ship this".
+    pub fn avutil_license() -> *const std::ffi::c_char;
 }
 
 pub const AV_NOPTS_VALUE: i64 = i64::MIN;
@@ -291,5 +311,66 @@ pub fn av_err_to_string(errnum: i32) -> String {
         std::ffi::CStr::from_ptr(buf.as_ptr())
             .to_string_lossy()
             .into_owned()
+    }
+}
+
+/// C-string returned by an FFI call, empty when the pointer was null.
+unsafe fn ffi_c_string(ptr: *const std::ffi::c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The build configuration of the FFmpeg libraries loaded in this process.
+///
+/// See [`avutil_configuration`].
+pub fn configuration() -> String {
+    unsafe { ffi_c_string(avutil_configuration()) }
+}
+
+/// The licence FFmpeg recorded for the libraries loaded in this process.
+///
+/// `"LGPL version 3 or later"` for the build Nexir ships; a GPL build says
+/// `"GPL version 3 or later"`, which is how `contains("LGPL")` tells them apart —
+/// the GPL string never mentions the Lesser GPL. See [`avutil_license`].
+pub fn license() -> String {
+    unsafe { ffi_c_string(avutil_license()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nexir is proprietary, so the FFmpeg it loads has to be the LGPL build.
+    ///
+    /// This is a licence check, not a formatting one, and it cannot be done by
+    /// looking at a file: the LGPL and GPL packages are both `avutil-60.dll`, a
+    /// stale GPL copy left next to the test binary wins over the one on `PATH`,
+    /// and the only difference is what the library says about itself. The release
+    /// packaging already refuses a GPL `avcodec-62.dll`; this is the same check as
+    /// early as the test run, before anything is built on top of the wrong DLL.
+    #[test]
+    fn the_loaded_ffmpeg_build_is_the_lgpl_one() {
+        let license = license();
+        let config = configuration();
+        assert!(
+            license.contains("LGPL"),
+            "FFmpeg reports its own licence as `{license}`, not LGPL"
+        );
+        assert!(
+            !config.is_empty(),
+            "libavutil gave no build configuration, so its licence cannot be checked"
+        );
+        for gpl_marker in ["--enable-gpl", "--enable-nonfree", "libx264", "libx265"] {
+            assert!(
+                !config.contains(gpl_marker),
+                "Nexir loaded a GPL FFmpeg build ({gpl_marker} present). Install the shared \
+                 LGPL build over C:\\ffmpeg (see THIRD_PARTY_NOTICES.md) and delete any \
+                 FFmpeg DLLs copied next to this test binary.\nconfiguration: {config}"
+            );
+        }
     }
 }
