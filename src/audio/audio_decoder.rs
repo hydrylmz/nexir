@@ -162,8 +162,37 @@ impl AudioDecoder {
         })
     }
 
+    /// Runs the decode/resample loop until the app asks for shutdown.
+    ///
+    /// Three things stop samples reaching the ring, and from outside the app they all
+    /// look the same: the clip's out point, the end of the file, and a ring the renderer
+    /// has stopped emptying. All three freeze the picture as well, because the master
+    /// clock only advances on samples the audio callback actually reads, so each one is
+    /// written to the log the moment it starts.
+    ///
+    /// The first two also mark the ring [`AudioRingBuffer::mark_exhausted`], because they
+    /// are the two cases where the sound is genuinely over rather than late, and the app
+    /// has to tell them apart to end playback instead of holding the playhead forever.
+    ///
+    /// [`AudioRingBuffer::mark_exhausted`]: crate::audio::ring_buffer::AudioRingBuffer::mark_exhausted
     pub fn run(mut self) {
         log::debug!("[audio] decoder run() started");
+        log::info!(
+            "[audio] decoder started for {:?}: source in {} out {} ({} s of source), timeline \
+             start {} timeline out {}",
+            self.path,
+            self.source_in_pts,
+            self.source_out_pts,
+            (self.source_out_pts - self.source_in_pts) as f64 / 90000.0,
+            self.current_timeline_pts,
+            self.current_timeline_out_pts
+        );
+        // Why the decoder is producing nothing right now: `None` while it is writing
+        // samples normally, `Some(reason)` once it has stopped and the reason it logged.
+        // The three reasons look identical from the app (ring drains, clock stops), so the
+        // first moment each starts is logged, and re-logged only if samples resume and the
+        // condition happens again.
+        let mut idle: Option<&'static str> = None;
         while !self.shutdown.load(Ordering::Relaxed) {
             let seek_req = self.seek_request.lock().unwrap().take();
             if let Some((source_pts, timeline_pts)) = seek_req {
@@ -206,12 +235,36 @@ impl AudioDecoder {
                     self.current_timeline_pts = timeline_pts;
                     self.current_timeline_out_pts =
                         timeline_pts + self.timeline_pts_until_source_out(source_pts);
+                    idle = None;
+                    log::info!(
+                        "[audio] decoder seeked to source pts {} at timeline pts {}; will stop \
+                         at timeline pts {}",
+                        source_pts,
+                        timeline_pts,
+                        self.current_timeline_out_pts
+                    );
                 }
             }
 
             let current_pts = self.current_timeline_pts
                 + (self.samples_written as f64 * 90000.0 / OUT_SAMPLE_RATE as f64) as i64;
             if current_pts >= self.current_timeline_out_pts {
+                if idle != Some("out point") {
+                    idle = Some("out point");
+                    // The app has to know the difference between this and a ring that is
+                    // only behind, because the master clock stops on both: here the sound
+                    // of this clip is over, there it has not arrived yet.
+                    self.ring.mark_exhausted();
+                    log::info!(
+                        "[audio] decoder for {:?} reached its out point: timeline pts {} >= \
+                         {} ({:.3} s of timeline); produces no more samples until seeked or \
+                         stopped",
+                        self.path,
+                        current_pts,
+                        self.current_timeline_out_pts,
+                        current_pts as f64 / 90000.0
+                    );
+                }
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 continue;
             }
@@ -222,6 +275,7 @@ impl AudioDecoder {
                 continue;
             }
 
+            let written_before = self.samples_written;
             match self.demuxer.next_audio_packet() {
                 Ok(Some(pkt)) => unsafe {
                     let ret = avcodec_send_packet(self.decoder.ctx(), pkt.as_ptr());
@@ -244,13 +298,44 @@ impl AudioDecoder {
                     }
                 },
                 Ok(None) => {
+                    if idle != Some("end of file") {
+                        idle = Some("end of file");
+                        // Not a clip that will fill up again: the file is out of audio,
+                        // which is what tells the app the sound here is over for good.
+                        // `flush_swr` below may still hand over a last block, and writing
+                        // undoes this until it does.
+                        self.ring.mark_exhausted();
+                        log::info!(
+                            "[audio] decoder for {:?} hit the end of the audio stream at \
+                             timeline pts {:.3} s (out point {:.3} s): it will only repeat \
+                             silence until seeked or stopped",
+                            self.path,
+                            current_pts as f64 / 90000.0,
+                            self.current_timeline_out_pts as f64 / 90000.0
+                        );
+                    }
                     self.flush_swr();
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 Err(e) => {
-                    log::error!("[audio] dec: demux error: {:?}", e);
+                    if idle != Some("demux error") {
+                        idle = Some("demux error");
+                        // Deliberately not `mark_exhausted`: a read that failed is not the
+                        // end of the audio. The app keeps waiting for samples and warns
+                        // about the frozen playhead instead of treating a broken file as a
+                        // clip that finished.
+                        log::error!(
+                            "[audio] dec: demux error for {:?} at timeline pts {:.3} s: {:?}",
+                            self.path,
+                            current_pts as f64 / 90000.0,
+                            e
+                        );
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
+            }
+            if self.samples_written > written_before {
+                idle = None;
             }
         }
     }

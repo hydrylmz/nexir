@@ -423,6 +423,7 @@ impl AudioOutputStream {
                     audio_callback(output, &master_ring_cb, &clock_cb, &gate_cb);
                 },
                 move |err| {
+                    log::error!("[audio] cpal stream error: {err}");
                     eprintln!("cpal stream error: {err}");
                 },
                 None,
