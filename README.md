@@ -113,6 +113,24 @@ blend modes in the compositor.
   ([why](#no-software-h264hevc-encoding)); export stops early with an explanation
   instead. Apple ProRes and VP9 encode on the CPU. Decoding and playback need no
   hardware encoder.
+- **Video decoding is CPU-only.** The shipped LGPL FFmpeg build has no hardware
+  video decoder (`--enable-cuvid` is GPL, and the D3D11VA/D3D12VA path is not
+  wired into the decode pipeline), so every imported clip is decoded by FFmpeg's
+  software decoders on the CPU threads. Measured on a 12-logical-core CPU
+  (release build, LGPL DLLs, 3840×2160) against the **60 fps** real-time target:
+  - **4K H.264:** 269–315 fps effective over whole 12 s clips (real 4K30
+    H.264 at 7.8 Mb/s, and 4K30 / 4K60 at 12–25 Mb/s), 202–282 fps for
+    demux+decode on 2 s fixtures.
+  - **4K HEVC:** 243–267 fps effective over whole 12 s clips at 8–25 Mb/s.
+  - **Upload + render graph:** 183–204 fps; decode+render+NVENC export
+    91–112 fps.
+
+  So **4K playback is real-time on that test machine**, with at least ~3.3×
+  headroom on the slowest measured 4K clip (201.7 fps decode on 4K60 H.264).
+  Decode cost scales with core count, bitrate and codec profile, and the test
+  machine had 12 logical cores: a machine with fewer cores has proportionally
+  less headroom, and a much higher-bitrate 4K clip costs more per frame, and
+  there is no GPU decode to fall back on.
 - **For NVENC export:** an installed NVIDIA driver. The CUDA driver is loaded as
   `nvcuda.dll`, which the consumer driver puts in `System32`, so it needs to be
   neither copied next to the executable nor shipped in the release ZIP. The CUDA

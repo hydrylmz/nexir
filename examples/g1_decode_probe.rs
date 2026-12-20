@@ -37,7 +37,19 @@ use nexir::render::device::GpuDevice;
 /// How many frames each timing covers. Small on purpose: this probe answers
 /// "which path, and roughly what does it cost", and a longer run would make the
 /// fixture's own length the limiting factor rather than the decoder's.
+///
+/// `G1_FRAMES` overrides it. Throughput questions — "can this machine decode 4K
+/// at 60 fps in software?" — need the whole file, because a 60-frame window is
+/// dominated by the keyframe and the decoder's own start-up.
 const FRAMES: usize = 60;
+
+fn frames_to_time() -> usize {
+    std::env::var("G1_FRAMES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(FRAMES)
+}
 
 /// Median of a set of per-frame durations.
 ///
@@ -93,9 +105,10 @@ fn time_cpu_path(path: &Path) -> Result<PathReading, String> {
     // Generously sized: 4:4:4 16-bit would be 6 bytes/pixel, and an undersized
     // destination is a silent truncation rather than an error.
     let mut dst = vec![0u8; w * h * 6];
-    let mut per_frame = Vec::with_capacity(FRAMES);
+    let frames = frames_to_time();
+    let mut per_frame = Vec::with_capacity(frames);
     let total_start = Instant::now();
-    while per_frame.len() < FRAMES {
+    while per_frame.len() < frames {
         let Some(pkt) = demuxer.next_video_packet().map_err(|e| format!("{e:?}"))? else {
             break;
         };
@@ -162,9 +175,10 @@ fn time_interop_path(
     // ever bypassed, this would panic on the slice bounds rather than quietly
     // reporting a CPU round-trip as a GPU one.
     let mut unused = [0u8; 1];
-    let mut per_frame = Vec::with_capacity(FRAMES);
+    let frames = frames_to_time();
+    let mut per_frame = Vec::with_capacity(frames);
     let total_start = Instant::now();
-    while per_frame.len() < FRAMES {
+    while per_frame.len() < frames {
         let Some(pkt) = demuxer.next_video_packet().map_err(|e| format!("{e:?}"))? else {
             break;
         };

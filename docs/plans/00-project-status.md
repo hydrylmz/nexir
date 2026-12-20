@@ -573,6 +573,28 @@ starting playback stuttered. The log carried
 - **Test-gap follow-ups still open.** The compat matrix still cannot encode its
   H.264/HEVC rows on the LGPL build (`libx264`), and the CUDA interop tests remain
   env-gated and therefore unevidenced on the shipped build.
+- **CPU decode throughput at 4K (measured 2026-12-20, LGPL build, 12 logical
+  cores, release).** The only real 4K file on the machine was `1313.mp4`
+  (3840x2160 H.264, 7.8 Mb/s, 30 fps); the 4K HEVC and other 4K H.264 clips were
+  generated with `libopenh264` / `h264_nvenc` because the LGPL build has no
+  `libx264` and there was no real 4K HEVC sample. `examples/g1_decode_probe`
+  (`G1_FRAMES=900`) over whole clips, decode + copy into the staging buffer,
+  median per frame / whole-file effective:
+  real 4K30 H.264 `1313.mp4` 3.17 ms = 315 fps median (365 frames in 1356.33 ms
+  = 269 fps); 4K30 H.264 `libopenh264` 12 Mb/s 2.82 ms = 355 (288 frames in
+  917.70 ms = 314 fps); 4K30 HEVC `hevc_nvenc` 8 Mb/s 3.77 ms = 265 (345 frames
+  in 1421.82 ms = 243 fps); 4K60 H.264 `h264_nvenc` 25 Mb/s 3.51 ms = 285
+  (706 frames in 2602.46 ms = 271 fps); 4K60 HEVC `hevc_nvenc` 25 Mb/s 3.75 ms =
+  267 (704 frames in 2874.76 ms = 245 fps).
+  `bench --media` on 2 s 4K fixtures (the `cam_4k30`/`cam_4k60` inputs were the
+  hand-generated `libopenh264` / `h264_nvenc` files; `ensure_fixture` reuses an
+  existing file), three runs, min-max: `cam_4k30` Decode 225.8-281.8, Render
+  (upload+graph) 183.4-200.9, E2E (decode+render+NVENC) 91.0-110.1 fps;
+  `cam_4k60` Decode 201.7-235.6, Render 188.1-204.3, E2E 94.9-111.7 fps. All are
+  above the 60 fps 4K60 playback need (slowest decode 201.7 fps = 3.3x headroom);
+  README requirements state that decoding is CPU-only and give these ranges with
+  the core-count / bitrate caveat, and does not claim 4K is not real-time
+  because on the measured machine it is.
 - **Verification.** `cargo fmt --all -- --check` exit 0; `cargo test --workspace`:
   nexir lib **435** passed (+3), `audio_dsp_bench` 3, `bench` 4, `ui` 19, doc-tests
   0 -> **461 passed, 0 failed, 0 ignored**. NVENC/CUDA regression check against the
