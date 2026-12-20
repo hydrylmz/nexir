@@ -98,9 +98,13 @@ keep shipping FFmpeg as **DLLs** (already true). Because the linkage stays
 dynamic, Nexir's own code can keep a proprietary licence, and the obligations
 shrink to: ship the LGPL text, provide the source of FFmpeg and of any patch to
 it, keep re-linking possible (the DLLs do that), and list the bundled libraries.
-Each upstream archive already contains `LICENSE.txt`, `share/ffmpeg/copyright`
-and an SPDX SBOM (`share/ffmpeg/sbom.spdx.json`), which is the material §5 asks
-for.
+Each upstream archive contains `LICENSE.txt`, `share/ffmpeg/copyright` and an
+SPDX file (`share/ffmpeg/vcpkg.spdx.json`), but only the licence text is useful
+here: `copyright` is byte-identical to `LICENSE.txt` (the LGPLv3 text) and the
+SPDX file describes only the `ffmpeg` port and its binary package, with
+`LicenseRef-vcpkg-null` and no per-dependency licences. The per-library licences
+in `THIRD_PARTY_NOTICES.md` §1 therefore come from the vcpkg port manifests and
+the upstream projects' own licence files, which is §5's material.
 
 What it breaks — checked against the code, not assumed:
 
@@ -187,16 +191,18 @@ Status on `release/0.1.3` (2026-12-19):
 4. ✅ `README.md` has a `## Licence` section (including "No software H.264/HEVC
    encoding") and `Cargo.toml`/`ui/Cargo.toml` carry
    `license = "LicenseRef-Proprietary"`.
-5. ⏳ **Still the owner's decision:** what to do about the already-published
-   `v0.1.1`/`v0.1.2` assets (they contain the GPL build and no licence files),
-   and the in-app updater. The updater plan is drafted and waiting for approval:
-   a v0.1.2 install would otherwise pull v0.1.3's `nexir.exe` only and keep its
-   GPL DLLs. The proposal is to rename the v0.1.3 asset so `select_update`'s
-   exact-name match makes old clients report "up to date", and link the new ZIP
-   for a manual reinstall.
-6. ⏳ `epaint`'s four embedded fonts include OFL-1.1 (Noto Emoji) and UFL-1.0
-   (Ubuntu Light); their licence texts are not yet copied into the ZIP. See
-   `THIRD_PARTY_NOTICES.md` §6.
+5. ✅ **Decided 2026-12-20 (owner):** the published `v0.1.1`/`v0.1.2` assets are
+   left as they are, and the v0.1.3 release text tells their users to download
+   the new ZIP. The updater protection is implemented: the release asset was
+   renamed to `nexir-windows-x86_64.zip` (`ui/src/self_update.rs`,
+   `.github/workflows/release.yml`, `package_windows.ps1`), so `select_update`'s
+   exact-name match makes a pre-0.1.3 client report "up to date" instead of
+   pulling a new `nexir.exe` and keeping its GPL DLLs. Tests
+   `update_asset_is_not_the_legacy_name` and `legacy_asset_name_is_ignored` pin
+   it, and the workflow refuses to publish under the old name.
+6. ✅ `epaint`'s OFL-1.1 (Noto Emoji) and UFL-1.0 (Ubuntu Light) texts are
+   vendored in `licenses/OFL-1.1.txt` and `licenses/UFL-1.0.txt` and shipped in
+   the ZIP by both packaging paths. See `THIRD_PARTY_NOTICES.md` §2 and §6.
 
 ## 6. What the owner must decide
 
@@ -210,6 +216,7 @@ Status on `release/0.1.3` (2026-12-19):
 | Copying by others | allowed, must stay open | allowed, must stay open (FFmpeg part only) |
 | Ongoing compliance | one licence file | permanent build-hygiene duty |
 
-Still to decide: the v0.1.1/v0.1.2 assets, the updater asset-name change (§5 item
-5), and whether to vendor the OFL/UFL font texts (§5 item 6). Have the choice
-reviewed by a lawyer before v0.1.3 is published.
+Since decided (2026-12-20): leave the v0.1.1/v0.1.2 assets untouched, rename the
+v0.1.3 asset so old updaters do not offer it, and vendor the OFL/UFL font texts
+(§5 items 5 and 6). Have the choice reviewed by a lawyer before v0.1.3 is
+published.

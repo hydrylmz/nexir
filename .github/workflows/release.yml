@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - "v*"
+  # Builds and packages exactly what a tag would build, then stops. It cannot
+  # publish: the publish step only runs for `push`, and a dispatch run has no tag
+  # to publish against. Use it to prove the pinned FFmpeg archive, the LGPL scan
+  # and the ZIP contents are still right before cutting a release.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -16,7 +21,11 @@ env:
   FFMPEG_ARCHIVE: ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip
   FFMPEG_SHA256: 4a84ba543272d275060d67eadb9c0addea7360683b55d0822154881372619e43
   FFMPEG_URL: https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/ffmpeg-8.0.1-r3/ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip
-  RELEASE_ASSET: nexir-x86_64-pc-windows-msvc.zip
+  # Renamed in v0.1.3 from nexir-x86_64-pc-windows-msvc.zip, which pre-0.1.3
+  # builds look for. Publishing v0.1.3+ under the old name would let an old
+  # install update its exe only and keep the GPL FFmpeg DLLs it downloaded
+  # before the switch; see ui/src/self_update.rs.
+  RELEASE_ASSET: nexir-windows-x86_64.zip
 
 jobs:
   windows:
@@ -32,6 +41,7 @@ jobs:
           rustup default stable
 
       - name: Verify tag matches workspace version
+        if: github.event_name == 'push'
         shell: pwsh
         run: |
           $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
@@ -111,6 +121,8 @@ jobs:
           Copy-Item LICENSE "$dist\LICENSE.txt"
           Copy-Item THIRD_PARTY_NOTICES.md "$dist\THIRD_PARTY_NOTICES.md"
           Copy-Item C:\ffmpeg\LICENSE.txt "$dist\FFMPEG_LICENSE.txt"
+          Copy-Item licenses\OFL-1.1.txt "$dist\OFL-1.1.txt"
+          Copy-Item licenses\UFL-1.0.txt "$dist\UFL-1.0.txt"
           Compress-Archive -Path "$dist\*" -DestinationPath $env:RELEASE_ASSET
 
       - name: Check the release asset contents
@@ -125,18 +137,51 @@ jobs:
             $names = $zip.Entries | ForEach-Object { $_.FullName }
             $required = @(
               "nexir.exe", "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "FFMPEG_LICENSE.txt",
+              "OFL-1.1.txt", "UFL-1.0.txt",
               "avcodec-62.dll", "avdevice-62.dll", "avfilter-11.dll", "avformat-62.dll",
               "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"
             )
             $missing = $required | Where-Object { $names -notcontains $_ }
             if ($missing) { throw "the release ZIP is missing: $($missing -join ', ')" }
+            if ($env:RELEASE_ASSET -eq "nexir-x86_64-pc-windows-msvc.zip") {
+              throw "the legacy asset name would be offered to pre-0.1.3 installs"
+            }
           } finally {
             $zip.Dispose()
           }
 
+      - name: Summarise the dry run
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $zip = Get-Item $env:RELEASE_ASSET
+          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Dry run only - no GitHub release was published."
+          Write-Host "Asset: $($zip.Name) ($($zip.Length) bytes)"
+          Write-Host "SHA-256: $hash"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $archive.Entries | ForEach-Object { Write-Host ("  {0,-26} {1,10}" -f $_.FullName, $_.Length) }
+          } finally {
+            $archive.Dispose()
+          }
+
       - name: Publish GitHub release
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
-          files: nexir-x86_64-pc-windows-msvc.zip
+          files: ${{ env.RELEASE_ASSET }}
           generate_release_notes: true
           fail_on_unmatched_files: true
+          body: |
+            **Coming from v0.1.2 or earlier?** Download the ZIP from this release
+            and install it into a fresh or emptied folder. Earlier builds shipped
+            a GPL FFmpeg build and their in-app updater replaces only `nexir.exe`,
+            so an in-place update would leave the old DLLs behind. The asset is
+            now named `nexir-windows-x86_64.zip` instead of
+            `nexir-x86_64-pc-windows-msvc.zip`; pre-0.1.3 builds therefore report
+            "up to date" and will not offer this release automatically.
+
+            H.264 and HEVC export need a GPU encoder (NVIDIA NVENC or AMD AMF).
+            There is no software fallback; see `THIRD_PARTY_NOTICES.md`.

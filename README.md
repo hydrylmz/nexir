@@ -62,8 +62,8 @@ Export takes one of two paths off `FINAL_COLOR`:
   directly into a D3D12/CUDA shared buffer that NVENC reads as
   `NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR`. The frame never touches system
   memory. Four pipeline slots keep the GPU ahead of the encoder.
-- **`FfmpegEncoder`** — readback + libavcodec. Still probes `h264_nvenc` /
-  `hevc_nvenc` (then AMF, then QSV) and stops with
+- **`FfmpegEncoder`** - readback + libavcodec. Still probes `h264_nvenc` /
+  `hevc_nvenc` (then AMF) and stops with
   `EncodeError::HardwareEncoderRequired` if none opens — there is no software
   H.264/HEVC fallback ([why](#no-software-h264hevc-encoding)) — so for those two
   codecs it is always a GPU encode; what it gives up is the zero-copy upload.
@@ -112,8 +112,7 @@ blend modes in the compositor.
   AMF. There is no CPU fallback for these two codecs
   ([why](#no-software-h264hevc-encoding)); export stops early with an explanation
   instead. Apple ProRes and VP9 encode on the CPU. Decoding and playback need no
-  hardware encoder. Intel QSV is probed too, but the pinned FFmpeg build is built
-  without `libvpl`, so `h264_qsv`/`hevc_qsv` are not there to open.
+  hardware encoder.
 - **For NVENC export:** an installed NVIDIA driver. The CUDA driver is loaded as
   `nvcuda.dll`, which the consumer driver puts in `System32`, so it needs to be
   neither copied next to the executable nor shipped in the release ZIP. The CUDA
@@ -152,9 +151,9 @@ Build a redistributable Windows archive from a Developer PowerShell prompt:
 .\package_windows.ps1
 ```
 
-This creates `nexir-x86_64-pc-windows-msvc.zip`, containing `nexir.exe`, the
-required FFmpeg runtime DLLs, `README.txt`, `LICENSE.txt`,
-`THIRD_PARTY_NOTICES.md` and `FFMPEG_LICENSE.txt`. Extract the complete archive
+This creates `nexir-windows-x86_64.zip`, containing `nexir.exe`, the required
+FFmpeg runtime DLLs, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`,
+`FFMPEG_LICENSE.txt`, `OFL-1.1.txt` and `UFL-1.0.txt`. Extract the complete archive
 into a directory the current user can write to (for example, under
 `%LOCALAPPDATA%`); installing under `Program Files` can prevent the updater from
 replacing the executable without UAC elevation.
@@ -169,8 +168,9 @@ not delete the DLLs from the installation directory.
 > FFmpeg build and in-app updates replace only `nexir.exe`. A v0.1.2 install
 > that updated in place to v0.1.3 would keep the old GPL DLLs next to the new
 > binary. Install v0.1.3 from its ZIP into a fresh or emptied folder instead.
-> The release asset handling for this is pending the owner's decision (see
-> `docs/licensing.md` §6).
+> The asset was renamed to `nexir-windows-x86_64.zip` in v0.1.3, so pre-0.1.3
+> builds look for the old name, find nothing, and report "up to date"; they are
+> not offered the update automatically.
 
 #### Publishing the next release
 
@@ -197,12 +197,17 @@ release (for example, `0.1.3` after `0.1.2`):
    git push origin v0.1.3
    ```
 
-6. Watch the **Release Windows** workflow. It rejects a tag that differs from
-   the Cargo workspace version, builds with `--locked`, creates
-   `nexir-x86_64-pc-windows-msvc.zip`, and publishes the GitHub release.
-7. On the release page, confirm that the ZIP exists and contains root-level
+6. Optionally dry-run the **Release Windows** workflow first: from the Actions
+   tab choose **Release Windows** → **Run workflow** on the release branch. It
+   builds, packages and prints the ZIP's SHA-256 and contents, but does not
+   publish anything.
+7. Watch the **Release Windows** workflow on the tag. It rejects a tag that
+   differs from the Cargo workspace version, builds with `--locked`, creates
+   `nexir-windows-x86_64.zip`, and publishes the GitHub release.
+8. On the release page, confirm that the ZIP exists and contains root-level
    `nexir.exe`, all required FFmpeg DLLs, and the licence files (`LICENSE.txt`,
-   `THIRD_PARTY_NOTICES.md`, `FFMPEG_LICENSE.txt`).
+   `THIRD_PARTY_NOTICES.md`, `FFMPEG_LICENSE.txt`, `OFL-1.1.txt`,
+   `UFL-1.0.txt`).
 
 Always increment the version and create a new tag. Never move, delete, or reuse
 a public release tag to repair a failed release; merge the fix, increment the

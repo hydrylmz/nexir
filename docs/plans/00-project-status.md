@@ -498,14 +498,24 @@ this is on branch `release/0.1.3`, uncommitted at the time of writing.
   `libx265` and does contain `--enable-version3`; the seven DLLs hash-match
   `C:\ffmpeg\bin`. The script now prints `Verified the FFmpeg build reports an
   LGPL configuration`.
-- **Not run:** publishing/tagging/pushing/merging (not asked for); CI itself (the
-  workflow was not executed — only its PowerShell steps were mirrored locally);
-  the live GUI with the packaged ZIP (`acceptance_smoke.ps1` not run this time);
-  one-by-one licence review of the FFmpeg archive's statically-linked extra
-  libraries (LensFun GPLv3, libbluray GPLv2+ among them — recorded in
-  `THIRD_PARTY_NOTICES.md` §6); and the updater change, which is waiting on the
-  owner's approval (see §6 of `THIRD_PARTY_NOTICES.md` and the proposal in the
-  release report).
+- **Second round (2026-12-20):** the owner's follow-ups are implemented: asset
+  renamed to `nexir-windows-x86_64.zip` (updater tests + workflow legacy-name
+  guard), `v0.1.3` release body tells pre-0.1.3 users to reinstall, `epaint`'s
+  OFL-1.1/UFL-1.0 texts vendored in `licenses/` and bundled into the ZIP,
+  `release.yml` gained a non-publishing `workflow_dispatch` dry run, README lists
+  only NVENC and AMF as supported hardware encoders, the five stale GPL DLLs in
+  `target\release` were deleted, and the FFmpeg extra libraries were audited from
+  the archive's `vcpkg.spdx.json`, `copyright`, `vcpkg_abi_info.txt` and vcpkg /
+  upstream licence files: no GPL-only library is enabled; LensFun is **LGPL-3.0**
+  and libbluray **LGPL-2.1-or-later** (the earlier GPL claims were wrong and are
+  corrected in `THIRD_PARTY_NOTICES.md` §1). `avutil_license()` returns
+  `LGPL version 3 or later`.
+- **Not run:** publishing/tagging/pushing/merging (not asked for); CI itself
+  (the workflow was not executed — only its PowerShell steps were mirrored
+  locally, including the `workflow_dispatch` dry run, which was not triggered);
+  the live GUI with the packaged ZIP (`acceptance_smoke.ps1` not run this time).
+  Legal review of the LGPL/MPL static-library relinking point remains
+  recommended (`THIRD_PARTY_NOTICES.md` §1 and §6).
 
 ## Open issues
 
@@ -549,14 +559,13 @@ carried as resolved.
   `docs/acceptance/physical-playback-harness.md` has never been executed on any
   version, so there is no before-or-after number for this fix, only the mechanism
   tests above.
-- **OPEN - 2026-12-19 - an installed v0.1.2 will update itself into a mixed bundle.**
-  `ui/src/self_update.rs` (`WINDOWS_ASSET = "nexir-x86_64-pc-windows-msvc.zip"`,
-  `install_version` with `bin_name("nexir")`) extracts only `nexir.exe` from the
-  release ZIP. A v0.1.2 machine that accepts v0.1.3 therefore ends up with the
-  new binary next to the *old GPL* FFmpeg DLLs, and nothing in the updater
-  replaces or checks them. Proposed fix (waiting for owner approval, not
-  implemented): give v0.1.3 a different asset name so `select_update` — which
-  requires an exact asset name match — makes old clients report "up to date",
-  and link the new ZIP for a manual reinstall. v0.1.1 and v0.1.2 assets still
-  contain the GPL build and no licence files; `docs/licensing.md` records the
-  options.
+- **FIXED - 2026-12-20 (was: an installed v0.1.2 will update itself into a mixed bundle).**
+  `install_version` with `bin_name("nexir")` extracts only `nexir.exe` from the
+  release ZIP, so a v0.1.2 machine accepting v0.1.3 would have kept the *old GPL*
+  FFmpeg DLLs. Fix implemented: the v0.1.3 asset is named
+  `nexir-windows-x86_64.zip` (`ui/src/self_update.rs`, `release.yml`,
+  `package_windows.ps1`); `select_update`'s exact-name match makes old clients
+  report "up to date", and the workflow refuses the legacy name. The v0.1.3
+  release text tells v0.1.2 users to download the new ZIP. v0.1.1 and v0.1.2
+  assets are left untouched. The five stale GPL DLLs in `target\release` that
+  could shadow the LGPL ones during local builds were deleted.

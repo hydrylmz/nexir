@@ -15,7 +15,9 @@
 imports.txt
 .VSCodeCounter/
 
-# Packaging output (package_windows.ps1)
+# Packaging output (package_windows.ps1 and release.yml)
+/nexir-windows-x86_64.zip
+# Pre-0.1.3 asset name; ignored so a stale local copy is never committed.
 /nexir-x86_64-pc-windows-msvc.zip
 
 # Export output written by examples/ into the working directory

@@ -66,7 +66,9 @@ Write-Host "  -> Verified the FFmpeg build reports an LGPL configuration" -Foreg
 foreach ($licence in @(
     @{ Source = "LICENSE";                Dest = "LICENSE.txt" },
     @{ Source = "THIRD_PARTY_NOTICES.md"; Dest = "THIRD_PARTY_NOTICES.md" },
-    @{ Source = "C:\ffmpeg\LICENSE.txt";  Dest = "FFMPEG_LICENSE.txt" }
+    @{ Source = "C:\ffmpeg\LICENSE.txt";  Dest = "FFMPEG_LICENSE.txt" },
+    @{ Source = "licenses\OFL-1.1.txt";   Dest = "OFL-1.1.txt" },
+    @{ Source = "licenses\UFL-1.0.txt";   Dest = "UFL-1.0.txt" }
 )) {
     $sourcePath = if ([IO.Path]::IsPathRooted($licence.Source)) {
         $licence.Source
@@ -108,24 +110,28 @@ work on any DirectX 12 machine.
 LICENCE:
 Nexir is proprietary software - see LICENSE.txt. The bundled FFmpeg libraries
 and every other third-party component, including which FFmpeg build these DLLs
-came from, are listed in THIRD_PARTY_NOTICES.md and FFMPEG_LICENSE.txt.
+came from, are listed in THIRD_PARTY_NOTICES.md and FFMPEG_LICENSE.txt. The
+font licence texts embedded in the binary are OFL-1.1.txt and UFL-1.0.txt.
 "@
 
 Set-Content -Path (Join-Path $distDir "README.txt") -Value $readmeContent
 
 # Step 5: Archive everything into a single zip file
-$zipFile = Join-Path $PSScriptRoot "nexir-x86_64-pc-windows-msvc.zip"
+# The asset name changed from nexir-x86_64-pc-windows-msvc.zip in v0.1.3; see
+# ui/src/self_update.rs (WINDOWS_ASSET) and .github/workflows/release.yml.
+$assetName = "nexir-windows-x86_64.zip"
+$zipFile = Join-Path $PSScriptRoot $assetName
 if (Test-Path $zipFile) {
     Remove-Item $zipFile
 }
 
-Write-Host "[5/5] Creating zip archive: nexir-x86_64-pc-windows-msvc.zip..." -ForegroundColor Yellow
+Write-Host "[5/5] Creating zip archive: $assetName..." -ForegroundColor Yellow
 Compress-Archive -Path (Join-Path $distDir "*") -DestinationPath $zipFile
 
 # Clean up temp dist folder
 Remove-Item -Recurse -Force $distDir
 
 Write-Host "`n==================================================" -ForegroundColor Cyan
-Write-Host "Success! Nexir packaged into nexir-x86_64-pc-windows-msvc.zip" -ForegroundColor Green
+Write-Host "Success! Nexir packaged into $assetName" -ForegroundColor Green
 Write-Host "Send this zip to anyone on Windows to run Nexir!" -ForegroundColor Green
 Write-Host "==================================================" -ForegroundColor Cyan

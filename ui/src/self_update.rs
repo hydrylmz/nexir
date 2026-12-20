@@ -5,7 +5,26 @@ const REPO_OWNER: &str = "hydrylmz";
 const REPO_NAME: &str = "nexir";
 const BIN_NAME: &str = "nexir";
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
-pub const WINDOWS_ASSET: &str = "nexir-x86_64-pc-windows-msvc.zip";
+/// The one release asset name this build will accept as an update.
+///
+/// v0.1.3 changed this from `nexir-x86_64-pc-windows-msvc.zip`, deliberately and
+/// for a licence reason: in-app updates replace `nexir.exe` only, and everything
+/// up to v0.1.2 shipped a **GPL** FFmpeg build in the ZIP. A v0.1.2 install that
+/// updated in place to v0.1.3 would have kept those GPL DLLs next to a binary
+/// built against the LGPL one, so the old builds must not be able to find this
+/// release. They look for the old name, do not see it, and report "up to date";
+/// their users reinstall from the ZIP, which brings the LGPL DLLs with it.
+///
+/// Do not rename this back and do not publish an asset under the old name for
+/// v0.1.3 or later.
+///
+/// The name also has to keep containing both `windows` and `x86_64`:
+/// `self_update`'s `Release::asset_for` accepts an asset only when its name
+/// contains the configured target triple (`x86_64-pc-windows-msvc`, which this
+/// name deliberately does not) or both `std::env::consts::OS` and
+/// `std::env::consts::ARCH`. `update_asset_name_matches_what_self_update_matches`
+/// pins that.
+pub const WINDOWS_ASSET: &str = "nexir-windows-x86_64.zip";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateStatus {
@@ -257,6 +276,11 @@ where
 mod tests {
     use super::*;
 
+    /// The asset name v0.1.2 and earlier looked for. Nothing may publish under
+    /// it again: those builds replace only `nexir.exe` and would keep their GPL
+    /// FFmpeg DLLs.
+    const LEGACY_WINDOWS_ASSET: &str = "nexir-x86_64-pc-windows-msvc.zip";
+
     #[test]
     fn selection_requires_newer_semver_and_exact_asset() {
         let selected = select_update(
@@ -270,6 +294,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(selected.as_deref(), Some("0.3.0"));
+    }
+
+    #[test]
+    fn update_asset_is_not_the_legacy_name() {
+        assert_ne!(WINDOWS_ASSET, LEGACY_WINDOWS_ASSET);
+    }
+
+    /// `self_update` picks the asset in `Release::asset_for`, which accepts a name
+    /// only if it contains the configured target triple or both `OS` and `ARCH`.
+    /// `install_version` passes `WINDOWS_TARGET`, which this name does not
+    /// contain, so the second branch is what makes the download work — and it is
+    /// `std::env::consts`, not a guess, that has to appear in the name.
+    #[test]
+    fn update_asset_name_matches_what_self_update_matches() {
+        assert!(
+            WINDOWS_ASSET.contains(super::WINDOWS_TARGET)
+                || (WINDOWS_ASSET.contains(std::env::consts::OS)
+                    && WINDOWS_ASSET.contains(std::env::consts::ARCH)),
+            "`{WINDOWS_ASSET}` would not be selected by self_update for \
+             `{}`",
+            super::WINDOWS_TARGET
+        );
+    }
+
+    /// A release that still used the old asset name is invisible to this build.
+    /// That is the other half of the v0.1.2 protection: an old client looks for
+    /// the legacy name and must not find v0.1.3, while a new client must not
+    /// accept an old-style bundle.
+    #[test]
+    fn legacy_asset_name_is_ignored() {
+        assert_eq!(
+            select_update("0.1.2", [("v0.1.3", [LEGACY_WINDOWS_ASSET])]).unwrap(),
+            None
+        );
+        assert_eq!(
+            select_update("0.1.0", [("v0.1.3", [WINDOWS_ASSET])]).unwrap(),
+            Some("0.1.3".into())
+        );
     }
 
     #[test]

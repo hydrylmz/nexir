@@ -110,19 +110,86 @@ actually loaded, because an LGPL and a GPL package are both named
 `avcodec-62.dll` and a stale GPL copy sitting next to the test binary wins the
 search.
 
-### Not audited here
+### Third-party libraries built into the FFmpeg DLLs
 
-This package is an upstream `all-lgpl` build, so besides FFmpeg it statically
-links a wide set of third-party libraries — freetype, fribidi, fontconfig,
-harfbuzz, libass, opus, vorbis, theora, speex, mp3lame, soxr, openmpt, ilbc,
-modplug, tesseract, gme, dav1d, aom, vpx, webp, openjpeg, snappy, openh264,
-lensfun, jxl, shaderc, svt-av1, vvenc, sdl2, xml2, srt, ssh, openssl, zmq,
-mysofa, bluray, zlib, bz2, lzma, iconv. Their individual licences were not
-verified one by one as part of this switch. Two are worth knowing about before
-the licence posture is described in more detail than "the upstream project
-labels this archive LGPL": **LensFun** is GPLv3 upstream and **libbluray** is
-GPLv2+, both compiled into these DLLs. Nexir does not call either of them, but
-they are in the binary.
+The archive is an upstream `all-lgpl` build: besides FFmpeg itself it statically
+links the libraries below into the seven shipped DLLs. They are not separate
+DLLs — `dumpbin /dependents` on all seven shows imports only from each other and
+from Windows system DLLs (`KERNEL32`, `USER32`, `ole32`, `bcrypt`, `CRYPT32`,
+`WS2_32`, …). Each row is one vcpkg port from the archive's
+`share/ffmpeg/vcpkg_abi_info.txt`, enabled by the configure flag shown.
+
+How the licences were checked, because the archive's own SPDX file does **not**
+carry them: `share/ffmpeg/vcpkg.spdx.json` (SPDX-2.2) describes only the
+`ffmpeg` port, the `ffmpeg:x64-windows` binary and the port's source resource,
+all with `licenseConcluded: LicenseRef-vcpkg-null`, and has no per-dependency
+licence data. `share/ffmpeg/copyright` is byte-identical to `LICENSE.txt` — the
+LGPLv3 text (SHA-256 `da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768`),
+not per-library notices. The SPDX expressions below were therefore read from the
+vcpkg port manifests (`ports/<port>/vcpkg.json` on vcpkg master) and, where the
+port manifest has no `license` field, from the upstream project's own licence
+file. `ffprobe -version` re-reads the configuration from the DLLs and
+`avutil_license()` returns `LGPL version 3 or later`; the configuration contains
+`--enable-version3` and no `--enable-gpl`/`--enable-nonfree`.
+
+| Flag | Port | Licence (SPDX) |
+|---|---|---|
+| `--enable-zlib` | `zlib` | `Zlib` |
+| `--enable-bzlib` | `bzip2` | `bzip2-1.0.6` |
+| `--enable-lzma` | `liblzma` | `0BSD` |
+| `--enable-iconv` | `libiconv` | `LGPL-2.1-or-later` (vcpkg manifest has no field; port installs `COPYING.LIB` = LGPL for the library; `COPYING` = GPL applies to the `iconv` program, not the library) |
+| `--enable-libfreetype` | `freetype` | `FTL OR GPL-2.0-or-later` — dual; usable under the permissive FTL |
+| `--enable-libfribidi` | `fribidi` | `LGPL-2.1-or-later AND Unicode-3.0` |
+| `--enable-libfontconfig` | `fontconfig` | `MIT` |
+| `--enable-libharfbuzz` | `harfbuzz` | `MIT-Modern-Variant AND MIT` |
+| `--enable-libass` | `libass` | `ISC` |
+| `--enable-libopus` | `opus` | `BSD-3-Clause` |
+| `--enable-libvorbis` | `libvorbis` | `BSD-3-Clause` |
+| `--enable-libtheora` | `libtheora` | `BSD-3-Clause` (vcpkg manifest has no field; upstream `COPYING` is the BSD-3-Clause-style licence) |
+| `--enable-libspeex` | `speex` | `BSD-3-Clause` |
+| `--enable-libmp3lame` | `mp3lame` | `LGPL-2.0-only` |
+| `--enable-libsoxr` | `soxr` | `LGPL-2.1-or-later` (vcpkg manifest has no field; upstream `LICENCE` says LGPL v2.1 or later) |
+| `--enable-libopenmpt` | `libopenmpt` | `BSD-3-Clause` |
+| `--enable-libilbc` | `libilbc` | `BSD-3-Clause` |
+| `--enable-libmodplug` | `libmodplug` | Public domain (vcpkg manifest has no field; upstream `COPYING` dedicates it to the public domain) |
+| `--enable-libtesseract` | `tesseract` | `Apache-2.0` |
+| `--enable-libgme` | `libgme` | `LGPL-2.1-or-later` |
+| `--enable-libdav1d` | `dav1d` | `BSD-2-Clause AND ISC` |
+| `--enable-libaom` | `aom` | `BSD-2-Clause AND BSD-3-Clause AND MIT AND ISC` |
+| `--enable-libvpx` | `libvpx` | `BSD-3-Clause AND ISC` |
+| `--enable-libwebp` | `libwebp` | `BSD-3-Clause` |
+| `--enable-libopenjpeg` | `openjpeg` | `BSD-2-Clause` |
+| `--enable-libsnappy` | `snappy` | `BSD-3-Clause` (vcpkg manifest has no field; upstream `COPYING` is BSD-3-Clause) |
+| `--enable-libopenh264` | `openh264` | `BSD-2-Clause` |
+| `--enable-liblensfun` | `lensfun` | `LGPL-3.0` (vcpkg manifest has no field; upstream `README.md` states LGPL-3.0, and FFmpeg's `configure` lists `liblensfun` in `EXTERNAL_LIBRARY_VERSION3_LIST`, requiring `--enable-version3`; one header carries LGPL-2.0-or-later wording. **Not GPL** — an earlier revision of this file said GPLv3, which was wrong) |
+| `--enable-libjxl` | `libjxl` | `BSD-3-Clause` |
+| `--enable-libshaderc` | `shaderc` | `Apache-2.0` |
+| `--enable-libsvtav1` | `svt-av1` | `BSD-3-Clause-Clear` (vcpkg manifest has no field; upstream `LICENSE.md`) |
+| `--enable-libvvenc` | `vvenc` | `BSD-3-Clause-Clear` |
+| `--enable-sdl2` | `sdl2` | `Zlib` |
+| `--enable-libxml2` | `libxml2` | `MIT` |
+| `--enable-libsrt` | `libsrt` | `MPL-2.0 AND BSD-3-Clause AND Zlib AND Unlicense` |
+| `--enable-libssh` | `libssh` | `LGPL-2.1-only` |
+| `--enable-openssl` | `openssl` | `Apache-2.0` |
+| `--enable-libzmq` | `zeromq` | `MPL-2.0` |
+| `--enable-libmysofa` | `libmysofa` | `BSD-3-Clause` |
+| `--enable-libbluray` | `libbluray` | `LGPL-2.1-or-later` (vcpkg manifest; upstream `COPYING` is the LGPL 2.1 text. **Not GPL** — an earlier revision of this file said GPLv2+, which was wrong) |
+| `--enable-ffnvcodec` | `ffnvcodec` | `MIT` (vcpkg manifest has no field; the NVIDIA headers' own permission notice) |
+| `--enable-amf` | `amd-amf` | `MIT` |
+| `--enable-vulkan` | `vulkan` | `Apache-2.0` with some `MIT` files (vcpkg manifest has no field; Vulkan-Headers `LICENSE.md`) |
+| `--enable-opencl` | `opencl` | `Apache-2.0 AND (MIT OR WTFPL)` |
+
+**GPL-only libraries: none.** `freetype` is the only row that offers a GPL option
+and it is dual-licensed under the permissive FTL as well. The remaining copyleft
+rows are LGPL (`fribidi`, `mp3lame`, `soxr`, `libgme`, `lensfun`, `libiconv`,
+`libssh`, `libbluray`) or MPL-2.0 (`libsrt`, `zeromq`); LGPL/MPL are weak
+copyleft, not GPL. Because these LGPL/MPL components are linked statically into
+the FFmpeg DLLs rather than shipped as their own DLLs, the relinking/source
+offer for *them* (as distinct from FFmpeg itself) is a point for the legal review
+already recommended before publishing; the upstream archive provides the shared
+FFmpeg DLLs and its source reference, and the upstream `all-lgpl` build is what
+the package labels itself. Nexir does not call any of these extra libraries
+directly, but they are compiled into the DLLs it ships.
 
 ---
 
@@ -187,9 +254,13 @@ The named dependencies, with the licence each one declares:
   (MIT / Bitstream Vera), `NotoEmoji-Regular.ttf` (OFL-1.1),
   `Ubuntu-Light.ttf` (UFL-1.0) and `emoji-icon-font.ttf` (MIT) — with their
   licence texts under `fonts/` in the crate (`OFL.txt`, `UFL.txt`,
-  `Hack-Regular.txt`, `emoji-icon-font-mit-license.txt`). **Those font licence
-  texts are not currently copied into the release ZIP**; see "Open items" at the
-  end of this file.
+  `Hack-Regular.txt`, `emoji-icon-font-mit-license.txt`). The OFL-1.1 and
+  UFL-1.0 texts are vendored in [`licenses/`](licenses/) and shipped in the
+  release ZIP as `OFL-1.1.txt` and `UFL-1.0.txt`; they are byte-identical to the
+  `epaint` crate's `fonts/OFL.txt` (4,301 bytes, SHA-256
+  `6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2`) and
+  `fonts/UFL.txt` (4,769 bytes, SHA-256
+  `0cebe8aa1ba75c4fdf57946d6109ed0a8ce12ae6bb420bad4e4f302c5c147d78`).
 * `unicode-ident` and the `icu_*`/`zerovec`/`yoke` family are Unicode-3.0.
 * `webpki-roots`, used by `self_update`'s TLS, is CDLA-Permissive-2.0 (the
   Mozilla root certificate store).
@@ -259,20 +330,26 @@ never shipped, so no NVIDIA binaries are distributed with Nexir.
 
 Things a reviewer should look at before relying on this file as complete:
 
-1. **Font licence texts embedded by `epaint`.** The shipped `nexir.exe` contains
-   the four egui fonts listed in §2, two of which (Noto Emoji, Ubuntu Light) are
-   under OFL-1.1 / UFL-1.0, licences that ask for the licence text to travel with
-   the font. The texts are in the `epaint` crate (`fonts/OFL.txt`, `fonts/UFL.txt`,
-   `fonts/Hack-Regular.txt`, `fonts/emoji-icon-font-mit-license.txt`) and are
-   **not** copied into `LICENSE.txt` or this file today. Vendoring them next to
-   this file and into the ZIP is a small, recommended follow-up.
-2. **FFmpeg's bundled third-party libraries.** §1 says this at length: the
-   upstream archive is an `all-lgpl` build that also compiles in LensFun (GPLv3
-   upstream) and libbluray (GPLv2+) alongside ~35 permissive libraries. The
-   upstream project labels the package LGPL and Nexir does not call those two
-   libraries, but the shipped DLLs contain them and their licences have not been
-   reviewed individually here.
-3. **Published `v0.1.1` and `v0.1.2` assets** still contain the GPL FFmpeg build
-   and no licence files. Whether to leave, replace or annotate them is the
-   owner's decision; the in-app updater is covered separately.
+1. **Font licence texts.** Done: `OFL-1.1.txt` and `UFL-1.0.txt` are vendored in
+   `licenses/`, listed in §2, and copied into the ZIP by both
+   `.github/workflows/release.yml` and `package_windows.ps1`. The other two
+   `epaint` fonts (Hack, emoji-icon-font) are MIT, covered by the crate's own
+   licence. The OFL/UFL texts are shipped as standalone files rather than
+   appended to this file.
+2. **FFmpeg's bundled third-party libraries.** Audited in §1: every port listed
+   in the archive's `vcpkg_abi_info.txt` has its SPDX licence recorded, and
+   **no GPL-only library is enabled** (LensFun is LGPL-3.0, libbluray is
+   LGPL-2.1-or-later; an earlier revision wrongly called them GPL). The archive's
+   `vcpkg.spdx.json` carries no per-dependency licence data and `copyright` is
+   only the LGPLv3 text, so the table comes from vcpkg port manifests and
+   upstream licence files. Open point for legal review: the LGPL/MPL components
+   are statically linked inside the FFmpeg DLLs, so relinking/source obligations
+   for those components should be confirmed. `soxr`'s vcpkg manifest has no
+   licence field; its licence is taken from upstream `LICENCE`.
+3. **Published `v0.1.1` and `v0.1.2` assets** are left untouched and still
+   contain the GPL FFmpeg build and no licence files. The v0.1.3 release text
+   tells their users to download the new ZIP, and the asset was renamed
+   (`nexir-windows-x86_64.zip`) so pre-0.1.3 in-app updaters — which match the
+   exact old name — report "up to date" instead of updating only `nexir.exe`
+   while keeping the GPL DLLs.
 4. **This file is engineering documentation, not legal advice.**
