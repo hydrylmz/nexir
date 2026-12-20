@@ -7,7 +7,9 @@ on:
   # Builds and packages exactly what a tag would build, then stops. It cannot
   # publish: the publish step only runs for `push`, and a dispatch run has no tag
   # to publish against. Use it to prove the pinned FFmpeg archive, the LGPL scan
-  # and the ZIP contents are still right before cutting a release.
+  # and the ZIP contents are still right before cutting a release. The ZIP is
+  # uploaded as a run artifact (3 days) so acceptance testing runs on the CI
+  # bytes: `gh run download <run-id> -n nexir-windows-x86_64-dryrun`.
   workflow_dispatch:
 
 permissions:
@@ -169,6 +171,17 @@ jobs:
           } finally {
             $archive.Dispose()
           }
+
+      - name: Upload the dry-run asset
+        # Dispatch only. A tag run publishes the same bytes as a release asset,
+        # and short retention keeps a throwaway bundle from outliving the run.
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nexir-windows-x86_64-dryrun
+          path: ${{ env.RELEASE_ASSET }}
+          retention-days: 3
+          if-no-files-found: error
 
       - name: Publish GitHub release
         if: github.event_name == 'push'
