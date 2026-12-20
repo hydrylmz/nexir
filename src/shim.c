@@ -5,6 +5,7 @@
 #include <libavutil/channel_layout.h>
 #include <libavutil/pixfmt.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/mastering_display_metadata.h>
 
 int get_av_pix_fmt_rgbaf16le() {
@@ -39,16 +40,66 @@ void avcodec_ctx_set_sample_rate(AVCodecContext* ctx, int sr) { ctx->sample_rate
 void avcodec_ctx_set_ch_layout(AVCodecContext* ctx, uint64_t ch_mask) { av_channel_layout_from_mask(&ctx->ch_layout, ch_mask); }
 void avcodec_ctx_set_sample_fmt(AVCodecContext* ctx, int fmt) { ctx->sample_fmt = fmt; }
 void avcodec_set_hw_device_ctx(AVCodecContext* ctx, AVBufferRef* hw) { ctx->hw_device_ctx = hw; }
-void avcodec_set_thread_count(AVCodecContext* ctx, int c) { ctx->thread_count = c; }
 
-static enum AVPixelFormat default_get_hw_format(AVCodecContext *ctx, const enum AVPixelFormat *fmt) {
-    (void)ctx;
-    for (const enum AVPixelFormat *p = fmt; *p != -1; p++) {
-        if (*p == AV_PIX_FMT_CUDA || *p == AV_PIX_FMT_D3D11 || *p == AV_PIX_FMT_D3D11VA_VLD || *p == AV_PIX_FMT_NV12) {
-            return *p;
+/* Whether `codec` can actually decode with an `AVHWDeviceType` of
+ * `device_type` when handed `hw_device_ctx` (IHW_DEVICE_CTX).
+ *
+ * Creating a CUDA device succeeds on any NVIDIA host, but a codec without a
+ * CUDA hw_config (e.g. the native H.264 decoder in an LGPL FFmpeg build, where
+ * cuvid is unavailable) silently decodes in software while the caller still
+ * believes hardware is attached.  The decoder then asks
+ * av_hwframe_transfer_data to download a frame that is already in system
+ * memory, fails with EINVAL, and drops every frame.  Probe only what the codec
+ * advertises. */
+int avcodec_supports_hw_device(const AVCodec* codec, int device_type) {
+    for (int i = 0;; i++) {
+        const AVCodecHWConfig* config = avcodec_get_hw_config(codec, i);
+        if (!config) break;
+        if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) &&
+            config->device_type == device_type) {
+            return 1;
         }
     }
-    return fmt[0];
+    return 0;
+}
+void avcodec_set_thread_count(AVCodecContext* ctx, int c) { ctx->thread_count = c; }
+/* Read it back after `avcodec_open2`, which replaces a requested 0 with the count
+ * it actually picked. Software decode on one thread is the stutter, so a test has
+ * to be able to ask rather than assume the request survived. */
+int avcodec_ctx_get_thread_count(AVCodecContext* ctx) { return ctx->thread_count; }
+
+/* Pick the pixel format to decode into, from the list the decoder offers.
+ *
+ * It has to be a format the ATTACHED device produces. The previous version
+ * returned the first of {CUDA, D3D11, D3D11VA_VLD, NV12} it saw, so a decoder
+ * that offered a D3D11 surface while a CUDA device was attached (or the
+ * reverse) negotiated a surface its device could not fill. FFmpeg then logged
+ * "Device type X expected for hardware decoding, but got Y", decoded in
+ * software, and the caller — which had recorded the attached device type —
+ * failed every `av_hwframe_transfer_data` with EINVAL. That is how an imported
+ * clip ended up grey.
+ *
+ * So: read the device type off `ctx->hw_device_ctx`, and take the first offered
+ * format the codec advertises as a HW_DEVICE_CTX config for THAT type. If the
+ * list holds none, return AV_PIX_FMT_NONE and let `avcodec_open2`/the first
+ * decode report it; quietly returning a software format here would put the
+ * caller back in the "hardware is attached but nothing is hardware" state. */
+static enum AVPixelFormat default_get_hw_format(AVCodecContext *ctx, const enum AVPixelFormat *fmt) {
+    enum AVHWDeviceType want = AV_HWDEVICE_TYPE_NONE;
+    if (ctx->hw_device_ctx) {
+        const AVHWDeviceContext* dev = (const AVHWDeviceContext*)ctx->hw_device_ctx->data;
+        want = dev->type;
+    }
+    for (int i = 0;; i++) {
+        const AVCodecHWConfig* config = avcodec_get_hw_config(ctx->codec, i);
+        if (!config) break;
+        if (!(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) continue;
+        if (want != AV_HWDEVICE_TYPE_NONE && config->device_type != want) continue;
+        for (const enum AVPixelFormat *p = fmt; *p != AV_PIX_FMT_NONE; p++) {
+            if (*p == config->pix_fmt) return *p;
+        }
+    }
+    return AV_PIX_FMT_NONE;
 }
 
 void avcodec_enable_hw_get_format(AVCodecContext* ctx) {

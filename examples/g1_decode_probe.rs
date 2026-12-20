@@ -134,6 +134,18 @@ fn time_interop_path(
     let mut decoder =
         Decoder::open(&stream, stream.codecpar, true).map_err(|e| format!("{e:?}"))?;
 
+    // The interop branch of `emit_frame` returns before touching `dst`, which is
+    // what makes the 1-byte buffer below a valid probe. It only runs for a CUDA
+    // decoder: with software decode the CPU branch writes into `dst` and the
+    // 1-byte slice turns an ordinary frame into an "Invalid argument" error.
+    if decoder.hw_type() != nexir::io::ffi::hw_accel::HwDeviceType::Cuda {
+        return Err(format!(
+            "skipped — no CUDA decoder attached (hw_type={:?}); this codec has no \
+             CUDA hw_config in this FFmpeg build",
+            decoder.hw_type()
+        ));
+    }
+
     let target = DecodeInteropTarget::new(
         std::sync::Arc::clone(cuda_ctx),
         device,

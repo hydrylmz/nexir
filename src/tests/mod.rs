@@ -21,6 +21,7 @@ pub mod export_validation;
 /// P2.3 — the fused colour-correction/LUT/chroma-key pass against the three nodes it
 /// replaces. Needs a GPU and nothing else: no CUDA, no NVENC, no files.
 pub mod fused_grade;
+pub mod hw_decode_negotiation;
 pub mod interop_correctness;
 pub mod media_compat;
 pub mod nv12_encode;

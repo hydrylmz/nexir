@@ -94,15 +94,17 @@ is used by Nexir, but the list is the honest price of the switch:
 |---|---|
 | `libx264`, `libx264rgb`, `libx265`, `libxvid`, `libxavs2`, `libkvazaar`, `librav1e`, `libopencore_amr*`, `libtwolame` | The intended change: no GPL encoders. Nexir's H.264/HEVC path is NVENC/AMF, and its ProRes/VP9 encoders are FFmpeg-native, so nothing that used to work stops working. |
 | every `*_qsv` encoder and decoder (`h264_qsv`, `hevc_qsv`, `av1_qsv`, `vp9_qsv`, …) | Built without `--enable-libvpl`. **Intel QSV export is therefore not available with the pinned archive**, even though `VideoEncoder::open` still lists `h264_qsv`/`hevc_qsv` as candidates — the lookup returns null and the next candidate is tried. |
-| every `*_cuvid` decoder (`h264_cuvid`, `hevc_cuvid`, `av1_cuvid`, …) | Built without `--enable-cuvid`. No effect: Nexir decodes through the generic `AVHWDeviceContext` API, which needs the wrapper decoders for nothing, and the NVDEC interop tests still pass against this build. |
+| every `*_cuvid` decoder (`h264_cuvid`, `hevc_cuvid`, `av1_cuvid`, …) | Built without `--enable-cuvid`, and `--enable-cuvid` is GPL so it never appears in an LGPL build. **This does remove hardware video decode from the shipped product.** The generic `AVHWDeviceContext` route does not replace it: with no CUDA hw_config the native decoders fall back to software internally, so `Decoder::hw_type` used to report `Cuda` while the frames were in system memory, and `av_hwframe_transfer_data` then failed with EINVAL on every frame (grey preview, stuttering playback). `probe_hardware_device` now consults `avcodec_get_hw_config` and attaches nothing the codec cannot use; import decode is CPU decode. Recovering NVDEC in a licence-clean way means D3D11VA/D3D12VA, not cuvid. |
 | every `*_vaapi` encoder/decoder, `h264_d3d12va`, `av1_d3d12va` | Linux/VAAPI is out of scope, and the D3D12VA encoders were never used. |
 | muxers `chromaprint`, `pdv`; demuxers `avisynth`, `dvdvideo`, `hxvs`, `jpegxs_pipe`, `webp_anim`; protocol `rist` | None is reachable from Nexir's import or export paths. |
-| decoders `libaribb24`/`libaribcaption` (teletext), assorted game `adpcm_*`, `ahx`, `libdavs2`, `libuavs3d`, `libzvbi_teletextdec` | Niche sources; the media-compatibility matrix test still passes unchanged. |
+| decoders `libaribb24`/`libaribcaption` (teletext), assorted game `adpcm_*`, `ahx`, `libdavs2`, `libuavs3d`, `libzvbi_teletextdec` | Niche sources. Note that the media-compatibility matrix no longer exercises H.264/HEVC against this build: its fixtures are encoded with `libx264`/`libx265`, so those rows print a skip (5 of 9 rows ran on 2026-12-20). |
 
 `libilbc` and `libspeex` are present here and were absent from the GPL build, and
 `h264_vulkan`/`hevc_vulkan`/`hevc_d3d12va`/`av1_mf` join the hardware encoders.
-`libvpx` (VP9), `libaom`/`libsvtav1` (AV1), `libopenh264`, NVENC, AMF, MediaFoundation,
-D3D11VA/D3D12VA and the CUDA/NVDEC plumbing are all still there.
+`libvpx` (VP9), `libaom`/`libsvtav1` (AV1), `libopenh264`, NVENC, AMF, MediaFoundation
+and Vulkan are still there. D3D11VA/D3D12VA decode exists in the libraries but is
+not wired into Nexir's decode path, and NVDEC decode is not available in this
+build at all (see the table above).
 
 `io::ffi::avutil::tests::the_loaded_ffmpeg_build_is_the_lgpl_one` asserts this at
 test time by reading `av_version_configuration()` out of the library that is

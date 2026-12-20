@@ -22,15 +22,29 @@ pub enum HwDeviceType {
 }
 
 impl HwDeviceType {
-    /// FFmpeg AV_HWDEVICE_TYPE_* integer value for this type.
+    /// FFmpeg `AV_HWDEVICE_TYPE_*` integer value for this type, resolved by name.
+    ///
+    /// The enum is not a stable ABI and these names used to be hardcoded wrong:
+    /// `D3D11Va` was 11 (which is `VULKAN`) and `D3D12Va` was 13 (which is
+    /// `AMF`), while the real values are 7 and 12.  It went unnoticed because
+    /// CUDA was always first in the preference list on Windows; the moment a
+    /// codec could not use CUDA, "D3D11VA" created a Vulkan device and FFmpeg
+    /// failed with `Device type d3d11va expected for hardware decoding, but got
+    /// vulkan`.  Look the name up in the linked libavutil instead of guessing.
     pub fn ffi_value(self) -> i32 {
-        match self {
-            HwDeviceType::Cuda => 2,
-            HwDeviceType::D3D11Va => 11,
-            HwDeviceType::D3D12Va => 13,
-            HwDeviceType::VideoToolbox => 9,
-            HwDeviceType::Vaapi => 6,
-            HwDeviceType::None => 0,
+        let name: &[u8] = match self {
+            HwDeviceType::Cuda => b"cuda\0",
+            HwDeviceType::D3D11Va => b"d3d11va\0",
+            HwDeviceType::D3D12Va => b"d3d12va\0",
+            HwDeviceType::VideoToolbox => b"videotoolbox\0",
+            HwDeviceType::Vaapi => b"vaapi\0",
+            HwDeviceType::None => return 0,
+        };
+        let ty = unsafe { av_hwdevice_find_type_by_name(name.as_ptr() as *const std::ffi::c_char) };
+        if ty < 0 {
+            0
+        } else {
+            ty
         }
     }
 
@@ -78,6 +92,13 @@ unsafe extern "C" {
         flags: std::ffi::c_int,
     ) -> std::ffi::c_int;
 
+    /// Look up an `AVHWDeviceType` by its FFmpeg name ("cuda", "d3d11va", ...).
+    /// Returns the enum value or a negative AVERROR.
+    pub fn av_hwdevice_find_type_by_name(name: *const std::ffi::c_char) -> std::ffi::c_int;
+
+    /// Canonical FFmpeg name for an `AVHWDeviceType`, or NULL if it is invalid.
+    pub fn av_hwdevice_get_type_name(device_type: std::ffi::c_int) -> *const std::ffi::c_char;
+
     /// Transfer a hardware frame to a software frame.
     /// `dst` must be a pre-allocated software `AVFrame`.
     pub fn av_hwframe_transfer_data(
@@ -90,18 +111,33 @@ unsafe extern "C" {
     pub fn av_buffer_unref(buf: *mut *mut AVBufferRef);
 }
 
-/// Probe hardware device types in preference order and return the first that works.
+/// Probe hardware device types in preference order and return the first that
+/// both works on this host and is advertised by `codec`.
 ///
 /// Returns `Ok(Some((type, ctx)))` if a hardware device was successfully created,
-/// `Ok(None)` if all types failed (software fallback), or `Err` on a hard failure.
-pub fn probe_hardware_device() -> Result<Option<(HwDeviceType, *mut AVBufferRef)>, HwAccelError> {
+/// `Ok(None)` if all types failed or none is supported by the codec (software
+/// fallback), or `Err` on a hard failure.
+///
+/// The codec filter is not optional: creating a CUDA device succeeds on any
+/// NVIDIA host, but the native H.264 decoder in the LGPL FFmpeg build has no
+/// CUDA hw_config (cuvid is GPL).  Attaching it anyway makes FFmpeg decode in
+/// software while the caller believes hardware is active; `emit_frame` then
+/// calls `av_hwframe_transfer_data` on a system-memory frame, gets EINVAL and
+/// drops every frame.
+pub fn probe_hardware_device(
+    codec: *const super::avcodec::AVCodec,
+) -> Result<Option<(HwDeviceType, *mut AVBufferRef)>, HwAccelError> {
+    use super::avcodec::avcodec_supports_hw_device;
+
     // Step 1 — Build platform-specific preference list
+    //
+    // Only CUDA, on purpose. The rest of the pipeline is built for it: the interop
+    // decode path imports CUDA device memory, and `HwDeviceType::Cuda` is the only
+    // value `InteropDecode` accepts. D3D11VA/D3D12VA sit behind their own enum
+    // values and would need a hardware-frame bridge before they can feed the graph;
+    // they are handled as a separate, measured change, not as a fallback here.
     #[cfg(target_os = "windows")]
-    let preferred: &[HwDeviceType] = &[
-        HwDeviceType::Cuda,
-        HwDeviceType::D3D11Va,
-        HwDeviceType::D3D12Va,
-    ];
+    let preferred: &[HwDeviceType] = &[HwDeviceType::Cuda];
     #[cfg(target_os = "macos")]
     let preferred: &[HwDeviceType] = &[HwDeviceType::VideoToolbox];
     #[cfg(target_os = "linux")]
@@ -109,8 +145,11 @@ pub fn probe_hardware_device() -> Result<Option<(HwDeviceType, *mut AVBufferRef)
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     let preferred: &[HwDeviceType] = &[];
 
-    // Step 2 — Try each type in order
+    // Step 2 — Try each type in order, skipping types the codec cannot use
     for &hw_type in preferred {
+        if unsafe { avcodec_supports_hw_device(codec, hw_type.ffi_value()) } == 0 {
+            continue;
+        }
         let mut ctx: *mut AVBufferRef = std::ptr::null_mut();
         let ret = unsafe {
             av_hwdevice_ctx_create(

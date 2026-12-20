@@ -71,8 +71,15 @@ Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC test
   `VideoCodec::requires_hardware_encoder`. A missing GPU encoder must stay an early
   `EncodeError::HardwareEncoderRequired` with readable `Display` text, not a
   silent CPU encode. Intel QSV is probed but the pinned archive lacks `libvpl`, and
-  the `*_cuvid` wrapper decoders are absent too - NVDEC works through the generic
-  `AVHWDeviceContext` path, so do not add `h264_cuvid`-style lookups.
+  the `*_cuvid` wrapper decoders are absent too. **There is no hardware video
+  decode in the shipped build.** `--enable-cuvid` is GPL, so the LGPL archive has
+  no CUDA hwaccel for the native decoders: attaching a CUDA device makes FFmpeg
+  decode in software and `Decoder::hw_type()` would lie about it.
+  `probe_hardware_device` therefore asks the codec (`avcodec_get_hw_config`)
+  before attaching, and video imports decode on the CPU. Do not "restore" NVDEC
+  by re-attaching the CUDA device, and do not add `h264_cuvid`-style lookups; the
+  licence-clean route is D3D11VA/D3D12VA (measured: `-hwaccel d3d11va` decodes at
+  19.8x on the pinned build), which needs a hardware-frame bridge.
 - FFmpeg development libraries default to `C:/ffmpeg`; override with `VE_FFMPEG_LIB_DIR`.
 - `nvcuda.dll` (the CUDA driver DLL the NVIDIA driver installs) and
   `nvEncodeAPI64.dll` are delay-loaded for optional NVIDIA support. Keep the

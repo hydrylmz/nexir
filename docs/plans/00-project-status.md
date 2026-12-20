@@ -447,8 +447,10 @@ this is on branch `release/0.1.3`, uncommitted at the time of writing.
     lookup "returns null" was wrong: the LGPL archive bundles OpenH264.
   - All `*_qsv` encoders/decoders and `*_cuvid` decoders are **gone** (built
     without `--enable-libvpl` / `--enable-cuvid`). Intel QSV export is therefore
-    unavailable in the pinned build; NVENC, AMF, NVDEC (via the generic
-    `AVHWDeviceContext` path), D3D11VA/D3D12VA, Vulkan, libvpx (VP9), libaom /
+    unavailable in the pinned build, and NVDEC decode is unavailable too — the
+    2026-12-20 correction below supersedes the earlier "via the generic
+    `AVHWDeviceContext` path" note. NVENC, AMF, D3D11VA/D3D12VA (in the
+    libraries; not wired into Nexir's decode path), Vulkan, libvpx (VP9), libaom /
     libsvtav1 (AV1) and ProRes are present.
   - Dropped relative to GPL: `libx264*`, `libx265`, `libkvazaar`, `librav1e`,
     `libxvid`, all `*_vaapi`, `h264_d3d12va`, `av1_d3d12va`, muxers
@@ -489,7 +491,12 @@ this is on branch `release/0.1.3`, uncommitted at the time of writing.
   `media_compatibility_matrix_imports_decodes_and_seeks`,
   `decode_interop_matches_cpu_path`, `export_interop_decodable_and_faster`,
   `the_loaded_ffmpeg_build_is_the_lgpl_one`, and the new
-  `export::video_encoder::tests::*`.
+  `export::video_encoder::tests::*`. **Correction 2026-12-20:**
+  `decode_interop_matches_cpu_path` and `export_interop_decodable_and_faster` were
+  not actually exercised in that run — both early-return when `VE_TEST_FILE` /
+  `VE_TEST_FILE_4K` is unset (the latter is a stub regardless), and the compat
+  matrix silently skipped 4 of 9 rows because the LGPL build has no `libx264`/
+  `libx265`. See the 2026-12-20 decode-negotiation checkpoint.
 - **ZIP rehearsal.** `package_windows.ps1` exit 0, ZIP
   `nexir-x86_64-pc-windows-msvc.zip` (53,408,452 bytes) with 12 entries: `nexir.exe`,
   seven DLLs, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`,
@@ -517,6 +524,63 @@ this is on branch `release/0.1.3`, uncommitted at the time of writing.
   Legal review of the LGPL/MPL static-library relinking point remains
   recommended (`THIRD_PARTY_NOTICES.md` §1 and §6).
 
+## Checkpoint - 2026-12-20 (imported video was grey and stuttering)
+
+Reported by the owner after the LGPL switch: importing `sonn.mp4` /
+`04.10.2026_18.50.41_REC.mp4` showed a grey Player frame, audio was fine, and
+starting playback stuttered. The log carried
+`Device type d3d11va expected for hardware decoding, but got cuda.` plus
+`Failed setup for format d3d11va_vld` on every frame and
+`HwTransfer("Import(\"invalid argument\")")` per source.
+
+- **Root cause (measured, not inferred).** `--enable-cuvid` is GPL, so the pinned
+  LGPL archive has no CUDA hwaccel for the native decoders — `ffmpeg -decoders`
+  lists ten `*_cuvid` entries in the GPL backup build and none in `C:\ffmpeg`.
+  `probe_hardware_device` still created a CUDA device successfully and
+  `Decoder::open` attached it, so FFmpeg negotiated software NV12 while
+  `Decoder::hw_type` reported `Cuda`. `emit_frame` then called
+  `av_hwframe_transfer_data` on a system-memory frame and every frame failed with
+  EINVAL; `IoLayer::decode_blocking` swallowed the error in `.ok()`, so nothing
+  reached the frame cache (grey) and the upload node was suppressed as if the clip
+  were interop. The stutter had a second, independent cause: `hw_type != None`
+  skipped `avcodec_set_thread_count(ctx, 0)`, so the software decode ran single
+  threaded on top of the per-frame negotiation failure.
+- **A/B evidence.** `examples/g1_decode_probe` (same code path as production:
+  `Decoder::open(.., true)` then `decode_into(.., None)`) on `sonn.mp4`, one
+  binary, DLLs swapped: LGPL `CPU round-trip FAILED — HwTransfer("Invalid
+  argument")`; GPL backup `1.09 ms/frame` CPU and `0.62 ms/frame` interop. After
+  the fix, on LGPL: `0.21 ms/frame`, no `Attached hardware decoder` line, and the
+  interop arm reports `skipped — no CUDA decoder attached (hw_type=None)`.
+- **Fix.** `probe_hardware_device(codec)` now skips any device type the codec does
+  not advertise as a `HW_DEVICE_CTX` hw_config, via a new
+  `avcodec_supports_hw_device()` shim over `avcodec_get_hw_config`. Because only
+  CUDA feeds the interop path, the Windows preference list is CUDA alone:
+  D3D11VA/D3D12VA stay out until a hardware-frame bridge exists, rather than
+  silently becoming a third decode path. A second latent bug was fixed in the same
+  place: `HwDeviceType::ffi_value()` hardcoded `D3D11Va = 11` and `D3D12Va = 13`,
+  which in this FFmpeg are `VULKAN` and `AMF` (the real values are 7 and 12);
+  values are now resolved by name through `av_hwdevice_find_type_by_name`. It was
+  invisible only because CUDA always won the preference order.
+- **New tests** (`src/tests/hw_decode_negotiation.rs`):
+  `probed_device_is_always_one_the_codec_advertises`,
+  `hw_device_type_values_round_trip_through_libavutil`, and
+  `decoder_without_a_usable_hwaccel_still_decodes_frames_with_threads` (encodes an
+  H.264 fixture with `libopenh264`, which the LGPL build does ship, decodes it
+  through the production CPU path and asserts frames arrive and the software
+  decode is threaded). Verified to fail on the unfixed code: the first reports
+  `H.264: probe chose Cuda, but the codec does not advertise a HW_DEVICE_CTX
+  config for it`, the third `decode_into failed with hw_type=Cuda: HwTransfer("Invalid argument")`.
+- **Test-gap follow-ups still open.** The compat matrix still cannot encode its
+  H.264/HEVC rows on the LGPL build (`libx264`), and the CUDA interop tests remain
+  env-gated and therefore unevidenced on the shipped build.
+- **Verification.** `cargo fmt --all -- --check` exit 0; `cargo test --workspace`:
+  nexir lib **435** passed (+3), `audio_dsp_bench` 3, `bench` 4, `ui` 19, doc-tests
+  0 -> **461 passed, 0 failed, 0 ignored**. NVENC/CUDA regression check against the
+  GPL backup DLLs: `CPU round-trip 0.85 ms/frame`, `GPU interop 0.65 ms/frame`,
+  unchanged. Not run: the live GUI on the owner's machine (the reported symptom is
+  fixed at the decode layer and measured there, but the desktop acceptance pass was
+  not re-executed), CI, publishing.
+
 ## Open issues
 
 Recorded 2026-12-17 unless dated otherwise. None of these is fixed. Recorded so they are not
@@ -537,7 +601,10 @@ carried as resolved.
   D3D11 texture for that container's geometry, which is a hypothesis and not a
   finding: it needs the file, and the file is not on this machine. The latch also
   hides the per-frame evidence, so a diagnosis needs the latch temporarily
-  lifted.
+  lifted. **2026-12-20:** the identical error reproduced on plain MP4s after the
+  LGPL switch, but that turned out to be a different root cause - a CUDA device
+  attached to a codec with no CUDA hw_config (see the decode-negotiation
+  checkpoint) - so this AVI item stays open and is not the same bug.
 - **OPEN - a mid-stream decode stall now freezes the playhead.** Deliberate, and
   a consequence of counting only frames the callback actually read: previously
   the stall slipped the playhead forward by the stall and left a permanent offset.

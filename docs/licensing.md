@@ -147,9 +147,20 @@ What it breaks — checked against the code, not assumed:
    shipped DLLs (the GPL build on the developer machine had them). `VideoEncoder::open`
    still lists the QSV names; the lookup returns null and the next candidate is
    tried, so nothing crashes — but the practical hardware set is NVENC and AMF.
-   NVDEC decode is unaffected because Nexir uses the generic `AVHWDeviceContext`
-   API, and `decode_interop_matches_cpu_path` / `export_interop_decodable_and_faster`
-   pass against the LGPL DLLs.
+   **NVDEC decode is not available in the LGPL build** (corrected 2026-12-20):
+   `--enable-cuvid` is GPL, and the native decoders have no CUDA hw_config without
+   it. The generic `AVHWDeviceContext` route does not replace it — attaching a CUDA
+   device to the native H.264 decoder made FFmpeg decode in software while
+   `Decoder::hw_type` reported `Cuda`, and `av_hwframe_transfer_data` then failed
+   with EINVAL on every frame (grey preview, stuttering single-threaded decode).
+   `probe_hardware_device` now attaches a device only if the codec advertises it
+   (`avcodec_get_hw_config`, `HW_DEVICE_CTX`), so import decode runs on threaded
+   CPU decode. `decode_interop_matches_cpu_path` / `export_interop_decodable_and_faster`
+   "passed" only because both are gated on `VE_TEST_FILE` / `VE_TEST_FILE_4K` and
+   neither variable was set; the NVDEC interop path is not exercised against this
+   build. A licence-clean GPU decode path is D3D11VA/D3D12VA (measured with the
+   pinned CLI: `-hwaccel d3d11va` 60 frames 0 errors, 19.8x) and needs a
+   hardware-frame bridge into the render graph — tracked as separate work.
 4. **Unaffected:** decode (FFmpeg's own decoders are LGPL), ProRes via
    `prores_aw` (native), VP9 via `libvpx-vp9` (BSD-style), AAC/Opus/MP3 via
    native or LGPL encoders. Nexir never calls `libavfilter` — no `avfilter`,

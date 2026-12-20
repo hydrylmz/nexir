@@ -47,7 +47,7 @@ texture. Projects save to `.nexp` (JSON, `format_version: 1`) through native
 Decode and render:
 
 ```
-FFmpeg demux → decode (NVDEC when available) → YUV upload
+FFmpeg demux → decode (CPU — the shipped LGPL FFmpeg build has no cuvid) → YUV upload
   → YuvToRgbNode → per-clip effects → CompositeNode → tone map
   → RGBA16Float FINAL_COLOR
 ```

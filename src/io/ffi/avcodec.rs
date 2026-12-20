@@ -91,8 +91,20 @@ extern "C" {
         device_ctx: *mut super::avutil::AVBufferRef,
     );
 
+    /// Whether `codec` has a `HW_DEVICE_CTX` hw_config for `device_type`.
+    /// Without one, attaching that device makes the decoder silently use
+    /// software frames while `Decoder::hw_type` claims hardware.
+    pub fn avcodec_supports_hw_device(
+        codec: *const AVCodec,
+        device_type: std::ffi::c_int,
+    ) -> std::ffi::c_int;
+
     /// Set decoder thread count. 0 = let FFmpeg choose (= num_cpus).
     pub fn avcodec_set_thread_count(avctx: *mut AVCodecContext, count: std::ffi::c_int);
+
+    /// Read the thread count back. `avcodec_open2` replaces a requested 0 with the
+    /// count it chose, so this is the only way to check the decode is threaded.
+    pub fn avcodec_ctx_get_thread_count(ctx: *const AVCodecContext) -> std::ffi::c_int;
     pub fn avcodec_enable_hw_get_format(avctx: *mut AVCodecContext);
     pub fn avcodec_ctx_get_sample_rate(ctx: *const AVCodecContext) -> std::ffi::c_int;
     pub fn avcodec_ctx_get_channels(ctx: *const AVCodecContext) -> std::ffi::c_int;

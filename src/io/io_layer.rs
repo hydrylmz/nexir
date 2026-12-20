@@ -364,6 +364,9 @@ impl IoLayer {
         // is ever used, so an undecoded slot never reaches the cache.
         let mut final_meta = crate::timeline::source::DecodedFrameMeta::default();
         let mut decoded_anything = false;
+        // First `decode_into` failure of this request, kept so the `!decoded_anything`
+        // arm below can say *why* nothing arrived instead of returning grey.
+        let mut first_decode_error: Option<String> = None;
         let _decoded_pts = {
             let mut dec = decoder_arc.lock().unwrap();
             let mut dem = demuxer_arc.lock().unwrap();
@@ -381,13 +384,25 @@ impl IoLayer {
                         }
                     };
                     let pkt_pts = pkt.pts;
-                    if let Some(frame) = dec.decode_into(&pkt, mapped, None).ok().flatten() {
-                        let eff_pts = if frame.pts == 0 { pkt_pts } else { frame.pts };
-                        if eff_pts >= target_stream_pts {
-                            found_pts = eff_pts;
-                            final_meta = frame.meta;
-                            decoded_anything = true;
-                            break;
+                    match dec.decode_into(&pkt, mapped, None) {
+                        Ok(Some(frame)) => {
+                            let eff_pts = if frame.pts == 0 { pkt_pts } else { frame.pts };
+                            if eff_pts >= target_stream_pts {
+                                found_pts = eff_pts;
+                                final_meta = frame.meta;
+                                decoded_anything = true;
+                                break;
+                            }
+                        }
+                        Ok(None) => {}
+                        // Keep decoding (a failed frame does not mean the next one
+                        // fails), but remember why: a decoder that fails every
+                        // frame used to disappear into `.ok()` and reach the screen
+                        // as a grey preview with no error in the log.
+                        Err(e) => {
+                            if first_decode_error.is_none() {
+                                first_decode_error = Some(format!("{e:?}"));
+                            }
                         }
                     }
                 }
@@ -444,6 +459,13 @@ impl IoLayer {
         };
 
         if !decoded_anything {
+            if let Some(err) = &first_decode_error {
+                log::warn!(
+                    "[io] source {} produced no frame for pts {pts}: every decode attempt \
+                     failed, first error: {err}",
+                    source_id.index()
+                );
+            }
             self.pool.release(slot);
             if let Some(prev) = self.last_decoded_pts.get(&source_id).map(|v| *v) {
                 if let Some(cached) = self.cache.touch(source_id, prev) {
