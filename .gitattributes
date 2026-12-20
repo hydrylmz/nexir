@@ -1,0 +1,13 @@
+# Text files that ship inside the Windows release ZIP must be byte-identical
+# whether the archive was built by package_windows.ps1 or by the Windows runner
+# in .github/workflows/release.yml. With core.autocrlf=true the same blob can
+# land as LF locally and CRLF in CI, which changes the file sizes and makes the
+# two archive hashes incomparable. Pin the checked-out bytes to LF.
+#
+# Scoped to the files that go into the ZIP on purpose: the rest of the
+# repository is stored with CRLF and renormalizing it is not this change's job.
+LICENSE                text eol=lf
+LICENSE.txt            text eol=lf
+THIRD_PARTY_NOTICES.md text eol=lf
+README.txt             text eol=lf
+licenses/*.txt         text eol=lf
