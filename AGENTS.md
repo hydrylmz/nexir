@@ -13,13 +13,15 @@ Nexir is a Rust GPU video editor. The workspace contains the `nexir` engine libr
 ## Commands
 
 ```text
-cargo build
-cargo test
+cargo build --workspace
+cargo test --workspace
 cargo test -p nexir --lib
 cargo test -p nexir --lib audio::effects
 cargo test -p ui
 cargo run -p ui
 ```
+
+The workspace root is a package, so its default member is `nexir` only: a bare `cargo build` or `cargo test` there never compiles or tests `ui`. Pass `--workspace` or `-p ui` when the application must be covered.
 
 Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC tests may skip when hardware is unavailable. Report skips and environment failures separately from passes.
 
@@ -56,8 +58,34 @@ Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC test
 
 ## Windows Dependencies
 
+- **FFmpeg must be an LGPL shared build**, on a developer machine and in CI. The
+  pinned archive is named in `.github/workflows/release.yml` and documented in
+  `THIRD_PARTY_NOTICES.md`; `package_windows.ps1`, that workflow, and the
+  `io::ffi::avutil::tests::the_loaded_ffmpeg_build_is_the_lgpl_one` test all
+  refuse a GPL build, because Nexir ships "All rights reserved" and a GPL
+  `avcodec` would put a GPL obligation on the whole bundle. Do not "fix" a GPL
+  failure by relaxing those checks; replace `C:/ffmpeg` instead.
+- **H.264 and HEVC export requires a hardware encoder (NVENC or AMF).** There is
+  no software fallback on purpose: the linked build has no `libx264`/`libx265`, and
+  the `libopenh264` encoder it does have is declined by
+  `VideoCodec::requires_hardware_encoder`. A missing GPU encoder must stay an early
+  `EncodeError::HardwareEncoderRequired` with readable `Display` text, not a
+  silent CPU encode. Intel QSV is probed but the pinned archive lacks `libvpl`, and
+  the `*_cuvid` wrapper decoders are absent too. **There is no hardware video
+  decode in the shipped build.** `--enable-cuvid` is GPL, so the LGPL archive has
+  no CUDA hwaccel for the native decoders: attaching a CUDA device makes FFmpeg
+  decode in software and `Decoder::hw_type()` would lie about it.
+  `probe_hardware_device` therefore asks the codec (`avcodec_get_hw_config`)
+  before attaching, and video imports decode on the CPU. Do not "restore" NVDEC
+  by re-attaching the CUDA device, and do not add `h264_cuvid`-style lookups; the
+  licence-clean route is D3D11VA/D3D12VA (measured: `-hwaccel d3d11va` decodes at
+  19.8x on the pinned build), which needs a hardware-frame bridge.
 - FFmpeg development libraries default to `C:/ffmpeg`; override with `VE_FFMPEG_LIB_DIR`.
-- `cuda.dll` and `nvEncodeAPI64.dll` are delay-loaded for optional NVIDIA support.
+- `nvcuda.dll` (the CUDA driver DLL the NVIDIA driver installs) and
+  `nvEncodeAPI64.dll` are delay-loaded for optional NVIDIA support. Keep the
+  `LIBRARY` name in `build/cuda.def`, the `/DELAYLOAD` name in
+  `.cargo/config.toml`, and the name probed in `src/interop/capability.rs`
+  identical.
 - Native probes under `nvchk/` are outside Cargo and must remain independent of `build.rs`.
 
 ## Change Discipline
@@ -69,6 +97,7 @@ Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC test
 - Run `cargo fmt --check` and the narrowest relevant tests before broad tests.
 - Update the relevant plan and `00-project-status.md` when a milestone changes state.
 - Do not commit unless the user asks for a commit.
+- If there is no selectable task, report it and stop. Do not commit.
 
 ## Indexing
 

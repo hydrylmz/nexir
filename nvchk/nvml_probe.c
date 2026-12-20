@@ -18,8 +18,8 @@
 // DELIBERATELY INDEPENDENT OF THE CARGO BUILD, like every probe here: `nvml.dll` is
 // opened with LoadLibraryA and every entry point resolved with GetProcAddress, so
 // nothing about build.rs, build/cuda.def or the /DELAYLOAD flags can influence the
-// result. Note that unlike cuda.dll, NVML needs NO import library and NO delay-load
-// entry anywhere — it is a different DLL from cuda.dll and is not in build/cuda.def.
+// result. Note that unlike nvcuda.dll, NVML needs NO import library and NO delay-load
+// entry anywhere — it is a different DLL from nvcuda.dll and is not in build/cuda.def.
 //
 // Build:  ./build_probes.sh      (or: gcc -O1 -o nvml_probe.exe nvml_probe.c)
 // Run:    ./nvml_probe.exe

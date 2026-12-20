@@ -10,7 +10,9 @@ use egui::Context;
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use egui_winit::State;
 use nexir::audio::audio_decoder::AudioDecoder;
-use nexir::audio::output_stream::{AudioOutputStream, MasterAudioRenderer};
+use nexir::audio::output_stream::{
+    AudioGate, AudioOutputStream, CLOCK_GATE_TIMEOUT, MasterAudioRenderer,
+};
 use nexir::audio::ring_buffer::AudioRingBuffer;
 use nexir::io::demuxer::Demuxer;
 use nexir::project::Project;
@@ -127,6 +129,19 @@ pub struct NexirApp {
     active_audio_decoders:
         std::collections::HashMap<nexir::timeline::ids::ClipId, ActiveAudioDecoder>,
     audio_was_playing: bool,
+    /// Playback diagnostics. The playhead has two possible drivers, the audio clock while
+    /// there is sound and the wall clock when there is none, and either can come to rest
+    /// while `playing` is still true, which on screen is indistinguishable from a pause.
+    /// These track how long the playhead itself has stood still so the log can say which
+    /// driver stopped and with what levels.
+    playhead_frame_at_last_move: i64,
+    playhead_stalled_since: Option<std::time::Instant>,
+    playhead_stall_reported: bool,
+    /// Whether the last frame moved the playhead with the wall clock rather than the audio
+    /// clock: true across a stretch with nothing to hear, because there is either no clip
+    /// with audio here or every decoder that is registered has run out. A decoder that
+    /// starts after such a stretch has to restart the clock where the picture got to.
+    playhead_wall_driven: bool,
 
     // Waveform display cache
     waveform_cache: crate::waveform::WaveformCache,
@@ -329,19 +344,39 @@ impl NexirApp {
             Arc::new(Mutex::new(Vec::new()));
         let master_ring = AudioRingBuffer::new(1 << 17);
         let audio_clock = MasterClock::new(project_tb, 48_000);
+        // The audio callback advances the master clock, and the master clock drives
+        // the playhead, so any sample drained before the first audible one moves the
+        // picture ahead of the sound. The renderer primes this gate when it publishes
+        // its first real block; until then the callback emits silence and the
+        // playhead stays on the point playback was asked for.
+        let audio_gate = AudioGate::new(CLOCK_GATE_TIMEOUT);
 
         let audio_renderer = MasterAudioRenderer::start(
             Arc::clone(&audio_mixer_bufs),
             Arc::clone(&master_ring),
             project.master_audio_effects.clone(),
+            Arc::clone(&audio_gate),
         )
         .map_err(|e| eprintln!("[audio] Failed to prepare preview effects: {:?}", e))
         .ok();
+        if audio_renderer.is_none() {
+            // The master renderer is the only writer of the master ring in this app, so
+            // with no renderer nothing will ever be audible and the gate would hold the
+            // playhead against audio that cannot arrive: the timeout releases the hold,
+            // but an empty ring then advances the clock by nothing and playback would
+            // freeze. Silence is all this session has, so let the playhead keep wall
+            // time, which is what it did before the gate existed.
+            audio_gate.set_audio_expected(false);
+        }
 
         log::info!("NexirApp::new: CPAL audio stream opening...");
-        let audio_out = AudioOutputStream::open(Arc::clone(&master_ring), Arc::clone(&audio_clock))
-            .map_err(|e| eprintln!("[audio] Failed to open output: {:?}", e))
-            .ok();
+        let audio_out = AudioOutputStream::open(
+            Arc::clone(&master_ring),
+            Arc::clone(&audio_clock),
+            Arc::clone(&audio_gate),
+        )
+        .map_err(|e| eprintln!("[audio] Failed to open output: {:?}", e))
+        .ok();
         log::info!(
             "NexirApp::new: CPAL audio stream status: {:?}",
             audio_out.is_some()
@@ -402,6 +437,10 @@ impl NexirApp {
             active_audio_decoders: std::collections::HashMap::new(),
             current_project_path: None,
             audio_was_playing: false,
+            playhead_frame_at_last_move: -1,
+            playhead_stalled_since: None,
+            playhead_stall_reported: false,
+            playhead_wall_driven: false,
             waveform_cache: crate::waveform::WaveformCache::new(),
             device,
             export_progress: None,
@@ -799,6 +838,19 @@ impl NexirApp {
         }
 
         if self.timeline.playing != self.audio_was_playing {
+            // Every user-initiated toggle (Space, the transport buttons, a ruler click that
+            // pauses) changes only `timeline.playing`; `stop_playback` clears both at once
+            // and logs its own reason.
+            log::info!(
+                "[playback] {} requested from the UI at frame {} (media {:.3} s)",
+                if self.timeline.playing {
+                    "play"
+                } else {
+                    "pause"
+                },
+                self.timeline.playhead_frame,
+                self.project.frame_to_pts(self.timeline.playhead_frame) as f64 / 90000.0
+            );
             if let Some(audio_out) = &self._audio_out {
                 if self.timeline.playing {
                     let _ = audio_out.play();
@@ -813,7 +865,7 @@ impl NexirApp {
         let playhead_pts = self.project.frame_to_pts(self.timeline.playhead_frame);
         if playhead_pts != self.last_playhead || just_started_playing {
             let pts_delta = playhead_pts - self.last_playhead;
-            let force_seek = just_started_playing
+            let mut force_seek = just_started_playing
                 || !(0..=180_000).contains(&pts_delta)
                 || !self.timeline.playing;
             self.last_playhead = playhead_pts;
@@ -902,7 +954,19 @@ impl NexirApp {
                     .filter(|id| !desired_ids.contains(id))
                     .cloned()
                     .collect();
+                // A clip that stopped existing must not stay audible through the audio
+                // that is already mixed into the master ring, and the clips that survive
+                // it have to be re-seeked to the playhead once that queue is dropped.
+                // That is what the force-seek path does, so a removal forces one.
+                if !to_remove.is_empty() {
+                    force_seek = true;
+                }
                 for id in to_remove {
+                    log::info!(
+                        "[audio] clip {:?} is no longer active at media {:.3} s: decoder stopped",
+                        id,
+                        playhead_pts as f64 / 90000.0
+                    );
                     self.stop_audio_decoder(id);
                 }
 
@@ -911,6 +975,7 @@ impl NexirApp {
                     num: 1,
                     den: 90_000,
                 };
+                let mut spawned = 0usize;
                 for info in desired {
                     let needs_restart =
                         if let Some(existing) = self.active_audio_decoders.get(&info.clip_id) {
@@ -946,6 +1011,7 @@ impl NexirApp {
                         }
 
                         let ring_dec = Arc::clone(&ring);
+                        let ring_open_failed = Arc::clone(&ring);
                         let shutdown_dec = Arc::clone(&shutdown);
                         let seek_dec = Arc::clone(&seek);
                         let info_clone = info.clone();
@@ -968,10 +1034,18 @@ impl NexirApp {
                                 info_clone.source_out_pts,
                             ) {
                                 Ok(decoder) => decoder.run(),
-                                Err(e) => eprintln!(
-                                    "[audio] Failed to open decoder for {:?}: {:?}",
-                                    info_clone.path, e
-                                ),
+                                Err(e) => {
+                                    // Nobody will ever write this clip's samples, so the ring
+                                    // has to say so; without the declaration the master clock
+                                    // waits for audio that is never coming and the preview
+                                    // freezes exactly like a clip that ran out.
+                                    ring_open_failed.mark_exhausted();
+                                    log::error!(
+                                        "[audio] Failed to open decoder for {:?}: {:?}",
+                                        info_clone.path,
+                                        e
+                                    )
+                                }
                             }
                         });
 
@@ -991,6 +1065,7 @@ impl NexirApp {
                                 source_out_pts: info.source_out_pts,
                             },
                         );
+                        spawned += 1;
                     } else if force_seek {
                         // Seek existing decoder
                         if let Some(dec) = self.active_audio_decoders.get(&info.clip_id) {
@@ -1004,6 +1079,15 @@ impl NexirApp {
                     if let Some(renderer) = &self._audio_renderer {
                         renderer.reset();
                     }
+                    self.audio_clock.seek(playhead_pts);
+                } else if spawned > 0 && self.playhead_wall_driven {
+                    // A clip whose audio starts after a stretch there was nothing to hear.
+                    // The picture got here on the wall clock, so the master clock is still
+                    // where the sound stopped, and the playhead would jump backwards to it
+                    // as soon as this decoder starts feeding. Only the clock moves: the
+                    // renderer keeps its state, because audio arriving in the middle of a
+                    // timeline is not a reason to drop the master chain's delay lines or to
+                    // hold the clock again for samples already on their way.
                     self.audio_clock.seek(playhead_pts);
                 }
             }
@@ -1080,7 +1164,7 @@ impl NexirApp {
                 RecoveryAction::Restore => {
                     match ProjectFile::load(&info.autosave_path) {
                         Ok(mut project) => {
-                            self.stop_playback();
+                            self.stop_playback("project restored from autosave");
                             self.io_layer.reset_for_new_project(&project.sources);
                             project.sources = self.io_layer.source_reg.clone();
                             self.still_cache.lock().unwrap().clear();
@@ -1152,41 +1236,202 @@ impl NexirApp {
     }
 
     fn advance_playhead(&mut self, just_started_playing: bool) {
+        let now = std::time::Instant::now();
+
         if !self.timeline.playing {
+            // Stopped is not stalled. Re-arming here is what keeps the watchdog honest: it
+            // measures how long the playhead has been held *while playing*, so a deliberate
+            // pause and a resume two seconds later must not come back as a two second stall
+            // that says nothing asked for a pause. A paused window is not guaranteed to
+            // repaint, so resuming re-arms as well rather than trusting the paused frames.
+            self.arm_playhead_stall_watch(now);
             return;
+        }
+        if just_started_playing {
+            self.arm_playhead_stall_watch(now);
         }
 
         let max_frame = self.project.duration_frames();
         if max_frame <= 0 {
             self.timeline.playhead_frame = 0;
-            self.timeline.last_tick = Some(std::time::Instant::now());
+            self.timeline.last_tick = Some(now);
             return;
         }
 
-        let now = std::time::Instant::now();
+        let fps = self.project.settings.frame_rate.num.max(1) as f64;
 
-        if !self.active_audio_decoders.is_empty() && !just_started_playing {
+        // Pressing Play with the playhead already at the end has nothing left to play, and the
+        // end check below would stop it again on the same frame: on screen that is a Play
+        // button that does nothing at all. Pressing Play means "play", so start over. Doing it
+        // here rather than in the transport covers Space, both play buttons and anything added
+        // later, and it is early enough that the seek and decoder logic further down this frame
+        // sees frame 0 and sets the master clock from it.
+        if just_started_playing && self.timeline.playhead_frame >= max_frame {
+            log::info!(
+                "[playback] play requested at the end of the timeline: restarting from frame 0 \
+                 (was frame {}, media {:.3} s)",
+                self.timeline.playhead_frame,
+                self.project.frame_to_pts(self.timeline.playhead_frame) as f64 / 90000.0
+            );
+            self.timeline.playhead_frame = 0;
+            self.timeline.last_tick = Some(now);
+        }
+
+        // The audio clock is the playhead while the chain has something to give, because
+        // that is what keeps the picture against the sound. Once every registered decoder
+        // has run out and nothing is left on the way to the output there is no sound left
+        // to be against, and the wall clock carries the picture instead. Holding on the
+        // clock there stops playback for good: after a seek the last block of a clip ends
+        // a few tens of milliseconds before its out point, so the clock comes to rest one
+        // or two frames short of the end of the timeline, the check below never fires, and
+        // the preview draws one frame forever with `playing` still true.
+        let audio_drives_playhead = !just_started_playing
+            && !self.active_audio_decoders.is_empty()
+            && !self.audio_ran_out();
+
+        if audio_drives_playhead {
             let clock_pts = self.audio_clock.pts();
             self.timeline.playhead_frame = self.project.pts_to_frame(clock_pts);
+            // Re-stamped on every frame the audio clock drives. It used to be left alone,
+            // so the first frame handed to the wall clock was credited with everything
+            // since Play was pressed: a measured 12 s jump across a gap, the whole of it in
+            // one frame.
+            self.timeline.last_tick = Some(now);
         } else if let Some(last) = self.timeline.last_tick {
-            let fps = self.project.settings.frame_rate.num.max(1);
-            let elapsed_secs = now.duration_since(last).as_secs_f64();
-            let frames_to_advance = (elapsed_secs * fps as f64) as i64;
-            if frames_to_advance > 0 {
-                self.timeline.playhead_frame += frames_to_advance;
-                self.timeline.last_tick = Some(now);
+            let frames_due = (now.duration_since(last).as_secs_f64() * fps) as i64;
+            if frames_due > 0 {
+                self.timeline.playhead_frame += frames_due;
+                // Credit only the time that was actually spent. Stamping `now` here would
+                // throw away the part of a frame that was not due yet, and a window that
+                // repaints faster than the frame rate loses every one of those remainders:
+                // with a 16 ms frame on a 30 fps timeline the playhead never moves at all.
+                self.timeline.last_tick =
+                    Some(last + std::time::Duration::from_secs_f64(frames_due as f64 / fps));
             }
         } else {
             self.timeline.last_tick = Some(now);
         }
+        self.playhead_wall_driven = !audio_drives_playhead;
 
         if self.timeline.playhead_frame >= max_frame {
-            self.timeline.playhead_frame = 0;
-            self.timeline.last_tick = Some(now);
-            self.audio_clock.seek(0);
+            // `duration_frames()` is where the transport's "go to end" puts the playhead, so
+            // this is a position the preview knows how to draw; the wall clock can overshoot
+            // it by a frame or two.
+            self.timeline.playhead_frame = max_frame;
+            self.stop_playback("reached the end of the timeline");
+            return;
         }
 
+        self.report_playhead_stall(now);
+
         self.egui_ctx.request_repaint();
+    }
+
+    /// Whether the audio chain will never advance the master clock again.
+    ///
+    /// The decoders' own declaration is what makes this safe to act on. An empty ring only
+    /// says the producer is behind, and holding the playhead on that is the whole point of
+    /// the clock: it is what stopped the picture running 1.4 s ahead of the sound. A ring
+    /// left empty by a producer that reached its out point or the end of its file is a
+    /// different thing, and waiting for samples that will never come hangs playback.
+    fn audio_ran_out(&self) -> bool {
+        if self.active_audio_decoders.is_empty() {
+            return false;
+        }
+        // A decoder that reached its out point usually leaves a ring still full of the
+        // clip's last half second; that audio is still to be heard, so the clock is still
+        // the playhead until the callback has taken all of it.
+        let nothing_left_from_any_clip = self
+            .active_audio_decoders
+            .values()
+            .all(|dec| dec.ring.is_exhausted() && dec.ring.available_read() == 0);
+        let nothing_left_in_the_mix = self
+            ._audio_renderer
+            .as_ref()
+            .map(|renderer| renderer.master_ring.available_read() == 0)
+            .unwrap_or(true);
+        nothing_left_from_any_clip && nothing_left_in_the_mix
+    }
+
+    /// Starts the "playhead has not moved" measurement over again.
+    ///
+    /// Called whenever the playhead standing still is explained: playback is stopped,
+    /// playback has just been asked for, or the playhead moved. Anything else is a stall the
+    /// operator cannot see a reason for, and that is the only thing worth a warning.
+    fn arm_playhead_stall_watch(&mut self, now: std::time::Instant) {
+        self.playhead_frame_at_last_move = self.timeline.playhead_frame;
+        self.playhead_stalled_since = Some(now);
+        self.playhead_stall_reported = false;
+    }
+
+    /// Says out loud, once, that playback is running but the picture no longer moves.
+    ///
+    /// A playhead that stops while the transport still shows pause looks exactly like a
+    /// pause on screen, so without this an operator sees a preview that stopped by itself
+    /// with no reason anywhere. It watches the playhead rather than the audio clock because
+    /// that is what the operator sees, and because the playhead has two possible drivers:
+    /// the audio clock while there is sound, the wall clock when there is none. Either of
+    /// them can come to rest, and the levels that come with the message say which: a decoder
+    /// that has not delivered yet leaves a ring that is still filling, a renderer or callback
+    /// that stopped consuming leaves a full one, and a finished chain leaves both dry.
+    fn report_playhead_stall(&mut self, now: std::time::Instant) {
+        if self.timeline.playhead_frame != self.playhead_frame_at_last_move
+            || self.playhead_stalled_since.is_none()
+        {
+            self.arm_playhead_stall_watch(now);
+            return;
+        }
+        let since = self.playhead_stalled_since.unwrap();
+        let held_ms = now.duration_since(since).as_millis();
+        if held_ms < 500 || self.playhead_stall_reported {
+            return;
+        }
+        self.playhead_stall_reported = true;
+        let frame = self.timeline.playhead_frame;
+        // How many of the registered decoders have said they are finished separates the two
+        // ways this happens: decoders that still owe samples and are silent (a decode or
+        // file problem), and a chain that has nothing left to give, which the wall clock was
+        // supposed to carry on.
+        let done = self
+            .active_audio_decoders
+            .values()
+            .filter(|dec| dec.ring.is_exhausted())
+            .count();
+        let mut detail = String::from("no master renderer");
+        if let Some(renderer) = &self._audio_renderer {
+            let gate = renderer.gate();
+            let sources: usize = renderer
+                .source_rings
+                .lock()
+                .map(|sources| sources.iter().map(|ring| ring.available_read()).sum())
+                .unwrap_or(usize::MAX);
+            detail = format!(
+                "master ring {} sample(s), source ring(s) {} sample(s), gate primed={}, gate \
+                 expects audio={}",
+                renderer.master_ring.available_read(),
+                sources,
+                gate.is_primed(),
+                gate.expects_audio()
+            );
+        }
+        log::warn!(
+            "[playback] playhead held at frame {} (media {:.3} s) for {} ms while playing: \
+             neither driver moved it. Nothing asked for a pause, so playback is still running \
+             - {} decoders(s) registered, {} of them finished, the {} clock drives the playhead, \
+             audio clock at {:.3} s, {}.",
+            frame,
+            self.project.frame_to_pts(frame) as f64 / 90000.0,
+            held_ms,
+            self.active_audio_decoders.len(),
+            done,
+            if self.playhead_wall_driven {
+                "wall"
+            } else {
+                "audio"
+            },
+            self.audio_clock.pts() as f64 / 90000.0,
+            detail
+        );
     }
 
     // ─────────────────────────────────────────────
@@ -1194,7 +1439,28 @@ impl NexirApp {
     // ─────────────────────────────────────────────
 
     /// Stop any running audio decoder and reset audio state.
-    fn stop_playback(&mut self) {
+    ///
+    /// `reason` goes in the log: playback can end because something asked for it (a new or
+    /// opened project, export settings, a restore) or because it reached the end of the
+    /// timeline by itself, and the two look the same on screen.
+    fn stop_playback(&mut self, reason: &str) {
+        if self.timeline.playing {
+            log::info!(
+                "[playback] playback stopped: {reason} (frame {}, media {:.3} s)",
+                self.timeline.playhead_frame,
+                self.project.frame_to_pts(self.timeline.playhead_frame) as f64 / 90000.0
+            );
+        }
+        // The play/pause sync above only reacts to a difference between
+        // `timeline.playing` and `audio_was_playing`, and this clears both at once, so
+        // the output stream has to be paused here. Left running it keeps draining an
+        // empty master ring and, once the clock gate's timeout passes, keeps advancing
+        // the master clock while nothing is playing.
+        if self.audio_was_playing {
+            if let Some(audio_out) = &self._audio_out {
+                let _ = audio_out.pause();
+            }
+        }
         self.stop_all_audio_decoders();
         self.audio_was_playing = false;
         self.timeline.playing = false;
@@ -1202,7 +1468,7 @@ impl NexirApp {
 
     /// Reset the project to a blank slate, clearing history.
     fn new_project(&mut self) {
-        self.stop_playback();
+        self.stop_playback("new project");
         // Flush any unsaved changes to the autosave file before wiping the project.
         let token = self.history.change_token();
         let proj_path = self.current_project_path.as_deref();
@@ -1238,7 +1504,7 @@ impl NexirApp {
         if let Some(path) = file {
             match ProjectFile::load(&path) {
                 Ok(mut project) => {
-                    self.stop_playback();
+                    self.stop_playback("another project opened");
                     // Flush & delete the previous project's autosave before switching.
                     let old_token = self.history.change_token();
                     let old_path = self.current_project_path.as_deref();
@@ -1707,7 +1973,7 @@ impl NexirApp {
     }
 
     fn open_export_settings(&mut self) {
-        self.stop_playback();
+        self.stop_playback("export settings opened");
 
         let file = rfd::FileDialog::new()
             .add_filter("Video Files", &["mp4", "mkv", "mov"])
@@ -1853,7 +2119,10 @@ impl NexirApp {
                 self.export_status = Some("Export started...".to_string());
             }
             Err(e) => {
-                self.export_status = Some(format!("Export failed: {:?}", e));
+                // `Display`, not `Debug`: the encoder's failure text is written
+                // to be read ("H.264 export needs a hardware encoder …"), and
+                // `{:?}` would bury it in variant noise.
+                self.export_status = Some(format!("Export failed: {e}"));
             }
         }
     }

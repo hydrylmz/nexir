@@ -18,7 +18,7 @@
 //
 // Run:
 //     cargo build --example g1_decode_probe --release
-//     cp target/debug/*.dll target/release/     # cuda.dll beside the binary
+//     cp target/debug/*.dll target/release/     # FFmpeg DLLs beside the binary
 //     RUST_LOG=info ./target/release/examples/g1_decode_probe.exe <file.mp4> [more.mp4 ...]
 //
 // With no arguments it looks for the fixtures `bench --media` writes (see
@@ -37,7 +37,19 @@ use nexir::render::device::GpuDevice;
 /// How many frames each timing covers. Small on purpose: this probe answers
 /// "which path, and roughly what does it cost", and a longer run would make the
 /// fixture's own length the limiting factor rather than the decoder's.
+///
+/// `G1_FRAMES` overrides it. Throughput questions — "can this machine decode 4K
+/// at 60 fps in software?" — need the whole file, because a 60-frame window is
+/// dominated by the keyframe and the decoder's own start-up.
 const FRAMES: usize = 60;
+
+fn frames_to_time() -> usize {
+    std::env::var("G1_FRAMES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(FRAMES)
+}
 
 /// Median of a set of per-frame durations.
 ///
@@ -93,9 +105,10 @@ fn time_cpu_path(path: &Path) -> Result<PathReading, String> {
     // Generously sized: 4:4:4 16-bit would be 6 bytes/pixel, and an undersized
     // destination is a silent truncation rather than an error.
     let mut dst = vec![0u8; w * h * 6];
-    let mut per_frame = Vec::with_capacity(FRAMES);
+    let frames = frames_to_time();
+    let mut per_frame = Vec::with_capacity(frames);
     let total_start = Instant::now();
-    while per_frame.len() < FRAMES {
+    while per_frame.len() < frames {
         let Some(pkt) = demuxer.next_video_packet().map_err(|e| format!("{e:?}"))? else {
             break;
         };
@@ -134,6 +147,18 @@ fn time_interop_path(
     let mut decoder =
         Decoder::open(&stream, stream.codecpar, true).map_err(|e| format!("{e:?}"))?;
 
+    // The interop branch of `emit_frame` returns before touching `dst`, which is
+    // what makes the 1-byte buffer below a valid probe. It only runs for a CUDA
+    // decoder: with software decode the CPU branch writes into `dst` and the
+    // 1-byte slice turns an ordinary frame into an "Invalid argument" error.
+    if decoder.hw_type() != nexir::io::ffi::hw_accel::HwDeviceType::Cuda {
+        return Err(format!(
+            "skipped — no CUDA decoder attached (hw_type={:?}); this codec has no \
+             CUDA hw_config in this FFmpeg build",
+            decoder.hw_type()
+        ));
+    }
+
     let target = DecodeInteropTarget::new(
         std::sync::Arc::clone(cuda_ctx),
         device,
@@ -150,9 +175,10 @@ fn time_interop_path(
     // ever bypassed, this would panic on the slice bounds rather than quietly
     // reporting a CPU round-trip as a GPU one.
     let mut unused = [0u8; 1];
-    let mut per_frame = Vec::with_capacity(FRAMES);
+    let frames = frames_to_time();
+    let mut per_frame = Vec::with_capacity(frames);
     let total_start = Instant::now();
-    while per_frame.len() < FRAMES {
+    while per_frame.len() < frames {
         let Some(pkt) = demuxer.next_video_packet().map_err(|e| format!("{e:?}"))? else {
             break;
         };

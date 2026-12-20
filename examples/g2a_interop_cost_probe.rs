@@ -36,7 +36,7 @@
 //
 // Run:
 //     cargo build --example g2a_interop_cost_probe --release
-//     cp target/debug/*.dll target/release/examples/      # cuda.dll beside the binary
+//     cp target/debug/*.dll target/release/examples/      # FFmpeg DLLs beside the binary
 //     ./target/release/examples/g2a_interop_cost_probe.exe [file.mp4 ...]
 //
 // With no arguments it uses the 4K fixtures `bench --media` writes, because the row

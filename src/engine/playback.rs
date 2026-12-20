@@ -58,7 +58,12 @@ impl PlaybackEngine {
     ) -> Result<Self, crate::audio::output_stream::AudioStreamError> {
         let clock = MasterClock::new(project_tb, crate::audio::audio_decoder::OUT_SAMPLE_RATE);
 
-        let audio_stream = AudioOutputStream::open(Arc::clone(&ring), Arc::clone(&clock))?;
+        // This engine has no master renderer that could prime a clock gate, so its
+        // stream keeps the pre-fix behaviour of always advancing the clock.
+        let gate = crate::audio::output_stream::AudioGate::always_primed(
+            crate::audio::output_stream::CLOCK_GATE_TIMEOUT,
+        );
+        let audio_stream = AudioOutputStream::open(Arc::clone(&ring), Arc::clone(&clock), gate)?;
 
         let corrector = DriftCorrector::new(Arc::clone(&clock));
         let decider =

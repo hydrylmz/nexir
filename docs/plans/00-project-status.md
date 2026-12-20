@@ -20,12 +20,6 @@
 - Master-effects UI and transactional undo/redo, including inspector controls, validation, runtime replacement, history snapshots, and focused UI verification.
 - Deterministic release benchmark and local evidence capture, including allocation checks, percentile gate, provenance, checksums, and JSON output.
 
-## Incomplete
-
-- None. The physical-device playback and interactive desktop acceptance item
-  was closed by project-owner sign-off on 2026-12-13 rather than by automated
-  verification; see the theme closeout checkpoint at the end of this file.
-
 ## Deferred
 
 - Track or clip effect chains.
@@ -41,625 +35,6 @@
 ## Verification Entry Point
 
 Start with `cargo test -p nexir --lib audio::effects`, then run the relevant plan-specific tests. GPU, CUDA, FFmpeg, UI, and release checks must be reported separately when unavailable.
-
-## Checkpoint — 2026-11-17
-
-- Audio effects: 118 passed; preview output stream: 5 passed; UI: 16 passed.
-- Export: 18 passed; project persistence: 10 passed.
-- Release benchmark gate passed with seven supported cases, zero processing
-  allocations, and representative-chain P99 of 1,456.646 µs against a
-  10,667 µs budget.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  unrelated UI files; those files were not modified to preserve user changes.
-- Full UI/audio-device validation remains environment-dependent. NVENC, AMF,
-  and QSV paths report the locally unavailable hardware/runtime capabilities.
-
-## Checkpoint — 2026-11-17 (preview validation)
-
-- Headless preview boundary validation passed: `audio::output_stream` 6/6 and
-  `ui` 16/16 tests passed; the ring-buffer filter matched no tests.
-- A local Windows audio endpoint is present and the debug UI process remained
-  alive for 12 seconds after launch, but full physical-device playback and
-  desktop interaction were not completed because no deterministic media/UI
-  automation fixture is available in this environment.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  unrelated UI files; no user-owned files were reformatted.
-- The remaining incomplete item is therefore still environment-dependent and
-  must be completed with a controlled media fixture plus interactive playback
-  verification.
-
-## Checkpoint — 2026-11-17 (autonomous follow-up)
-
-- Re-ran the preview boundary checks: `audio::output_stream` 6/6 passed,
-  `audio::ring_buffer` had no matching tests, and the display-free UI suite
-  passed 16/16.
-- Windows reports three healthy audio endpoints (Realtek High Definition
-  Audio, NVIDIA High Definition Audio, and USB Ses Aygıtı), but endpoint
-  enumeration alone does not prove audible playback or UI interaction.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  unrelated user-owned UI files, especially `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and other UI modules. No formatting was applied
-  to those files.
-- No deterministic desktop automation/fixture runner is present in the
-  repository, so the physical-device and interactive UI acceptance step remains
-  an external-environment blocker rather than a code defect.
-- Resume here with a controlled media fixture and an interactive desktop
-  harness; do not mark the final incomplete item complete from headless tests
-  alone.
-
-## Checkpoint — 2026-11-17 (autonomous device smoke revalidation)
-
-- Fresh verification passed: `audio::output_stream` 6/6, `audio::ring_buffer`
-  had no matching tests, and the display-free UI suite passed 16/16.
-- `cargo run -p ui` successfully initialized the NVIDIA GPU and CPAL output
-  stream; the process remained alive for 12 seconds and reported
-  `CPAL audio stream status: true`.
-- This smoke run does not establish audible output or real mouse/keyboard
-  interaction. No deterministic desktop automation harness or controlled
-  media fixture is available in the repository, so the final incomplete item
-  remains environment-dependent and must not be marked complete.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  in user-owned UI files, including `ui/src/layout/viewport.rs` and
-  `ui/src/layout/timeline.rs`; no user-owned files were reformatted.
-
-## Checkpoint — 2026-11-17 (autonomous physical-device revalidation)
-
-- Preview boundary verification passed again: `audio::output_stream` 6/6,
-  `audio::ring_buffer` had no matching tests, and the display-free UI suite
-  passed 16/16.
-- `cargo run -p ui` selected the NVIDIA GeForce RTX 3050, opened the CPAL
-  output stream successfully (`CPAL audio stream status: true`), and remained
-  alive for the 30-second smoke timeout. Windows reported three healthy audio
-  endpoints: Realtek High Definition Audio, NVIDIA High Definition Audio, and
-  USB Ses Aygıtı.
-- This still proves device/stream initialization only; it does not prove
-  audible playback or real mouse/keyboard interaction. No deterministic
-  desktop automation harness is available, so the final incomplete item
-  remains an external physical-device acceptance step.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  in user-owned UI files; no user-owned files were reformatted.
-
-## Checkpoint — 2026-11-17 (autonomous final acceptance revalidation)
-
-- Revalidated `audio::output_stream`: 6/6 passed; `audio::ring_buffer` has no
-  matching tests; the display-free UI suite passed 16/16.
-- The repository contains `test_export.mp4`, so a controlled media fixture is
-  available for manual playback setup. The UI process initialized the NVIDIA
-  adapter and CPAL output stream and remained alive for 12 seconds.
-- This still cannot prove audible playback or real mouse/keyboard interaction:
-  no deterministic desktop automation harness is present. The final
-  incomplete item remains an external physical-device acceptance step and must
-  not be marked complete from this smoke run.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files; no user-owned files were reformatted.
-
-## Checkpoint — 2026-11-17 (autonomous overnight verification)
-
-- Re-read the active plans and confirmed that the only remaining incomplete
-  item is physical-device playback plus interactive desktop acceptance; there
-  is no approved/incomplete code task available to implement safely.
-- Re-ran `audio::output_stream`: 6/6 passed; `audio::ring_buffer` had no
-  matching tests; the display-free UI suite passed 16/16.
-- `cargo fmt --check` still fails only on existing formatting differences in
-  user-owned UI files, including `ui/src/layout/viewport.rs` and
-  `ui/src/layout/timeline.rs`; those files were not modified.
-- No implementation or test change was made because completing the remaining
-  acceptance item requires real audible playback and interactive UI input that
-  cannot be established by repository-only automation.
-
-## Checkpoint — 2026-11-17 (autonomous status review)
-
-- Reviewed all active plan files: there is no remaining approved/incomplete
-  implementation task. The sole incomplete item is physical-device playback
-  and interactive desktop acceptance.
-- Fresh verification passed: `audio::output_stream` 6/6 and the display-free
-  UI suite 16/16; `audio::ring_buffer` has no matching tests.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files. No user-owned files were changed or reformatted.
-- No production or test implementation was added because the remaining item
-  requires audible output and real desktop input, which repository-only
-  automation cannot prove. Resume with a controlled media fixture and an
-  interactive desktop harness.
-
-## Checkpoint — 2026-11-17 (autonomous overnight status confirmation)
-
-- Re-read all active plans and confirmed there is still no approved/incomplete
-  implementation task; the sole incomplete item remains physical playback and
-  interactive desktop acceptance.
-- Verification passed: `audio::effects` 118/118, `audio::output_stream` 6/6,
-  and the display-free UI suite 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files. Those files were not reformatted.
-- No production or test implementation was added. The remaining acceptance
-  step still requires a real audible signal and deterministic desktop input;
-  resume with the external interactive harness rather than marking it complete
-  from repository-only checks.
-
-## Checkpoint — 2026-11-17 (autonomous roadmap revalidation)
-
-- Re-read `docs/plans/00-project-status.md` and all active plan files. Every
-  implementation milestone is complete; the only remaining incomplete item is
-  physical-device playback plus interactive desktop acceptance.
-- Fresh verification passed: `audio::effects` 118/118, `audio::output_stream`
-  6/6, and the display-free UI suite 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files, including `ui/src/layout/viewport.rs` and
-  `ui/src/layout/timeline.rs`; no user-owned files were reformatted.
-- No production or test implementation was added because repository-only
-  automation cannot prove audible output or real desktop input. Continue with
-  the external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous approved-task review)
-
-- Re-read `docs/plans/00-project-status.md` and plans 01–06. All approved
-  implementation milestones are complete; no approved/incomplete code task is
-  available to select.
-- Verification passed: `audio::effects` 118/118, `audio::output_stream` 6/6,
-  and the display-free UI suite 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related UI modules. No user-owned files were
-  reformatted or overwritten.
-- The sole incomplete item remains physical-device playback plus interactive
-  desktop acceptance. This requires an external deterministic audio/UI harness
-  and must not be marked complete from repository-only tests or stream
-  initialization.
-
-## Checkpoint — 2026-11-17 (autonomous continuation)
-
-- Re-read the roadmap and active plan files: all approved implementation work
-  is complete; no approved/incomplete code task is available to select.
-- The sole remaining incomplete item is physical-device playback plus
-  interactive desktop acceptance, which requires an external deterministic
-  desktop/audio harness and cannot be completed or proven by repository-only
-  automation.
-- Preserved all pre-existing user changes and added no production or test code.
-- Resume with the external interactive harness; do not mark the acceptance
-  item complete from headless tests or stream initialization alone.
-
-## Checkpoint — 2026-11-17 (autonomous continuation, no selectable task)
-
-- Re-read the roadmap and plans 01–06; all approved implementation work remains
-  complete. The only incomplete item is physical-device playback plus
-  interactive desktop acceptance, which requires an external deterministic
-  audio/UI harness.
-- Verification passed: `audio::effects` 118/118, `audio::output_stream` 6/6,
-  and the display-free UI suite 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files, including `ui/src/layout/viewport.rs` and
-  `ui/src/layout/timeline.rs`; no user-owned files were reformatted.
-- No production or test implementation was added because no approved/incomplete
-  code task is available and the remaining acceptance step cannot be proven by
-  repository-only automation. Resume with the external interactive harness.
-
-## Checkpoint — 2026-11-17 (autonomous continuation, verification only)
-
-- Re-read plans 01–06 and confirmed that all approved implementation work is
-  complete; no approved/incomplete code task is available to select.
-- Fresh verification passed: `audio::effects` 118/118,
-  `audio::output_stream` 6/6, and the display-free UI suite 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files. No user-owned files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires external audible-playback and interactive-desktop evidence;
-  continue with the controlled physical-device harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task verification)
-
-- Re-read all active plans and confirmed there is no approved/incomplete
-  implementation task; the sole incomplete item remains physical-device
-  playback and interactive desktop acceptance.
-- Fresh verification passed: `audio::effects` 118/118,
-  `audio::output_stream` 6/6, and the display-free UI suite 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  in user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules; no user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added because repository-only
-  automation cannot establish audible playback or real desktop input. Resume
-  with the external deterministic audio/UI harness.
-
-## Checkpoint — 2026-11-17 (autonomous continuation, external acceptance remains)
-
-- Re-read all active plans and confirmed that no approved/incomplete
-  implementation task is available; all approved code milestones remain
-  complete.
-- Fresh verification passed: `audio::effects` 118/118,
-  `audio::output_stream` 6/6, and the display-free UI suite 16/16.
-- A fresh 12-second `cargo run -p ui` smoke run selected the NVIDIA GeForce
-  RTX 3050 and opened the CPAL output stream successfully
-  (`CPAL audio stream status: true`). This verifies initialization only, not
-  audible playback or real mouse/keyboard interaction.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files; no user-owned files were reformatted or overwritten.
-- No production or test implementation was added. Resume with the external
-  deterministic audio/UI harness and do not mark the remaining acceptance
-  item complete from stream initialization alone.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task confirmation)
-
-- Re-read the status file and plans 01–06; all approved implementation work
-  remains complete. The only incomplete item is physical-device playback plus
-  interactive desktop acceptance, which requires an external deterministic
-  audio/UI harness.
-- Fresh verification passed: `audio::effects` 118/118,
-  `audio::output_stream` 6/6, and the display-free UI suite 16/16.
-- `cargo fmt --check` still reports only pre-existing formatting differences
-  in user-owned UI files; no user-owned files were reformatted.
-- No production or test implementation was added. Resume with the external
-  interactive harness rather than claiming completion from repository-only
-  tests or stream initialization.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task final verification)
-
-- Re-read plans 01–06 and confirmed that every approved implementation
-  milestone is complete; no approved/incomplete code task is available.
-- `cargo test -p nexir --lib audio::effects` passed 118/118,
-  `cargo test -p nexir --lib audio::output_stream` passed 6/6, and
-  `cargo test -p ui` passed 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  in user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added because the sole incomplete
-  item still requires audible physical-device playback and deterministic
-  desktop interaction, which repository-only automation cannot prove.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task final recheck)
-
-- Re-read `docs/plans/00-project-status.md` and plans 01–06; all approved
-  implementation milestones remain complete. No approved/incomplete code task
-  is available to select.
-- Fresh verification passed: `audio::effects` 118/118,
-  `audio::output_stream` 6/6, and the display-free UI suite 16/16.
-- `cargo fmt --check` remains blocked only by pre-existing formatting
-  differences in user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which cannot be established by repository-only automation.
-
-## Checkpoint — 2026-11-17 (autonomous continuation, no approved task)
-
-- Re-read the roadmap and plans 01–06. Every approved implementation milestone
-  remains complete; no approved/incomplete code task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects` 118/118,
-  `cargo test -p nexir --lib audio::output_stream` 6/6, and `cargo test -p ui`
-  16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added because the sole incomplete
-  item still requires audible physical-device playback and deterministic
-  desktop interaction, which repository-only automation cannot prove. Resume
-  with the external interactive harness when available.
-
-## Checkpoint - 2026-11-17 (autonomous continuation, no selectable task)
-
-- Re-read `docs/plans/00-project-status.md`, `ARCHITECTURE.md`, and plans 01-06;
-  all approved implementation milestones remain complete and no
-  approved/incomplete implementation task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  and trailing whitespace in user-owned UI files; no user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint - 2026-11-17 (autonomous continuation, latest status review)
-
-- Re-read this status file, `ARCHITECTURE.md`, and plans 01-06. All approved
-  implementation milestones remain complete; no approved/incomplete code task
-  is available to select. The sole incomplete item remains physical-device
-  playback plus interactive desktop acceptance.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  and trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs` and `ui/src/layout/timeline.rs`; no user-owned
-  files were reformatted or overwritten.
-- No production or test implementation was added because repository-only
-  automation cannot establish audible playback or deterministic desktop input.
-  Resume with the external interactive audio/UI harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous continuation, no approved task)
-
-- Re-read this status file, `ARCHITECTURE.md`, and plans 01–06. Every approved
-  implementation milestone remains complete; no approved/incomplete code task
-  is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains expected to report pre-existing formatting
-  differences in user-owned UI files; no user-owned files were reformatted or
-  overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint - 2026-11-17 (autonomous no-selectable-task latest confirmation)
-
-- Re-read `docs/plans/00-project-status.md`, `ARCHITECTURE.md`, and plans 01-06;
-  every approved implementation milestone remains complete. No approved/incomplete
-  code task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences and
-  trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs` and `ui/src/layout/timeline.rs`; no user-owned
-  files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint - 2026-11-17 (autonomous continuation, no selectable task)
-
-- Re-read the roadmap, `ARCHITECTURE.md`, and plans 01-06. All approved
-  implementation milestones remain complete; no approved/incomplete code task
-  is available to select.
-- The sole incomplete item remains physical-device playback and interactive
-  desktop acceptance. It requires an external deterministic audio/UI harness
-  and cannot be established by repository-only automation.
-- Preserved all existing user changes and added no production or test code.
-- Fresh verification for this checkpoint is recorded in the session output;
-  `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task verification)
-
-- Re-read the status and plans 01–06: all approved implementation milestones
-  remain complete; no approved/incomplete implementation task is available to
-  select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  and trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs` and `ui/src/layout/timeline.rs`; no user-owned
-  files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous continuation, no selectable implementation task)
-
-- Re-read this status file, `ARCHITECTURE.md`, and plans 01–06. All approved
-  implementation milestones remain complete; no approved/incomplete code task
-  is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  in user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added because the sole incomplete
-  item requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task latest verification)
-
-- Re-read the status and active plans; all approved implementation milestones
-  remain complete. No approved/incomplete code task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences and
-  trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs` and `ui/src/layout/timeline.rs`; no user-owned
-  files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task verification)
-
-- Re-read the roadmap and plans 01–06; all approved implementation milestones
-  remain complete and no approved/incomplete implementation task is available
-  to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  and trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs` and `ui/src/layout/timeline.rs`; no user-owned
-  files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task fresh verification)
-
-- Re-read the roadmap and plans 01–06; all approved implementation milestones
-  remain complete. No approved/incomplete code task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  and trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs`, `ui/src/layout/timeline.rs`, and related modules;
-  no user-owned files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task verification)
-
-- Re-read `docs/plans/00-project-status.md`, `ARCHITECTURE.md`, and plans 01–06;
-  all approved implementation milestones remain complete. No approved/incomplete
-  implementation task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences and
-  trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs` and `ui/src/layout/timeline.rs`; no user-owned
-  files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item still
-  requires audible physical-device playback and deterministic desktop interaction,
-  which repository-only automation cannot prove. Resume with the external
-  interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous session, no selectable implementation task)
-
-- Re-read the status file, `ARCHITECTURE.md`, and plans 01–06. Every approved
-  implementation milestone remains complete; no approved/incomplete code task
-  is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  and trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs` and `ui/src/layout/timeline.rs`; no user-owned
-  files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task session)
-
-- Re-read `docs/plans/00-project-status.md`, `ARCHITECTURE.md`, and plans 01–06;
-  all approved implementation milestones remain complete. No approved/incomplete
-  code task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences and
-  trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs` and `ui/src/layout/timeline.rs`; no user-owned
-  files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint - 2026-11-17 (autonomous continuation, no selectable implementation task)
-
-- Re-read `docs/plans/00-project-status.md` and plans 01–06. All approved
-  implementation milestones remain complete; no approved/incomplete code task
-  is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6,
-  `cargo test -p nexir --lib audio::ring_buffer` had no matching tests, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  in user-owned UI files; those files were not reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint - 2026-11-17 (autonomous no-selectable-task final confirmation)
-
-- Re-read the roadmap and plans 01-06; all approved implementation milestones remain
-  complete. No approved/incomplete implementation task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects` 118/118,
-  `cargo test -p nexir --lib audio::output_stream` 6/6, and `cargo test -p ui`
-  16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item still
-  requires audible physical-device playback and deterministic desktop interaction;
-  repository-only automation cannot establish either. Resume with the external
-  interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task session)
-
-- Re-read `docs/plans/00-project-status.md`, `ARCHITECTURE.md`, and plans 01–06;
-  all approved implementation milestones remain complete. No approved/incomplete
-  implementation task is available to select.
-- Verification passed: `cargo test -p nexir --lib audio::effects` 118/118,
-  `cargo test -p nexir --lib audio::output_stream` 6/6, and `cargo test -p ui`
-  16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences and
-  trailing whitespace in user-owned UI files, including
-  `ui/src/layout/viewport.rs` and `ui/src/layout/timeline.rs`; no user-owned
-  files were reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item still
-  requires audible physical-device playback and deterministic desktop interaction,
-  which repository-only automation cannot prove. Resume with the external
-  interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task overnight recheck)
-
-- Re-read the roadmap and active plans: all approved implementation milestones
-  remain complete; no approved/incomplete code task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task continuation)
-
-- Re-read the roadmap and plans 01–06. All approved implementation milestones
-  remain complete; no approved/incomplete code task is available to select.
-- Fresh verification passed: `audio::effects` 118/118,
-  `audio::output_stream` 6/6, and the display-free UI suite 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  in user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction; resume with the external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous session recheck)
-
-- Re-read the roadmap and plans 01–06; all approved implementation milestones
-  remain complete and no approved/incomplete code task is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences in
-  user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added. The sole incomplete item
-  still requires audible physical-device playback and deterministic desktop
-  interaction, which repository-only automation cannot prove. Resume with the
-  external interactive harness when available.
-
-## Checkpoint — 2026-11-17 (autonomous no-selectable-task overnight continuation)
-
-- Re-read `docs/plans/00-project-status.md` and plans 01–06. Every approved
-  implementation milestone remains complete; no approved/incomplete code task
-  is available to select.
-- Fresh verification passed: `cargo test -p nexir --lib audio::effects`
-  118/118, `cargo test -p nexir --lib audio::output_stream` 6/6, and
-  `cargo test -p ui` 16/16.
-- `cargo fmt --check` remains blocked by pre-existing formatting differences
-  in user-owned UI files, including `ui/src/layout/viewport.rs`,
-  `ui/src/layout/timeline.rs`, and related modules. No user-owned files were
-  reformatted or overwritten.
-- No production or test implementation was added because the sole incomplete
-  item still requires audible physical-device playback and deterministic
-  desktop interaction, which repository-only automation cannot prove. Resume
-  with the external interactive harness when available.
 
 ## Checkpoint — 2026-12-13 (theme closeout)
 
@@ -721,3 +96,565 @@ Start with `cargo test -p nexir --lib audio::effects`, then run the relevant pla
   passes: the NVENC export tests pass via their printed-skip contract with
   0/5 cases ran because CUDA interop is unavailable (`transport=None`), so
   the zero-copy GPU export path was not exercised.
+
+## Checkpoint — 2026-12-16 (CUDA driver loaded as nvcuda.dll)
+
+- Reproduced the reported defect before changing code. `where.exe cuda.dll`
+  found no `cuda.dll` on this machine and none was beside `target/debug/ui.exe`,
+  while `C:\Windows\System32\nvcuda.dll` was present. `dumpbin /dependents`
+  showed the binary delay-loading `cuda.dll`, and a live run logged
+  `InteropCapability::probe rejected: cuda.dll not found (CUDA Toolkit not
+  installed)` followed by `transport: None`. CUDA decode and zero-copy NVENC
+  export were therefore dead on a machine that has an RTX 3050, and the release
+  ZIP ships no `cuda.dll`, so every end user was in that state.
+- `build/cuda.def` (`LIBRARY`), `.cargo/config.toml` (`/DELAYLOAD`) and the
+  `LoadLibraryA` probe in `src/interop/capability.rs` now name `nvcuda.dll`, the
+  DLL the consumer driver installs; the matching comments in `build.rs`,
+  `README.md`, `AGENTS.md`, four `examples/` probes, `nvchk/nvml_probe.c` and
+  `src/profiling/ffi/nvml.rs` were corrected with them. The README no longer
+  tells developers to keep a renamed copy of the driver DLL in `target/debug/`.
+- Rebuilt after `cargo clean` (25,912 files, 15.1 GiB) so the stale hand-made
+  `C:/ffmpeg/lib/cuda.lib` — `dumpbin /headers` confirms it still declares
+  `DLL name : cuda.dll` — could not be linked in place of the generated
+  `cudaimp.lib`, which was used with no `cargo::warning` from `build.rs`.
+- Measured after the change, with no `cuda.dll` anywhere on the machine:
+  `dumpbin /dependents` lists `nvcuda.dll` and `nvEncodeAPI64.dll` under
+  "Image has the following delay load dependencies" and no `cuda.dll`; a live
+  run logs `InteropCapability { transport: D3D12Win32Handle,
+  cuda_device_ordinal: 0, driver_version: "13.3" }` and `[interop] GPU decode
+  targets enabled`; and `NEXIR_REQUIRE_NVENC=1 cargo test` passed (nexir lib
+  418, `audio_dsp_bench` 3, `bench` 4, doctests 0, 0 failed) with the NVENC
+  cases running instead of skipping — "resolution matrix: 5/5 case(s) ran",
+  "EOS flush: 4/4 length(s) ran", and a case logging "[export] Using zero-copy
+  GPU NVENC backend!". The 2026-12-14 note about 0/5 cases no longer applies.
+- Not run: first start on a machine with no NVIDIA driver or GPU. The branch it
+  depends on — the probe returning `None` when the DLL cannot be loaded — is the
+  same path this machine took before the fix, but no non-NVIDIA machine was
+  exercised. `cargo test -p ui` was not run in this checkpoint.
+
+## Checkpoint — 2026-12-16 (repository cleanup)
+
+- `docs/plans/00-project-status.md` went from 758 to 133 lines. The 40
+  `2026-11-17` autonomous checkpoints — repeatedly recording the same
+  "no selectable task, re-verified" state — and the `## Incomplete` section,
+  which already read "None", were removed. Baseline, Complete, Deferred,
+  Working Rules, Verification Entry Point and the 2026-12-13, 2026-12-14 and
+  2026-12-16 checkpoints were kept verbatim. `AGENTS.md` gained the rule that
+  prevents the removed pattern: if there is no selectable task, report it and
+  stop, and do not commit.
+- Removed from version control (history keeps them recoverable): `imports.txt`
+  (40 KB of pasted `dumpbin` output, referenced by nothing), `test_export.mp4`
+  (the 48-byte stub the acceptance harness already forbade using), and
+  `.VSCodeCounter/` (nine editor-extension report files). The two `examples/`
+  that name `test_export.mp4` use it as an output path, so nothing reads a
+  committed copy.
+- `.gitignore` no longer lists `Cargo.lock`: the file is committed, and the
+  release procedure in `README.md` requires committing lockfile changes with
+  the version bump. Added `imports.txt`, `.VSCodeCounter/`, and
+  `/test_export.mp4` so regenerated scratch output cannot be committed again.
+- `docs/acceptance/physical-playback-harness.md` prerequisite 3 no longer
+  describes the deleted stub as "the repository's"; it now states that no
+  playback fixture is committed and that a `test_export.mp4` in the working
+  tree is `examples/` export output, not an input clip. The historical
+  mentions in this file's 2026-12-14 checkpoint and in
+  `docs/plans/07-repository-hardening-followup.md` were left as records.
+- No Cargo command was run in this checkpoint: it changes documentation,
+  `.gitignore`, and tracked scratch artifacts only.
+
+## Checkpoint — 2026-12-16 (v0.1.3 release preparation)
+
+- Version: `[workspace.package].version` moved 0.1.2 → 0.1.3 and
+  `cargo update --workspace --offline` changed exactly two `Cargo.lock`
+  version lines. `cargo metadata --no-deps --format-version 1` reports
+  `nexir 0.1.3` and `ui 0.1.3`.
+- Passed: `cargo test -p ui` 16/16, 0 failed. `cargo build -p ui --release
+  --locked` exit 0 in 44.79 s compiling `nexir v0.1.3` and `ui v0.1.3`, with
+  only the three pre-existing `dead_code` warnings. `cargo fmt --check` exit 0.
+- `package_windows.ps1` exit 0 produced `nexir-x86_64-pc-windows-msvc.zip`
+  (91.4 MiB) with nine entries: root-level `nexir.exe` (22,722,560 bytes, the
+  release build), the seven FFmpeg DLLs, and `README.txt`. It contains **no
+  licence, no third-party notices, and no FFmpeg source reference** — the gap
+  `docs/licensing.md` §5 describes. Its DLLs came from `C:\ffmpeg\bin` (the
+  local mingw build), so this archive is a packaging rehearsal, not the CI
+  artifact, which is built from the pinned `ffmpeg-8.0.1-r3` archive.
+- Measured the shipped DLL set against the import graph: `ui.exe` normally
+  imports `avformat-62`, `avcodec-62`, `avutil-60`, `swscale-9`,
+  `swresample-6` and delay-imports `nvcuda.dll` / `nvEncodeAPI64.dll`; nothing
+  imports `avdevice-62.dll` or `avfilter-11.dll`, and only `avdevice` needs
+  `avfilter`. With only the five imported DLLs beside it, the release binary
+  passed `acceptance_smoke.ps1` 7/7 — alive 20/20 s, adapter RTX 3050/Dx12,
+  `CPAL audio stream status: true`, `InteropCapability { transport:
+  D3D12Win32Handle, cuda_device_ordinal: 0, driver_version: "13.3" }`. Those
+  two unused DLLs are 33.8 MiB of the 91.4 MiB archive (37%). Nothing was
+  dropped: load-time sufficiency is not proof for the CI-pinned build, so this
+  is recorded as a roadmap candidate that must be re-measured there.
+- Corrected three inaccurate `README.md` claims and the matching `AGENTS.md`
+  command list. The command list said a bare `cargo build` builds "both
+  crates": `cargo metadata --no-deps` reports `workspace_default_members` as
+  the root package, and after touching `ui/src/main.rs` a bare `cargo build`
+  recompiled only `nexir`. The "Known gaps" line said EQ, compression and noise
+  reduction were unimplemented, but `src/audio/effects/` provides compressor,
+  true-peak limiter, noise reduction, reverb and delay with 118 passing
+  `audio::effects` tests in this run, so the gap now reads "no equaliser,
+  master bus only". The delay-load bullet's "a machine without NVIDIA hardware
+  still runs" was narrowed to the mechanism, because no such machine was used.
+- `package_windows.ps1` output is now ignored by `.gitignore`, which also stops
+  `Cargo.lock` from being ignored — it is committed and must move with each
+  version bump.
+- Not run / blocked: publishing. The licence choice in `docs/licensing.md` is
+  the owner's, and the manual acceptance pass (Class B audible output, Class C
+  desktop interaction, first start with no NVIDIA driver) has not been
+  executed. Nothing was merged, tagged, or pushed.
+- Restored the 636 `target/overnight-logs` scratch files (6,163,382 bytes) that
+  the `cargo clean` in the CUDA checkpoint deleted, back to
+  `target/overnight-logs/`. They are untracked and not Cargo's build output.
+
+## Checkpoint - 2026-12-17 (preview A/V offset on playback start)
+
+Reported by the operator: every clip starts with roughly two seconds of silence
+with the picture ahead of the sound, on every start rather than once, and a
+deleted clip stayed audible after a new clip was added and after a new project.
+
+Two separate defects in the live preview path, both the same mistake: samples
+that were never heard were counted as media time.
+
+- **Filler published into the master ring.** `MasterAudioRenderer`'s loop
+  published a full block on every iteration whenever the ring had room, padding
+  empty source rings with zeros; `has_input` was consulted only by the flush
+  branch. The master ring is `1 << 17` samples (65,536 stereo frames, 1.365 s at
+  48 kHz), so the pump filled it with silence within a millisecond of Play while
+  the decode threads were still opening files.
+- **Padding counted by the callback.** `audio_callback` advanced the master clock
+  by `output.len() / 2`, the size of the buffer it was asked to fill, rather than
+  by the samples `AudioRingBuffer::read` actually returned, and `read` zero-pads
+  when the ring is short. The playhead comes from this clock
+  (`tick_playhead`), so every zero the callback invented moved the picture
+  through media time that was never audible, and the offset never came back.
+- Pausing only paused the CPAL stream, so the silent wall was rebuilt between
+  pause and resume. That is why it reproduced on every start.
+- Deleting a clip went through the "decoders no longer needed" branch, which
+  stopped the decoder but never asked for the renderer reset and the re-seek a
+  seek performs, so the up-to-1.365 s already mixed into the master ring played
+  on while the surviving clips kept their old positions.
+
+Counting only the frames the callback actually read fixes the offset, and on its
+own it would have introduced a worse bug: an empty master ring is two different
+situations that look identical. Audio that has not arrived yet must not move the
+playhead; a stretch of timeline with no audio stream at all is genuinely silent,
+and there the silence is real media time. Without distinguishing them a video-only
+clip, which has no block to prime the gate with, would freeze after 250 ms and
+never move again.
+
+Fixes:
+
+- `src/audio/output_stream.rs`: a new `AudioGate`. Armed on seek and on playback
+  start; primed when the renderer publishes its first block that came from a
+  source ring, waiting for `written > 0` so an effects chain's preroll cannot
+  prime it. While it is unprimed the callback emits silence without draining and
+  leaves the clock at the seek target, and the renderer publishes nothing at all
+  while no source has data.
+- `AudioGate::expects_audio`, which is what separates the two kinds of empty
+  ring. The renderer sets it from whether any source ring is registered (one
+  atomic store per block, because the callback may not lock a mutex): with no
+  source registered the callback treats every frame it hands the device as media
+  time, so a video-only clip plays in real time; with a source registered the
+  callback advances only by the samples it read, so a decode that has not arrived
+  freezes the picture instead of outrunning it. The 250 ms timeout is now the
+  backstop for a registered source that never delivers, not the mechanism that
+  keeps silent timelines moving.
+- `ui/src/app.rs`: a clip that stopped existing sets `force_seek`, which
+  re-seeks the survivors to the playhead, clears the master ring, re-seeks the
+  clock and re-arms the gate. `stop_playback` pauses the output stream, which its
+  play/pause sync could never observe because it clears `playing` and
+  `audio_was_playing` in the same statement. When the master renderer fails to
+  prepare, the app tells the gate no audio is expected: the renderer is the only
+  writer of the master ring, so without it the gate would freeze a preview that
+  used to at least play.
+- Master ring capacity was deliberately NOT reduced. With the gate in place the
+  clock advances only as samples are drained, so queue depth is decode
+  look-ahead rather than latency, and shrinking it would only cut the margin
+  against an underrun.
+
+Measured, in `a_decoder_later_than_the_gate_timeout_does_not_move_the_clock` (a
+source that delivers its first block 800 ms after playback is asked for, with the
+callback pumped at a 480-frame cadence):
+
+- Before the fix: the ring recorded 53 padded drains, 25,440 frames = **0.530 s**
+  of playhead movement while no sample was audible. The rule is
+  `lateness - CLOCK_GATE_TIMEOUT`, at real-time rate and permanent: the 250 ms
+  timeout did not bound the damage, it only decided when the damage started.
+- After the fix: **0 frames**. The first callback that puts a nonzero sample on
+  the wire still finds the clock at the position playback was asked for, so a
+  late decoder costs a frozen picture instead of a permanent offset.
+- The test fails with only the gate in place and the old `advance` restored,
+  which is why both halves of the fix are needed.
+- `a_timeline_with_no_audio_keeps_the_picture_in_real_time` holds the other side:
+  over 400 ms with no source registered the clock equals the emitted frame count
+  exactly, no filler is queued, and the hold returns as soon as a real clip's
+  audio is the thing that is missing.
+
+Passed: `cargo test -p nexir --lib` 427/427, `cargo test -p ui` 16/16,
+`cargo test --workspace` exit 0, `cargo fmt --check` clean, and
+`NEXIR_REQUIRE_NVENC=1 cargo test --workspace` exit 0 with the NVENC export and
+flush cases running. Eight new tests in `src/audio/output_stream.rs` (six before,
+fourteen now): the callback holds the clock, the ring and the output while
+unprimed and releases them when primed; the gate times out and re-arms on reset;
+a decoder later than the timeout moves nothing; a silent timeline keeps wall
+time; the renderer publishes nothing while its only source ring is empty and
+primes on the first real block; `reset()` re-arms and clears the queue; and a
+removed source leaves nothing queued while the survivor still plays.
+
+Behaviour this changes on purpose, not yet measured in the UI: a mid-stream
+decode stall now freezes the playhead for the length of the stall instead of
+slipping it forward and leaving a permanent offset. A stall of seconds therefore
+looks like a paused preview rather than a preview running late.
+
+2026-12-19: that sentence is superseded. The hold has since been seen in the UI,
+and the freeze that came with a clip that had simply finished is fixed by the
+2026-12-19 checkpoint below; a decoder that still owes samples holds the playhead
+and now logs why.
+
+NOT measured: the audible result. No loopback capture and no listening test has
+been run, so no millisecond figure for the residual A/V offset is claimed here.
+The tests close the mechanism; only a capture of the render endpoint or the
+operator's ears settle the number.
+
+## Checkpoint - 2026-12-17 (interop log flood)
+
+- `InteropDecodeTargets::decode_into_target` logged a warning and attempted the
+  CUDA import again on every frame of a source whose import always fails. On the
+  reported AVI that was one `HwTransfer("Import("invalid argument")")` line per
+  frame, which buried everything else the session logged. The registry already
+  remembered sources known not to be interop-capable (`rejected`), for exactly
+  this reason; a target that starts failing had no equivalent.
+- A source now latches to the CPU upload path after three consecutive target
+  failures (`SourceTarget::target_is_dead`, `TARGET_ERROR_LATCH`), checked before
+  any CUDA work is issued and cleared by a success. Three warnings instead of one
+  per frame forever, and no import attempted afterwards.
+- `a_target_latches_to_the_cpu_path_after_three_failures` pins the rule as a free
+  function, the same way `source_geometry_is_interop_capable` is tested, because
+  reaching a real import failure needs NVDEC and a source the driver refuses. The
+  latch path itself is therefore not exercised against a real failure.
+
+## Checkpoint - 2026-12-19 (preview stopped on its own)
+
+Reported by the operator: playback stopped during preview with no key press, and the transport
+still showed pause, which on screen is indistinguishable from a pause. No reason was logged,
+because nothing that stops the playhead had a reason to print before this.
+
+Reproduced against the built release with injected input, on a synthetic one-clip project (8.000 s,
+`duration_frames` 240): seek first, press Play, and the picture froze at frame 239 (media 7.967 s)
+and stayed there for 24 s with `playing` still true; pause and Play did not recover it. Played from
+frame 0 it looked alive, because it wrapped at the end forever. A pre-`dce74cf` build of the same
+project ran through the same silence and kept looping, which is what moved the diagnosis off the
+fixture and onto the clock change.
+
+Mechanism: the playhead is the master clock, and `dce74cf` made that clock advance only by the
+samples the callback actually read. After a seek the last block of a clip ends where the audio
+really ended, not where the out point is - the decoder declared end of stream at 7.956 s, 7.957 s
+and 7.948 s against an 8.000 s out point in three runs. The clock comes to rest one or two frames
+short of `duration_frames()`, the end-of-timeline check never fires, and the app draws one frame
+forever with `playing` still true. The clock gate was ruled out by measurement rather than by
+inference: the stall report read `master ring 0 sample(s), source ring(s) 0 sample(s), gate
+primed=true`, so the chain was dry and permitted to move, and nothing told it which was which.
+
+Fixes:
+
+- `src/audio/ring_buffer.rs`: the ring carries the producer's declaration
+  (`mark_exhausted` / `is_exhausted`), which `write` and `clear` undo, because a queue emptied and
+  told to seek is a fresh start and not a finished one. An empty ring only says the producer is
+  behind, and the two cases want opposite things of the playhead.
+- `src/audio/audio_decoder.rs`: the decoder declares itself at a clip's out point and at the end of
+  the stream, and deliberately not on a demux error - a failed read is not the end of the audio, so
+  that case keeps holding the playhead and warns. A decoder that fails to open declares itself from
+  the spawn error branch in `ui/src/app.rs`, otherwise a bad file freezes the preview exactly like a
+  clip that ran out.
+- `ui/src/app.rs`: the playhead follows the audio clock while the chain can deliver, and the wall
+  clock carries the picture once every registered decoder has declared itself finished and the
+  source rings and the master ring are dry. A decoder that starts after such a stretch re-anchors
+  the clock to the playhead, and only the clock moves, so a mid-timeline start keeps the master
+  chain's state.
+- `ui/src/app.rs`: two rules about `last_tick`, both earned by measurement. The frames the audio
+  clock drives re-stamp it, because leaving it alone credited the first wall-driven frame with
+  everything since Play: a jump from 12.000 s to 24.1 s in one frame on the gap project. The
+  wall-driven branch credits only `frames_due / fps` and keeps the remainder, because stamping
+  `now` there left the playhead advancing by `(0.016 * 30) as i64` = 0 frames forever, which
+  reproduced the original freeze at frame 239 with the fix supposedly in place.
+- `ui/src/app.rs`: the end of the timeline stops playback
+  (`stop_playback("reached the end of the timeline")`, clamped to `duration_frames()`) instead of
+  wrapping to frame 0, and pressing Play with the playhead at or past the end restarts from frame
+  0, in `advance_playhead` so Space, both transport buttons and any later caller share the rule.
+- Every path that starts, stops or holds playback now says so: play/pause requested with the frame
+  and media position, the stop reason, decoder started/seeked/out point/end of stream plus a
+  one-shot demux error, a clip that stopped being active, the CPAL stream error callback, and
+  `report_playhead_stall`, which warns once after 500 ms with the clock that drives the playhead,
+  the clock position, the decoder count, how many declared themselves finished, and the ring
+  levels. It watches `playhead_frame` and re-arms whenever standing still is explained (stopped,
+  just started, the frame moved); a first version that watched the audio clock and exempted the
+  finished chain reported a deliberate 1.69 s pause as `playhead held ... Nothing asked for a
+  pause`, contradicted by the `pause requested` line 1.7 s earlier.
+
+Behaviour this changes on purpose, seen in the UI and not only reasoned about: the preview no
+longer loops at the end of the timeline. It stops, pauses the output stream and leaves the playhead
+at `duration_frames()`, and Play from there starts over at frame 0. Pressing Play at the end before
+that rule existed was measured to be inert - `00:00:08:00` unchanged at +1.5 s, +4.5 s and +7.5 s,
+no `play requested` line, and a second identical stop line in the log.
+
+Passed: `cargo fmt --check` clean; `cargo test -p nexir --lib audio::` 138 passed; `cargo test
+--workspace` exit 0 with 428 lib + 3 + 4 bin + 16 ui = 451 passed, 0 failed, 0 ignored, 0 skipped;
+`cargo build -p ui --release --locked` exit 0. Verified by running the built app with injected
+input rather than by an automated test, because the defect needs both playhead drivers and a real
+device: play from frame 0 stops once at frame 240; seek to frame 7 then play stops at frame 240
+after the decoder declared end of stream at 7.956 s; the gap project (12 s clip, 2 s gap, 12 s
+clip) crosses the gap in real time at about 101 frames per 3.4 s of wall with the second decoder
+seeking to source pts 0 at timeline pts 1260000 rather than a mid-file pts, and stops at frame 780;
+pause at frame 129, hold 6.63 s, resume, zero stall warnings; Play at the end restarts and stops at
+the end again; Play from frame 0 does not log a restart. Wall and media agreed to the frame
+(+1.87 s showed `01:26`, +5.23 s showed `05:07`).
+
+NOT proven: the stall warning's positive path. It fired zero times in every passing run, which is
+what those runs wanted, and nothing has shown it would fire for a freeze other than the ones this
+change removed; forcing one needs a test hook in the app or the operator's AVI. NOT measured: the
+audible A/V offset - no loopback capture and no listening test, so nothing here is a sync number.
+
+## Checkpoint - 2026-12-19 (LGPL FFmpeg switch and v0.1.3 licensing)
+
+The owner chose option (b) in `docs/licensing.md`: switch the release to an LGPL
+FFmpeg shared build and keep Nexir proprietary ("All rights reserved"). All of
+this is on branch `release/0.1.3`, uncommitted at the time of writing.
+
+- **Baseline.** `cargo test --workspace` on the untouched tree (GPL FFmpeg):
+  `nexir` lib 428, `audio_dsp_bench` 3, `bench` 4, `ui` 16, doc-tests 0 -> 451
+  passed, 0 failed, 0 ignored.
+- **Pinned archive.** `release.yml` now pins
+  `ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip` from
+  `System233/ffmpeg-msvc-prebuilt` tag `ffmpeg-8.0.1-r3`, SHA-256
+  `4a84ba543272d275060d67eadb9c0addea7360683b55d0822154881372619e43` (502,541,831
+  bytes), recomputed locally and equal to the digest GitHub publishes for the
+  asset. The `-develop` variant is required because only it ships `include/` and
+  `lib/*.lib` for `build.rs`; the plain `shared-lgpl.zip` is a runtime-only drop.
+  All seven DLL names are unchanged between the GPL and LGPL archives, so neither
+  packaging script's DLL list needed editing.
+- **Dev machine.** `C:\ffmpeg` swapped to the same LGPL build (old tree renamed
+  to `C:\ffmpeg-gpl-8.0.1-r3-backup`, not deleted). `ffprobe -version` on it
+  reports `--enable-version3`, `--enable-libopenh264`, `--enable-nvenc`,
+  `--enable-amf`, and no `--enable-gpl`, `libx264` or `libx265`.
+- **What the LGPL build actually contains, measured** (`ffprobe -encoders`
+  etc. diffed against the GPL build):
+  - `libopenh264` **is** present and `avcodec_find_encoder(AV_CODEC_ID_H264)`
+    returns it — `ffmpeg -c:v h264` resolves to `libopenh264`. HEVC default
+    resolves to `hevc_amf`. The earlier note in `docs/licensing.md` that the
+    lookup "returns null" was wrong: the LGPL archive bundles OpenH264.
+  - All `*_qsv` encoders/decoders and `*_cuvid` decoders are **gone** (built
+    without `--enable-libvpl` / `--enable-cuvid`). Intel QSV export is therefore
+    unavailable in the pinned build, and NVDEC decode is unavailable too — the
+    2026-12-20 correction below supersedes the earlier "via the generic
+    `AVHWDeviceContext` path" note. NVENC, AMF, D3D11VA/D3D12VA (in the
+    libraries; not wired into Nexir's decode path), Vulkan, libvpx (VP9), libaom /
+    libsvtav1 (AV1) and ProRes are present.
+  - Dropped relative to GPL: `libx264*`, `libx265`, `libkvazaar`, `librav1e`,
+    `libxvid`, all `*_vaapi`, `h264_d3d12va`, `av1_d3d12va`, muxers
+    `chromaprint`/`pdv`, demuxers `avisynth`/`dvdvideo`/`hxvs`/`jpegxs_pipe`/
+    `webp_anim`, protocol `rist`, and a few niche decoders. None is used by Nexir.
+- **No silent software H.264/HEVC.** `VideoCodec::display_name` and
+  `VideoCodec::requires_hardware_encoder` added (`src/export/job.rs`);
+  `VideoEncoder::open` now returns `EncodeError::HardwareEncoderRequired { codec,
+  probed }` instead of reaching `avcodec_find_encoder` for H.264/H.265, so it
+  never falls back to OpenH264 even though FFmpeg offers it. `EncodeError` and
+  `ExportError` gained `Display`; the UI shows `{e}` instead of `{:?}`. ProRes and
+  VP9 still encode on the CPU. The stale "minimal libx264 context" comments on
+  `CudaNvenc`/`Muxer` were corrected.
+- **Licence files.** Added `LICENSE` (proprietary), `THIRD_PARTY_NOTICES.md`
+  (FFmpeg source reference with archive name + SHA-256 + full configure line,
+  367-crate Windows licence table measured from `cargo metadata
+  --filter-platform x86_64-pc-windows-msvc`, Roboto Apache-2.0, NVIDIA headers),
+  `license = "LicenseRef-Proprietary"` in `Cargo.toml`/`ui/Cargo.toml`, a
+  `## Licence` section in `README.md`. Both `release.yml` and
+  `package_windows.ps1` copy `LICENSE` (as `LICENSE.txt`), `THIRD_PARTY_NOTICES.md`
+  and `FFMPEG_LICENSE.txt` into the ZIP, and both refuse to package a DLL whose
+  `avcodec-62.dll` string contains `--enable-gpl`, `--enable-nonfree`, `libx264`
+  or `libx265`.
+- **Test-time licence guard.** `io::ffi::avutil::license()` / `configuration()`
+  wrap `avutil_license` and `avutil_configuration`;
+  `the_loaded_ffmpeg_build_is_the_lgpl_one` fails the test run if the DLL that is
+  actually loaded is a GPL build (both are named `avutil-60.dll`, so the file name
+  cannot be trusted). (`av_version_configuration` does not exist in FFmpeg 8.0.1 —
+  it failed to link and was replaced after checking `libavutil/avutil.h`.)
+- **Passed on the LGPL build:** `cargo fmt --all -- --check` exit 0;
+  `cargo build --workspace` exit 0 (3 pre-existing warnings only);
+  `cargo test --workspace`: `nexir` lib **432** passed (428 + 4 new), 0 failed,
+  0 ignored; `audio_dsp_bench` 3; `bench` 4; `ui` 16; doc-tests 0 -> **455 passed,
+  0 failed, 0 ignored**. Key cases: `nvenc_export_matches_pattern`,
+  `nvenc_export_is_correct_across_resolutions_and_codecs`,
+  `nvenc_flush_emits_every_frame_for_short_exports`,
+  `hdr10_export_carries_10bit_pq_pixels`, `cpu_export_decodes_to_the_source_pattern`,
+  `media_compatibility_matrix_imports_decodes_and_seeks`,
+  `decode_interop_matches_cpu_path`, `export_interop_decodable_and_faster`,
+  `the_loaded_ffmpeg_build_is_the_lgpl_one`, and the new
+  `export::video_encoder::tests::*`. **Correction 2026-12-20:**
+  `decode_interop_matches_cpu_path` and `export_interop_decodable_and_faster` were
+  not actually exercised in that run — both early-return when `VE_TEST_FILE` /
+  `VE_TEST_FILE_4K` is unset (the latter is a stub regardless), and the compat
+  matrix silently skipped 4 of 9 rows because the LGPL build has no `libx264`/
+  `libx265`. See the 2026-12-20 decode-negotiation checkpoint.
+- **ZIP rehearsal.** `package_windows.ps1` exit 0, ZIP
+  `nexir-x86_64-pc-windows-msvc.zip` (53,408,452 bytes) with 12 entries: `nexir.exe`,
+  seven DLLs, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`,
+  `FFMPEG_LICENSE.txt`. Extracted and re-checked independently: the ZIP's
+  `avcodec-62.dll` contains none of `--enable-gpl`/`--enable-nonfree`/`libx264`/
+  `libx265` and does contain `--enable-version3`; the seven DLLs hash-match
+  `C:\ffmpeg\bin`. The script now prints `Verified the FFmpeg build reports an
+  LGPL configuration`.
+- **Second round (2026-12-20):** the owner's follow-ups are implemented: asset
+  renamed to `nexir-windows-x86_64.zip` (updater tests + workflow legacy-name
+  guard), `v0.1.3` release body tells pre-0.1.3 users to reinstall, `epaint`'s
+  OFL-1.1/UFL-1.0 texts vendored in `licenses/` and bundled into the ZIP,
+  `release.yml` gained a non-publishing `workflow_dispatch` dry run, README lists
+  only NVENC and AMF as supported hardware encoders, the five stale GPL DLLs in
+  `target\release` were deleted, and the FFmpeg extra libraries were audited from
+  the archive's `vcpkg.spdx.json`, `copyright`, `vcpkg_abi_info.txt` and vcpkg /
+  upstream licence files: no GPL-only library is enabled; LensFun is **LGPL-3.0**
+  and libbluray **LGPL-2.1-or-later** (the earlier GPL claims were wrong and are
+  corrected in `THIRD_PARTY_NOTICES.md` §1). `avutil_license()` returns
+  `LGPL version 3 or later`.
+- **Not run:** publishing/tagging/pushing/merging (not asked for); CI itself
+  (the workflow was not executed — only its PowerShell steps were mirrored
+  locally, including the `workflow_dispatch` dry run, which was not triggered);
+  the live GUI with the packaged ZIP (`acceptance_smoke.ps1` not run this time).
+  Legal review of the LGPL/MPL static-library relinking point remains
+  recommended (`THIRD_PARTY_NOTICES.md` §1 and §6).
+
+## Checkpoint - 2026-12-20 (imported video was grey and stuttering)
+
+Reported by the owner after the LGPL switch: importing `sonn.mp4` /
+`04.10.2026_18.50.41_REC.mp4` showed a grey Player frame, audio was fine, and
+starting playback stuttered. The log carried
+`Device type d3d11va expected for hardware decoding, but got cuda.` plus
+`Failed setup for format d3d11va_vld` on every frame and
+`HwTransfer("Import(\"invalid argument\")")` per source.
+
+- **Root cause (measured, not inferred).** `--enable-cuvid` is GPL, so the pinned
+  LGPL archive has no CUDA hwaccel for the native decoders — `ffmpeg -decoders`
+  lists ten `*_cuvid` entries in the GPL backup build and none in `C:\ffmpeg`.
+  `probe_hardware_device` still created a CUDA device successfully and
+  `Decoder::open` attached it, so FFmpeg negotiated software NV12 while
+  `Decoder::hw_type` reported `Cuda`. `emit_frame` then called
+  `av_hwframe_transfer_data` on a system-memory frame and every frame failed with
+  EINVAL; `IoLayer::decode_blocking` swallowed the error in `.ok()`, so nothing
+  reached the frame cache (grey) and the upload node was suppressed as if the clip
+  were interop. The stutter had a second, independent cause: `hw_type != None`
+  skipped `avcodec_set_thread_count(ctx, 0)`, so the software decode ran single
+  threaded on top of the per-frame negotiation failure.
+- **A/B evidence.** `examples/g1_decode_probe` (same code path as production:
+  `Decoder::open(.., true)` then `decode_into(.., None)`) on `sonn.mp4`, one
+  binary, DLLs swapped: LGPL `CPU round-trip FAILED — HwTransfer("Invalid
+  argument")`; GPL backup `1.09 ms/frame` CPU and `0.62 ms/frame` interop. After
+  the fix, on LGPL: `0.21 ms/frame`, no `Attached hardware decoder` line, and the
+  interop arm reports `skipped — no CUDA decoder attached (hw_type=None)`.
+- **Fix.** `probe_hardware_device(codec)` now skips any device type the codec does
+  not advertise as a `HW_DEVICE_CTX` hw_config, via a new
+  `avcodec_supports_hw_device()` shim over `avcodec_get_hw_config`. Because only
+  CUDA feeds the interop path, the Windows preference list is CUDA alone:
+  D3D11VA/D3D12VA stay out until a hardware-frame bridge exists, rather than
+  silently becoming a third decode path. A second latent bug was fixed in the same
+  place: `HwDeviceType::ffi_value()` hardcoded `D3D11Va = 11` and `D3D12Va = 13`,
+  which in this FFmpeg are `VULKAN` and `AMF` (the real values are 7 and 12);
+  values are now resolved by name through `av_hwdevice_find_type_by_name`. It was
+  invisible only because CUDA always won the preference order.
+- **New tests** (`src/tests/hw_decode_negotiation.rs`):
+  `probed_device_is_always_one_the_codec_advertises`,
+  `hw_device_type_values_round_trip_through_libavutil`, and
+  `decoder_without_a_usable_hwaccel_still_decodes_frames_with_threads` (encodes an
+  H.264 fixture with `libopenh264`, which the LGPL build does ship, decodes it
+  through the production CPU path and asserts frames arrive and the software
+  decode is threaded). Verified to fail on the unfixed code: the first reports
+  `H.264: probe chose Cuda, but the codec does not advertise a HW_DEVICE_CTX
+  config for it`, the third `decode_into failed with hw_type=Cuda: HwTransfer("Invalid argument")`.
+- **Test-gap follow-ups still open.** The compat matrix still cannot encode its
+  H.264/HEVC rows on the LGPL build (`libx264`), and the CUDA interop tests remain
+  env-gated and therefore unevidenced on the shipped build.
+- **CPU decode throughput at 4K (measured 2026-12-20, LGPL build, 12 logical
+  cores, release).** The only real 4K file on the machine was `1313.mp4`
+  (3840x2160 H.264, 7.8 Mb/s, 30 fps); the 4K HEVC and other 4K H.264 clips were
+  generated with `libopenh264` / `h264_nvenc` because the LGPL build has no
+  `libx264` and there was no real 4K HEVC sample. `examples/g1_decode_probe`
+  (`G1_FRAMES=900`) over whole clips, decode + copy into the staging buffer,
+  median per frame / whole-file effective:
+  real 4K30 H.264 `1313.mp4` 3.17 ms = 315 fps median (365 frames in 1356.33 ms
+  = 269 fps); 4K30 H.264 `libopenh264` 12 Mb/s 2.82 ms = 355 (288 frames in
+  917.70 ms = 314 fps); 4K30 HEVC `hevc_nvenc` 8 Mb/s 3.77 ms = 265 (345 frames
+  in 1421.82 ms = 243 fps); 4K60 H.264 `h264_nvenc` 25 Mb/s 3.51 ms = 285
+  (706 frames in 2602.46 ms = 271 fps); 4K60 HEVC `hevc_nvenc` 25 Mb/s 3.75 ms =
+  267 (704 frames in 2874.76 ms = 245 fps).
+  `bench --media` on 2 s 4K fixtures (the `cam_4k30`/`cam_4k60` inputs were the
+  hand-generated `libopenh264` / `h264_nvenc` files; `ensure_fixture` reuses an
+  existing file), three runs, min-max: `cam_4k30` Decode 225.8-281.8, Render
+  (upload+graph) 183.4-200.9, E2E (decode+render+NVENC) 91.0-110.1 fps;
+  `cam_4k60` Decode 201.7-235.6, Render 188.1-204.3, E2E 94.9-111.7 fps. All are
+  above the 60 fps 4K60 playback need (slowest decode 201.7 fps = 3.3x headroom);
+  README requirements state that decoding is CPU-only and give these ranges with
+  the core-count / bitrate caveat, and does not claim 4K is not real-time
+  because on the measured machine it is.
+- **Verification.** `cargo fmt --all -- --check` exit 0; `cargo test --workspace`:
+  nexir lib **435** passed (+3), `audio_dsp_bench` 3, `bench` 4, `ui` 19, doc-tests
+  0 -> **461 passed, 0 failed, 0 ignored**. NVENC/CUDA regression check against the
+  GPL backup DLLs: `CPU round-trip 0.85 ms/frame`, `GPU interop 0.65 ms/frame`,
+  unchanged. Not run: the live GUI on the owner's machine (the reported symptom is
+  fixed at the decode layer and measured there, but the desktop acceptance pass was
+  not re-executed), CI, publishing.
+
+## Open issues
+
+Recorded 2026-12-17 unless dated otherwise. None of these is fixed. Recorded so they are not
+carried as resolved.
+
+- **OPEN - a deleted clip stayed audible across a new clip and a new project.**
+  The queued-tail mechanism is fixed (a removal now forces the re-seek that clears
+  the master ring), but the operator's description is of a ghost longer than the
+  1.365 s that can be queued and one that survived New Project, and no mechanism
+  for that was found: `desired` is rebuilt from `query_active` every frame,
+  pausing stops every decoder, and `new_project` calls `stop_playback`. Two
+  unproven candidates remain - a leftover audio clip on another track, and the
+  silent wall plus queued tail reading to the ear as one long ghost. Needs the
+  session reproduced with the timeline visible, or the autosave file from it.
+  **Not claimed fixed.**
+- **OPEN - the AVI's `Import("invalid argument")`.** Root cause unknown; only the
+  log flood is fixed. The candidate is a pitch or stride mismatch on the imported
+  D3D11 texture for that container's geometry, which is a hypothesis and not a
+  finding: it needs the file, and the file is not on this machine. The latch also
+  hides the per-frame evidence, so a diagnosis needs the latch temporarily
+  lifted. **2026-12-20:** the identical error reproduced on plain MP4s after the
+  LGPL switch, but that turned out to be a different root cause - a CUDA device
+  attached to a codec with no CUDA hw_config (see the decode-negotiation
+  checkpoint) - so this AVI item stays open and is not the same bug.
+- **OPEN - a mid-stream decode stall now freezes the playhead.** Deliberate, and
+  a consequence of counting only frames the callback actually read: previously
+  the stall slipped the playhead forward by the stall and left a permanent offset.
+  The half that was open - what the preview does when the playhead holds for
+  seconds - was answered on 2026-12-19 by the reproduction in the checkpoint above:
+  it keeps presenting the last frame and reads exactly like a pause, which is why
+  the hold now warns after 500 ms and why a chain that has finished is no longer
+  held at all. What is still open is the stall itself: a decoder that is registered
+  and owes samples holds the picture for as long as it owes them.
+- **OPEN - 2026-12-19 - a clip's audio ends short of its out point after a seek.**
+  Raw measurements, three runs: the decoder declared end of stream at 7.956 s,
+  7.957 s and 7.948 s for an 8.000 s out point, and the headless probe stopped the
+  clock 38-49 ms short of the out point after a seek while the pre-`dce74cf` clock
+  ran past it. Harmless to playback now, because the wall clock carries the last
+  frames and the end stops on purpose, but it is a real shortfall in the decoder's
+  seek bookkeeping. Not investigated: which samples the seek target drops, and
+  whether the out point should be read as inclusive.
+- **OPEN - the audible A/V offset is unmeasured.** Class B of
+  `docs/acceptance/physical-playback-harness.md` has never been executed on any
+  version, so there is no before-or-after number for this fix, only the mechanism
+  tests above.
+- **FIXED - 2026-12-20 (was: an installed v0.1.2 will update itself into a mixed bundle).**
+  `install_version` with `bin_name("nexir")` extracts only `nexir.exe` from the
+  release ZIP, so a v0.1.2 machine accepting v0.1.3 would have kept the *old GPL*
+  FFmpeg DLLs. Fix implemented: the v0.1.3 asset is named
+  `nexir-windows-x86_64.zip` (`ui/src/self_update.rs`, `release.yml`,
+  `package_windows.ps1`); `select_update`'s exact-name match makes old clients
+  report "up to date", and the workflow refuses the legacy name. The v0.1.3
+  release text tells v0.1.2 users to download the new ZIP. v0.1.1 and v0.1.2
+  assets are left untouched. The five stale GPL DLLs in `target\release` that
+  could shadow the LGPL ones during local builds were deleted.

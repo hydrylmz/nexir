@@ -1,6 +1,6 @@
 // src/audio/ring_buffer.rs
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// SPSC wait-free ring buffer for F32 interleaved audio samples.
@@ -21,6 +21,8 @@ pub struct AudioRingBuffer {
     read_pos: AtomicUsize,
     /// Underrun counter
     underruns: AtomicUsize,
+    /// Set by the producer when it will write no more samples until the queue is cleared.
+    exhausted: AtomicBool,
 }
 
 // SAFETY: AudioRingBuffer is explicitly designed for concurrent SPSC access.
@@ -46,6 +48,7 @@ impl AudioRingBuffer {
             write_pos: AtomicUsize::new(0),
             read_pos: AtomicUsize::new(0),
             underruns: AtomicUsize::new(0),
+            exhausted: AtomicBool::new(false),
         })
     }
 
@@ -90,6 +93,9 @@ impl AudioRingBuffer {
         }
 
         self.write_pos.fetch_add(n, Ordering::Release);
+        // Producing again is the end of any earlier "no more samples", so the flag cannot
+        // go stale between this producer's own declarations.
+        self.exhausted.store(false, Ordering::Relaxed);
         n
     }
 
@@ -132,13 +138,73 @@ impl AudioRingBuffer {
     }
 
     /// Clear the ring buffer (called on seek to discard stale audio).
+    ///
+    /// This also forgets a producer that had marked itself exhausted: an emptied queue
+    /// whose producer has been told to seek is a fresh start, not a finished one.
     pub fn clear(&self) {
         let w = self.write_pos.load(Ordering::Acquire);
         self.read_pos.store(w, Ordering::Release);
+        self.exhausted.store(false, Ordering::Release);
+    }
+
+    /// Says that the producer will write no more samples until something means otherwise.
+    ///
+    /// Only the producer knows this. A consumer that sees an empty ring cannot tell a
+    /// producer that is behind from one that has reached a clip's out point or the end of
+    /// its file, and the two want opposite things: hold the playhead on the first, because
+    /// the sound is still coming, and never hold it on the second, because the sound is
+    /// over. Safe for the audio thread to read alongside [`Self::read`]: one atomic load.
+    ///
+    /// [`Self::write`] and [`Self::clear`] undo this, so a producer that produces again
+    /// after all, or one that has been seeked somewhere new, cannot leave the app with a
+    /// declaration that is no longer true.
+    pub fn mark_exhausted(&self) {
+        self.exhausted.store(true, Ordering::Release);
+    }
+
+    /// Whether the producer has marked itself done. See [`Self::mark_exhausted`].
+    pub fn is_exhausted(&self) -> bool {
+        self.exhausted.load(Ordering::Acquire)
     }
 
     /// Underrun counter
     pub fn underrun_count(&self) -> usize {
         self.underruns.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AudioRingBuffer;
+
+    /// The app ends playback when the sound runs out, so it has to separate "nothing to
+    /// read right now" from "nothing to read ever again". Only the producer knows that, so
+    /// the ring has to carry the declaration and nothing may infer it from the levels.
+    #[test]
+    fn exhaustion_is_the_producers_declaration_not_an_empty_ring() {
+        let ring = AudioRingBuffer::new(16);
+        assert!(!ring.is_exhausted());
+
+        ring.write(&[1.0, 2.0, 3.0, 4.0]);
+        let mut out = [0.0f32; 4];
+        assert_eq!(ring.read(&mut out), 4);
+        // Empty because the consumer caught up, not because the sound ended: this is the
+        // state the playhead has to keep waiting through.
+        assert_eq!(ring.available_read(), 0);
+        assert!(!ring.is_exhausted());
+
+        ring.mark_exhausted();
+        assert!(ring.is_exhausted());
+        // Draining what is left of the clip does not unsay it.
+        assert_eq!(ring.read(&mut out), 0);
+        assert!(ring.is_exhausted());
+
+        // Producing again, or a seek that empties the queue, means samples are expected,
+        // so a declaration that has stopped being true cannot be left behind.
+        ring.write(&[5.0]);
+        assert!(!ring.is_exhausted());
+        ring.mark_exhausted();
+        ring.clear();
+        assert!(!ring.is_exhausted());
     }
 }

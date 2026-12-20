@@ -1,7 +1,6 @@
 # Rust build artifacts
 /target/
 **/*.rs.bk
-Cargo.lock
 
 # IDE
 .idea/
@@ -11,6 +10,18 @@ Cargo.lock
 *~
 .DS_Store
 /nexir_dist/
+
+# Scratch analysis output (dumpbin dumps, editor extension reports)
+imports.txt
+.VSCodeCounter/
+
+# Packaging output (package_windows.ps1 and release.yml)
+/nexir-windows-x86_64.zip
+# Pre-0.1.3 asset name; ignored so a stale local copy is never committed.
+/nexir-x86_64-pc-windows-msvc.zip
+
+# Export output written by examples/ into the working directory
+/test_export.mp4
 
 # Local codebase-memory index
 /.codebase-memory/

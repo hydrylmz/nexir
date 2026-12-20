@@ -25,11 +25,47 @@ impl VideoCodec {
         matches!(self, Self::H264 | Self::H265)
     }
 
+    /// Name used in messages that must read as prose (encoder errors, logs).
+    ///
+    /// The export panel's own control labels are longer
+    /// (`"H.264 (AVC)"`, `"Apple ProRes 4444"`); this is the short form a
+    /// sentence needs.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264",
+            Self::H265 => "H.265/HEVC",
+            Self::ProRes => "Apple ProRes",
+            Self::Vp9 => "VP9",
+        }
+    }
+
+    /// Whether an encoder for this codec can only be a vendor GPU encoder.
+    ///
+    /// A policy, not a limitation of the linked libraries. The LGPL FFmpeg build
+    /// Nexir ships has no `libx264`/`libx265` — they are GPL, and linking them
+    /// would put a GPL obligation on the whole release — but it does carry
+    /// `libopenh264`, and `avcodec_find_encoder` returns that as the default H.264
+    /// encoder. Handing users an OpenH264 encode whenever NVENC or AMF is
+    /// unavailable is a quality promise this product does not want to make, so
+    /// these two codecs stop and say so instead. `VideoEncoder::open` is where the
+    /// refusal happens.
+    ///
+    /// ProRes and VP9 keep working on the CPU: their encoders are native FFmpeg
+    /// code (libvpx for VP9), unaffected by the GPL/LGPL choice.
+    ///
+    /// Intel QSV is listed as a candidate by `VideoEncoder::open` but is not
+    /// available in practice: the pinned archive is built without `libvpl`, so
+    /// `h264_qsv`/`hevc_qsv` are not registered.
+    pub fn requires_hardware_encoder(self) -> bool {
+        matches!(self, Self::H264 | Self::H265)
+    }
+
     /// Whether this codec can carry 10-bit HDR in a way players actually honour.
     ///
-    /// H.264 High10 is legal and libx264 will encode `yuv420p10le`, but no
-    /// hardware H.264 encoder accepts 10-bit input and HDR10 in AVC is barely
-    /// supported by players — so it is not offered as an HDR target.
+    /// H.264 High10 is legal and a software encoder would encode `yuv420p10le`,
+    /// but no hardware H.264 encoder accepts 10-bit input — and Nexir ships an
+    /// LGPL FFmpeg build with no software H.264 encoder to fall back to — so
+    /// HDR10 in AVC is not offered as an HDR target.
     pub fn supports_hdr(self) -> bool {
         matches!(self, Self::H265 | Self::ProRes | Self::Vp9)
     }

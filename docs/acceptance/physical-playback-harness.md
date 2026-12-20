@@ -39,10 +39,11 @@ Labels used in results: `measured`, `partially measured`,
    selected adapter name, vendor, and backend. Optional CUDA/NVENC support
    is delay-loaded; its absence is recorded by the InteropCapability probe
    and is not a failure of this harness.
-3. **Media fixture** — a deterministic clip **with an audio track**. The
-   repository's `test_export.mp4` is a 48-byte MP4 stub (header boxes with
-   an empty `mdat`); it contains no samples and **must not be used** as an
-   audible-playback fixture. Generate a real fixture instead (below).
+3. **Media fixture** — a deterministic clip **with an audio track**,
+   generated with the `ffmpeg` command below. The repository commits no
+   playback fixture. A `test_export.mp4` found in the working tree is export
+   **output** from `examples/test2.rs` or `examples/export_test.rs`, not an
+   input clip, and **must not be used** as an audible-playback fixture.
 4. **Deterministic input mechanism** — for Class C, one of:
    - a human operator following the scripted procedure below (minimum
      viable, what this harness documents), or

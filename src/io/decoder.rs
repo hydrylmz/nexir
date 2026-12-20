@@ -78,7 +78,8 @@ impl Decoder {
         self.ctx
     }
 
-    /// Which hardware decoder, if any, this decoder actually attached.
+    /// Which hardware decoder, if any, this decoder actually attached and the
+    /// codec can actually use.
     ///
     /// G2c reads this rather than assuming: `Decoder::open` *probes* for hardware
     /// and silently falls back to software, and `open_sw` never probes at all. The
@@ -86,6 +87,15 @@ impl Decoder {
     /// a `DecodeInteropTarget` for a software decoder would hold 12.4 MB of VRAM
     /// per source that nothing ever writes into — and every frame would come back
     /// from the CPU path with the graph still bound to an empty texture.
+    ///
+    /// The value is `Some` only when the codec advertises a `HW_DEVICE_CTX` config
+    /// for that device type (`avcodec_get_hw_config`), not merely because FFmpeg
+    /// could create the device. The two are not the same: after the LGPL FFmpeg
+    /// switch the native H.264 decoder has no CUDA hw_config (cuvid is GPL), yet
+    /// creating a CUDA device still succeeded. `Decoder::open` used to report `Cuda`
+    /// anyway, FFmpeg decoded in software, `emit_frame` then called
+    /// `av_hwframe_transfer_data` on a system-memory frame, got EINVAL and dropped
+    /// every frame — grey preview and single-threaded decode.
     pub fn hw_type(&self) -> HwDeviceType {
         self.hw_type
     }
@@ -140,7 +150,7 @@ impl Decoder {
         // Step 4 — Probe and attach hardware device (best-effort; falls back to SW)
         // Skip for audio decoders — hardware video acceleration doesn't apply to audio.
         let hw_type = if enable_hw {
-            match probe_hardware_device() {
+            match probe_hardware_device(codec) {
                 Ok(Some((hw_type, hw_ctx))) => {
                     unsafe {
                         avcodec_set_hw_device_ctx(ctx, hw_ctx);
@@ -149,7 +159,13 @@ impl Decoder {
                     log::info!("[decoder] Attached hardware decoder: {:?}", hw_type);
                     hw_type
                 }
-                Ok(None) => HwDeviceType::None,
+                Ok(None) => {
+                    log::info!(
+                        "[decoder] no hardware device usable by this codec — using threaded \
+                         software decode"
+                    );
+                    HwDeviceType::None
+                }
                 Err(e) => {
                     eprintln!("[decoder] hw probe failed: {:?} — using software decode", e);
                     HwDeviceType::None

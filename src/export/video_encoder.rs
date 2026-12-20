@@ -114,19 +114,28 @@ impl VideoEncoder {
             // NVENC/AMF/QSV are only probed when the job's depth is one they can
             // take.  For a 10-bit HDR job that means HEVC only: no vendor H.264
             // encoder accepts P010, and asking for it is a guaranteed open
-            // failure that would just log noise before falling back.
-            let hw_candidates = match (job.video_codec, job.encode_bit_depth() >= 10) {
-                (VideoCodec::H264, false) => vec!["h264_nvenc", "h264_amf", "h264_qsv"],
-                (VideoCodec::H264, true) => vec![],
-                (VideoCodec::H265, _) => vec!["hevc_nvenc", "hevc_amf", "hevc_qsv"],
-                _ => vec![],
+            // failure that would just log noise before the codec is refused.
+            //
+            // `h264_qsv`/`hevc_qsv` are kept as candidates even though the pinned
+            // LGPL archive is built without `libvpl` and does not register them:
+            // `avcodec_find_encoder_by_name` simply returns null for a name that
+            // is not there, so a host that swaps in a QSV-capable FFmpeg gains
+            // Intel support without a code change.
+            //
+            // A `&[..]` rather than a `Vec` so the `for` below does not consume
+            // it: the names are reported again when every candidate has failed.
+            let hw_candidates: &[&str] = match (job.video_codec, job.encode_bit_depth() >= 10) {
+                (VideoCodec::H264, false) => &["h264_nvenc", "h264_amf", "h264_qsv"],
+                (VideoCodec::H264, true) => &[],
+                (VideoCodec::H265, _) => &["hevc_nvenc", "hevc_amf", "hevc_qsv"],
+                _ => &[],
             };
 
             let mut opened: Option<(*mut crate::io::ffi::avcodec::AVCodecContext, i32)> = None;
 
             // 1. Probe hardware encoders first
             for name in hw_candidates {
-                let cname = std::ffi::CString::new(name).unwrap();
+                let cname = std::ffi::CString::new(*name).unwrap();
                 let codec = avcodec_find_encoder_by_name(cname.as_ptr());
                 if !codec.is_null() {
                     log::info!("[encoder] Found hardware encoder candidate: {}", name);
@@ -143,8 +152,27 @@ impl VideoEncoder {
                 }
             }
 
-            // 2. Fallback to default software encoder if hardware encoders failed or unavailable
+            // 2. Fall back to a software encoder — but never for H.264/HEVC.
+            //
+            // `libx264`/`libx265` left with the GPL build, but that is not the
+            // whole story: the linked LGPL build registers OpenH264 as the default
+            // H.264 encoder, and `avcodec_find_encoder` answers HEVC with the
+            // MediaFoundation / D3D12VA / Vulkan encoders. Handing those out
+            // whenever NVENC or AMF is missing would be a quality promise this
+            // product does not want to make, so a `requires_hardware_encoder`
+            // codec stops here with a sentence the UI can show as-is.
+            // `CodecNotFound` was the dead end this replaces.
             if opened.is_none() {
+                if job.video_codec.requires_hardware_encoder() {
+                    return Err(EncodeError::HardwareEncoderRequired {
+                        codec: job.video_codec.display_name(),
+                        probed: hw_candidates
+                            .iter()
+                            .map(|name| (*name).to_string())
+                            .collect(),
+                    });
+                }
+
                 let codec = avcodec_find_encoder(job.video_codec.ffmpeg_id());
                 if codec.is_null() {
                     return Err(EncodeError::CodecNotFound);
@@ -642,6 +670,19 @@ impl Drop for VideoEncoder {
 #[derive(Debug)]
 pub enum EncodeError {
     CodecNotFound,
+    /// The job's codec is only encoded by a vendor GPU encoder and none opened.
+    ///
+    /// `codec` is the codec's display name and `probed` the hardware encoders
+    /// that were tried, which is what [`EncodeError`]'s `Display` impl needs to
+    /// tell the user what to do instead of printing an enum variant.
+    ///
+    /// Emitted by `VideoEncoder::open` for H.264/H.265 — see
+    /// [`VideoCodec::requires_hardware_encoder`] for why those two never fall
+    /// back to a software encoder.
+    HardwareEncoderRequired {
+        codec: &'static str,
+        probed: Vec<String>,
+    },
     Alloc,
     Open(String),
     Send(String),
@@ -649,6 +690,42 @@ pub enum EncodeError {
     SwsConvert,
     Interop(String),
 }
+
+impl std::fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CodecNotFound => write!(f, "FFmpeg has no encoder for the requested codec"),
+            Self::HardwareEncoderRequired { codec, probed } => {
+                let probed_text = if probed.is_empty() {
+                    // Reached by 10-bit H.264: no vendor H.264 encoder takes P010,
+                    // so nothing was even tried.
+                    format!("no encoder in this build takes {codec} at this bit depth")
+                } else {
+                    probed.join(", ")
+                };
+                write!(
+                    f,
+                    "{codec} export needs a hardware encoder, and none of the encoders Nexir \
+                     tried ({probed_text}) could be opened. Nexir does not encode {codec} on \
+                     the CPU: it ships an LGPL FFmpeg build with no libx264/libx265, and the \
+                     OpenH264 encoder that build does contain is deliberately not used. Update \
+                     your NVIDIA (NVENC) or AMD (AMF) GPU driver, or export as Apple ProRes or \
+                     VP9, which do encode on the CPU."
+                )
+            }
+            Self::Alloc => write!(f, "could not allocate encoder resources"),
+            Self::Open(message) => write!(f, "could not open the video encoder: {message}"),
+            Self::Send(message) => write!(f, "the video encoder rejected a frame: {message}"),
+            Self::Receive(message) => write!(f, "the video encoder failed: {message}"),
+            Self::SwsConvert => {
+                write!(f, "could not convert a frame to the encoder's pixel format")
+            }
+            Self::Interop(message) => write!(f, "GPU encode failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}
 
 // ─── Phase 7 addition ───────────────────────────────────────────────────────
 
@@ -707,20 +784,27 @@ pub enum VideoEncoderBackend {
     /// libavcodec path: CPU readback → sws_scale → FFmpeg encoder.
     ///
     /// **Not necessarily a CPU encode.** `VideoEncoder::open` probes
-    /// `h264_nvenc`/`hevc_nvenc` (then AMF, then QSV) before falling back to
-    /// libx264/libx265, so for H.264/HEVC jobs this usually still encodes on the
-    /// GPU — what it gives up versus `CudaNvenc` is the zero-copy upload, not
-    /// hardware acceleration. Genuine software encoding only happens when no
-    /// vendor encoder opens, or for codecs NVENC does not cover (ProRes, VP9).
+    /// `h264_nvenc`/`hevc_nvenc` (then AMF, then QSV), so for H.264/HEVC jobs
+    /// this usually still encodes on the GPU — what it gives up versus
+    /// `CudaNvenc` is the zero-copy upload, not hardware acceleration. If no
+    /// vendor encoder opens, H.264/HEVC exports fail with
+    /// [`EncodeError::HardwareEncoderRequired`] rather than falling back to a
+    /// software encoder; genuine software encoding is limited to codecs NVENC
+    /// does not cover (ProRes, VP9). See
+    /// [`VideoCodec::requires_hardware_encoder`].
     ///
     /// Chosen when CUDA interop is unavailable, the codec is outside NVENC's
     /// H.264/HEVC scope, or the output's bit depth / range cannot be signalled by
     /// the direct interop session (see `select`).
     FfmpegEncoder(VideoEncoder),
     /// Phase 7 path: zero-copy CUDA/NVENC — RTT texture → NV12 convert → NVENC.
-    /// `param_enc` is a minimal libx264 context opened solely to provide
-    /// `AVCodecContext` parameters for `Muxer::open` stream header setup.
-    /// It performs no actual encoding.
+    ///
+    /// `param_enc` is a second `VideoEncoder` opened through the same probe
+    /// chain, used only to hand `Muxer::open` an `AVCodecContext` to copy stream
+    /// parameters (codec id, dimensions, extradata) from. It encodes nothing.
+    /// It is not a libx264 context: the probe chain resolves to the same vendor
+    /// encoder the job asked for, so on this path it is an opened-but-unused
+    /// `h264_nvenc`/`hevc_nvenc` context.
     CudaNvenc {
         enc: crate::interop::encode_interop::EncodeInterop,
         param_enc: VideoEncoder,
@@ -904,5 +988,115 @@ impl VideoEncoderBackend {
             Self::CudaNvenc { enc, .. } => Some(enc),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::rational::Rational;
+    use crate::timeline::source::TransferFunction;
+    use std::path::PathBuf;
+
+    /// A job the encoder will look at. `open` reads the codec, the bit depth and
+    /// the frame geometry, so this is the smallest thing that reaches the
+    /// fallback branch.
+    fn job(codec: VideoCodec, hdr: bool) -> ExportJob {
+        let mut job = ExportJob::preset_web_h264(
+            PathBuf::from("encoder-selection-test.mp4"),
+            0,
+            90_000,
+            320,
+            240,
+            Rational { num: 30, den: 1 },
+            Rational::TIMEBASE_90K,
+        );
+        job.video_codec = codec;
+        if hdr {
+            // `encode_bit_depth` floors at 10 for a PQ/HLG job, which is what
+            // empties the H.264 hardware candidate list.
+            job.output_color.transfer_fn = TransferFunction::Pq;
+            job.output_color.bit_depth = 10;
+        }
+        job
+    }
+
+    #[test]
+    fn only_h264_and_hevc_are_hardware_encoder_only() {
+        assert!(VideoCodec::H264.requires_hardware_encoder());
+        assert!(VideoCodec::H265.requires_hardware_encoder());
+        // ProRes and VP9 are native FFmpeg encoders, so they keep working with
+        // no GPU encoder at all — which is why the refusal has to be per-codec.
+        assert!(!VideoCodec::ProRes.requires_hardware_encoder());
+        assert!(!VideoCodec::Vp9.requires_hardware_encoder());
+    }
+
+    /// The message a user with no working GPU encoder actually reads.
+    #[test]
+    fn the_missing_hardware_encoder_message_names_the_codecs_and_the_way_out() {
+        let error = EncodeError::HardwareEncoderRequired {
+            codec: VideoCodec::H264.display_name(),
+            probed: ["h264_nvenc", "h264_amf", "h264_qsv"]
+                .iter()
+                .map(|name| name.to_string())
+                .collect(),
+        };
+        let message = error.to_string();
+        for expected in [
+            "H.264",
+            "hardware encoder",
+            // What to do about it: the two GPU families the pinned build can use.
+            // Intel QSV is deliberately absent — the LGPL FFmpeg archive is built
+            // without `libvpl`, so naming it would send users after a driver that
+            // cannot help them. The encoder names that were tried are still
+            // listed, which is where `h264_qsv` shows up.
+            "NVENC",
+            "AMF",
+            "h264_nvenc",
+            "h264_amf",
+            // Why there is no CPU path, and the fact that OpenH264 is present in
+            // the linked build but refused on purpose.
+            "libx264",
+            "OpenH264",
+            // The alternative that still works without a GPU encoder.
+            "ProRes",
+            "VP9",
+        ] {
+            assert!(
+                message.contains(expected),
+                "message omitted {expected:?}: {message}"
+            );
+        }
+        assert!(
+            !message.contains("CodecNotFound"),
+            "the message must read as prose: {message}"
+        );
+    }
+
+    /// A codec no candidate can take must be refused, not misreported.
+    ///
+    /// 10-bit H.264 is used because it reaches the fallback branch on every host:
+    /// no vendor H.264 encoder accepts P010, so the probe list is empty by
+    /// construction and no encoder is opened. The 8-bit case on a machine without
+    /// any GPU encoder goes through the same lines.
+    #[test]
+    fn a_codec_no_encoder_can_take_is_refused_rather_than_reported_as_unknown() {
+        let error = VideoEncoder::open(&job(VideoCodec::H264, true))
+            .err()
+            .expect("10-bit H.264 has no encoder and must not open one");
+        match &error {
+            EncodeError::HardwareEncoderRequired { codec, probed } => {
+                assert_eq!(*codec, "H.264");
+                assert!(probed.is_empty(), "nothing was probed, got {probed:?}");
+            }
+            // This is the regression this test guards: an unhelpful variant
+            // reaching the UI instead of an explanation.
+            other => panic!("expected HardwareEncoderRequired, got {other:?}"),
+        }
+        // And the text still explains itself when nothing could even be tried.
+        assert!(
+            error.to_string().contains("bit depth"),
+            "the empty-candidate case has to say why: {error}"
+        );
     }
 }

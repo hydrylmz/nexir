@@ -27,7 +27,7 @@
 //
 // Run:
 //     cargo build --example g2e_interop_target_probe --release
-//     cp target/debug/*.dll target/release/examples/    # cuda.dll beside the binary
+//     cp target/debug/*.dll target/release/examples/    # FFmpeg DLLs beside the binary
 //     ./target/release/examples/g2e_interop_target_probe.exe
 
 use std::sync::Arc;

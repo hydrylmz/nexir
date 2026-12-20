@@ -71,7 +71,7 @@
 //
 // Run:
 //     cargo build -p nexir --example b_decode_split_probe --release
-//     cp target/debug/*.dll target/release/examples/   # cuda.dll beside the binary
+//     cp target/debug/*.dll target/release/examples/   # FFmpeg DLLs beside the binary
 //     ./target/release/examples/b_decode_split_probe.exe
 //
 // With no arguments it uses the four `MULTI_4K60_SOURCES` fixtures, which are
