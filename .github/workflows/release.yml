@@ -123,6 +123,9 @@ jobs:
           Copy-Item C:\ffmpeg\LICENSE.txt "$dist\FFMPEG_LICENSE.txt"
           Copy-Item licenses\OFL-1.1.txt "$dist\OFL-1.1.txt"
           Copy-Item licenses\UFL-1.0.txt "$dist\UFL-1.0.txt"
+          # Tracked template, copied by package_windows.ps1 too, so both ZIPs
+          # carry the same README.txt bytes (pinned to LF by .gitattributes).
+          Copy-Item dist\README.txt "$dist\README.txt"
           Compress-Archive -Path "$dist\*" -DestinationPath $env:RELEASE_ASSET
 
       - name: Check the release asset contents
@@ -136,8 +139,8 @@ jobs:
           try {
             $names = $zip.Entries | ForEach-Object { $_.FullName }
             $required = @(
-              "nexir.exe", "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "FFMPEG_LICENSE.txt",
-              "OFL-1.1.txt", "UFL-1.0.txt",
+              "nexir.exe", "README.txt", "LICENSE.txt", "THIRD_PARTY_NOTICES.md",
+              "FFMPEG_LICENSE.txt", "OFL-1.1.txt", "UFL-1.0.txt",
               "avcodec-62.dll", "avdevice-62.dll", "avfilter-11.dll", "avformat-62.dll",
               "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"
             )

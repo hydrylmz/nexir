@@ -82,39 +82,15 @@ foreach ($licence in @(
     Write-Host "  -> Bundled $($licence.Dest)" -ForegroundColor DarkGray
 }
 
-# Create a friendly README.txt
-$readmeContent = @"
-==================================================
-                 NEXIR VIDEO EDITOR
-==================================================
-
-Nexir is a GPU-accelerated non-linear video editor written in Rust.
-
-HOW TO RUN:
-1. Double-click `nexir.exe` to launch the application.
-   Keep the FFmpeg DLLs in the same folder as nexir.exe.
-
-SYSTEM REQUIREMENTS:
-- Windows 10/11 (64-bit)
-- DirectX 12 compatible GPU
-- For H.264 and H.265/HEVC export: a GPU encoder (NVIDIA NVENC or AMD AMF) with
-  an up-to-date driver. Nexir ships an LGPL FFmpeg build and does not encode
-  H.264/H.265 on the CPU, so with no hardware encoder available those exports
-  stop with a message instead of falling back. Intel QSV is not available with
-  the bundled FFmpeg build. Apple ProRes and VP9 export works on the CPU.
-
-DECODING:
-Playback and decoding of H.264/HEVC and other formats need no GPU encoder and
-work on any DirectX 12 machine.
-
-LICENCE:
-Nexir is proprietary software - see LICENSE.txt. The bundled FFmpeg libraries
-and every other third-party component, including which FFmpeg build these DLLs
-came from, are listed in THIRD_PARTY_NOTICES.md and FFMPEG_LICENSE.txt. The
-font licence texts embedded in the binary are OFL-1.1.txt and UFL-1.0.txt.
-"@
-
-Set-Content -Path (Join-Path $distDir "README.txt") -Value $readmeContent
+# The release README is a tracked file, not generated here: the Windows release
+# workflow copies the same dist\README.txt, so a local ZIP and a CI ZIP ship the
+# same bytes (see .gitattributes for the line-ending pin).
+$readmeSource = Join-Path $PSScriptRoot "dist\README.txt"
+if (-not (Test-Path $readmeSource)) {
+    throw "README template missing: $readmeSource"
+}
+Copy-Item $readmeSource (Join-Path $distDir "README.txt")
+Write-Host "  -> Bundled README.txt" -ForegroundColor DarkGray
 
 # Step 5: Archive everything into a single zip file
 # The asset name changed from nexir-x86_64-pc-windows-msvc.zip in v0.1.3; see
@@ -127,6 +103,28 @@ if (Test-Path $zipFile) {
 
 Write-Host "[5/5] Creating zip archive: $assetName..." -ForegroundColor Yellow
 Compress-Archive -Path (Join-Path $distDir "*") -DestinationPath $zipFile
+
+# Check the archive that was actually written, with the same required list as
+# .github/workflows/release.yml's "Check the release asset contents" step.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($zipFile)
+try {
+    $names = $archive.Entries | ForEach-Object { $_.FullName }
+    $required = @(
+        "nexir.exe", "README.txt", "LICENSE.txt", "THIRD_PARTY_NOTICES.md",
+        "FFMPEG_LICENSE.txt", "OFL-1.1.txt", "UFL-1.0.txt",
+        "avcodec-62.dll", "avdevice-62.dll", "avfilter-11.dll", "avformat-62.dll",
+        "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"
+    )
+    $missing = $required | Where-Object { $names -notcontains $_ }
+    if ($missing) { throw "the release ZIP is missing: $($missing -join ', ')" }
+    if ($assetName -eq "nexir-x86_64-pc-windows-msvc.zip") {
+        throw "the legacy asset name would be offered to pre-0.1.3 installs"
+    }
+} finally {
+    $archive.Dispose()
+}
+Write-Host "  -> Verified the release ZIP contents" -ForegroundColor DarkGray
 
 # Clean up temp dist folder
 Remove-Item -Recurse -Force $distDir
