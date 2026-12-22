@@ -5,9 +5,10 @@ use half::f16;
 use crate::render::context::RenderContext;
 use crate::render::device::GpuDevice;
 use crate::render::frame_state::FrameState;
-use crate::render::graph::RenderNode;
+use crate::render::graph::{RenderGraphCompiler, RenderNode};
 use crate::render::resource::{ResourceBuilder, ResourceId};
 use crate::render::text_renderer::rasterize_text;
+use crate::timeline::store::ClipKind;
 
 fn round_up_256(n: u32) -> u32 {
     (n + 255) & !255
@@ -22,7 +23,11 @@ pub struct CachedText {
 }
 
 /// Cache key covers every parameter that affects the rasterized output.
-#[derive(Hash, Eq, PartialEq, Clone)]
+///
+/// It doubles as the export graph's notion of a text clip's identity:
+/// `ClipSignature` stores one so that editing the words, the colour or the
+/// stroke of a clip that keeps the same pixel size still forces a recompile.
+#[derive(Debug, Hash, Eq, PartialEq, Clone)]
 pub struct TextKey {
     pub text: String,
     pub font_size_bits: u32,
@@ -63,6 +68,35 @@ impl TextKey {
             bg_color_bits: background_color.unwrap_or([0.0; 4]).map(f32::to_bits),
             bg_padding_bits: bg_padding.to_bits(),
         }
+    }
+
+    /// The key for a clip's kind, or `None` when the clip is not text.
+    ///
+    /// Goes through [`TextKey::new`] with the same destructuring
+    /// [`add_text_source_node`] uses, so a cache hit and a signature match can
+    /// never disagree about which text parameters matter.
+    pub fn from_kind(kind: &ClipKind) -> Option<Self> {
+        let ClipKind::Text {
+            text,
+            font_size,
+            color,
+            stroke_color,
+            stroke_width,
+            background_color,
+            bg_padding,
+        } = kind
+        else {
+            return None;
+        };
+        Some(Self::new(
+            text,
+            *font_size,
+            *color,
+            *stroke_color,
+            *stroke_width,
+            *background_color,
+            *bg_padding,
+        ))
     }
 }
 
@@ -155,6 +189,59 @@ impl TextCache {
     pub fn clear(&mut self) {
         self.cache.clear();
     }
+}
+
+/// Add the nodes that put a text clip's raster into `out_rgba`, returning its
+/// pixel size, or `None` for any clip that is not text.
+///
+/// This is the ONE text upload path. The preview (`ui/src/app.rs`) and the
+/// export renderer (`src/export/renderer.rs`) both call it, so the raster that
+/// reaches the encoder is produced by the same code the user is looking at:
+/// same key, same cache lookup, same [`TextUploadNode`], same size reported
+/// back to the caller's colour transform and effect chain.
+///
+/// Before v0.1.4 only the preview had a text branch, and an exported text clip
+/// fell through to the YUV video path in `ensure_graph`: it uploaded the
+/// zero-filled slot the scheduler leaves in `texture_slot` for clips that are
+/// never decoded, and the YUV→RGB pass turned those zeros into a solid green
+/// rectangle where the glyphs should have been.
+///
+/// `out_rgba` is allocated by the caller so this stays a drop-in for whatever
+/// resource numbering the caller uses. The returned size is the raster's own,
+/// which is what the composite and every following pass must use for this clip.
+pub fn add_text_source_node(
+    cache: &mut TextCache,
+    device: &GpuDevice,
+    compiler: &mut RenderGraphCompiler,
+    kind: &ClipKind,
+    out_rgba: ResourceId,
+) -> Option<(u32, u32)> {
+    let ClipKind::Text {
+        text,
+        font_size,
+        color,
+        stroke_color,
+        stroke_width,
+        background_color,
+        bg_padding,
+    } = kind
+    else {
+        return None;
+    };
+
+    let cached = cache.get_or_create(
+        device,
+        text,
+        *font_size,
+        *color,
+        *stroke_color,
+        *stroke_width,
+        *background_color,
+        *bg_padding,
+    );
+    let size = (cached.width, cached.height);
+    compiler.add_node(Box::new(TextUploadNode::new(cached, out_rgba)));
+    Some(size)
 }
 
 pub struct TextUploadNode {

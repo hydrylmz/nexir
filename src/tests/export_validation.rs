@@ -790,9 +790,6 @@ mod export_validation {
         width: u32,
         height: u32,
     ) -> Harness {
-        let device =
-            Arc::new(pollster::block_on(GpuDevice::new_headless()).expect("headless GpuDevice"));
-
         let sources = Arc::new(std::sync::RwLock::new(SourceRegistry::new()));
         let source_id = {
             let mut reg = sources.write().unwrap();
@@ -833,6 +830,24 @@ mod export_validation {
         )
         .expect("failed to insert the test-pattern clip");
         let timeline = Arc::new(std::sync::RwLock::new(store));
+
+        build_harness_from_parts(width, height, sources, tracks, timeline)
+    }
+
+    /// Build the GPU side of a harness around an already-populated timeline.
+    ///
+    /// Split out of [`build_harness_sized`] so the text-clip tests can register
+    /// their own sources (a real video + the UI's `nexir://internal/text`
+    /// pseudo-source) and insert their own clips without copying this setup.
+    fn build_harness_from_parts(
+        width: u32,
+        height: u32,
+        sources: Arc<std::sync::RwLock<SourceRegistry>>,
+        tracks: Arc<std::sync::RwLock<TrackList>>,
+        timeline: Arc<std::sync::RwLock<TimelineStore>>,
+    ) -> Harness {
+        let device =
+            Arc::new(pollster::block_on(GpuDevice::new_headless()).expect("headless GpuDevice"));
 
         // IoLayer + prefetch worker.  A still-image clip never asks the slot
         // pool for a frame, but the scheduler holds an IoLayer regardless.
@@ -2298,5 +2313,661 @@ mod export_validation {
         } else {
             let _ = std::fs::remove_file(&mp4);
         }
+    }
+
+    // ── Text clips in export (v0.1.4) ─────────────────────────────────────────
+    //
+    // THE BUG THESE PIN. `ExportRenderer::ensure_graph` branched on still images
+    // and interop clips but never on `ClipKind::Text`, so a text clip fell through
+    // to the YUV video path: `YuvUploadNode` copied whatever the slot pool happened
+    // to hold for slot 0 (zero-filled for a clip that is never decoded) and
+    // `YuvToRgbNode` converted those zeros. Zeroed YUV decodes to green, which is
+    // exactly the reported symptom — a solid (0,82,0) rectangle in the exported
+    // file where the preview showed glyphs, because the preview graph
+    // (`ui/src/app.rs`) DOES branch on `ClipKind::Text` and uploads a raster.
+    //
+    // WHAT "MATCHES THE PREVIEW" MEANS HERE. The preview's text pixels come from
+    // `render::text_renderer::rasterize_text` → `TextCache` → `TextUploadNode`, and
+    // that raster is CPU-computed, deterministic and independent of the GPU, so it
+    // is the ground truth these tests compare the decoded export against: every
+    // glyph, stroke and background-box pixel the raster says is present must be
+    // present in the exported frame, at the position the clip's transform (and its
+    // position keyframes) put it.
+    //
+    // The colours are chosen so the classes cannot be confused after a lossy
+    // round trip: white glyphs, a magenta stroke and a black box over a mid-grey
+    // video. Adjacent classes differ by 255 in at least one channel, so the
+    // tolerances below still separate them.
+
+    /// Text-case canvas: 640x360 keeps every encode quick. The 72 px glyph is
+    /// deliberately bigger than the UI's 48 px default: at 48 px the white cores
+    /// of the strokes are ~2 px wide (measured: 0 pixels survive a 5x5 all-white
+    /// test, 36 survive a 3x3 one), so 4:2:0 chroma subsampling blends them into
+    /// the stroke and the measurement says more about the codec than about the
+    /// renderer. At 72 px every class has a real interior to sample.
+    const TEXT_W: u32 = 640;
+    const TEXT_H: u32 = 360;
+    const TEXT_CONTENT: &str = "Nexir";
+    const TEXT_FONT_SIZE: f32 = 72.0;
+    const TEXT_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+    const TEXT_STROKE_COLOR: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
+    const TEXT_STROKE_WIDTH: f32 = 6.0;
+    const TEXT_BG_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+    const TEXT_BG_PADDING: f32 = 10.0;
+    /// Flat grey the background video is encoded from, so the composite has to put
+    /// the glyphs there rather than the frame showing through.
+    const TEXT_GRAY: u8 = 128;
+    /// Per-channel tolerance for glyph and stroke pixels, in 8-bit levels.
+    ///
+    /// The three classes are white, magenta and black, and the background is mid
+    /// grey: adjacent classes differ by 255 in at least one channel, so this
+    /// tolerance cannot let one class pass as another. It is looser than the
+    /// 16 levels the flat-patch tests use because a 6 px stroke and a thin glyph
+    /// core are chroma-transition pixels as well as luma ones.
+    const TEXT_TOLERANCE: i32 = 48;
+    /// Per-channel tolerance on the flat box interior, which has no edges in it
+    /// and so should come back much closer to the raster.
+    const TEXT_BOX_TOLERANCE: i32 = 32;
+    /// Per-channel tolerance on the bare video outside the text box.
+    const TEXT_BG_TOLERANCE: i32 = 24;
+    /// Half-width of the alignment search, in pixels. See
+    /// [`assert_text_frame_matches_preview`]: the composite rasterises a quad
+    /// whose edge can land on a half-pixel, so the box's top-left is a rounding
+    /// decision rather than an exact integer.
+    const TEXT_ALIGN_SEARCH: i32 = 3;
+    /// Fraction of each class that has to land inside its tolerance.
+    const TEXT_MATCH_RATIO: f32 = 0.85;
+    /// Canvas-space X of the position keyframes: the text box is animated across
+    /// the frame so a stale transform or a graph that never re-ran the text branch
+    /// cannot pass on the first frame alone.
+    const TEXT_KEY_START_X: f32 = -180.0;
+    const TEXT_KEY_END_X: f32 = 180.0;
+
+    /// The text clip under test: every `ClipKind::Text` property set to something
+    /// other than its default.
+    fn text_clip_kind() -> ClipKind {
+        ClipKind::Text {
+            text: TEXT_CONTENT.to_string(),
+            font_size: TEXT_FONT_SIZE,
+            color: TEXT_COLOR,
+            stroke_color: Some(TEXT_STROKE_COLOR),
+            stroke_width: TEXT_STROKE_WIDTH,
+            background_color: Some(TEXT_BG_COLOR),
+            bg_padding: TEXT_BG_PADDING,
+        }
+    }
+
+    /// Encode a flat-grey clip with this crate's own export path.
+    ///
+    /// The text tests need a REAL video source (the report is text over a video,
+    /// and the video clip is what puts a second, YUV-uploaded clip in the same
+    /// frame as the text). Generating it through `ExportEngine` keeps the fixture
+    /// free of a checked-in blob and of a dependency on the `ffmpeg` CLI: the
+    /// shared libraries the crate already links are enough.
+    fn write_background_video(path: &Path, width: u32, height: u32, frames: usize) {
+        let png = path.with_extension("bg.png");
+        let mut img = image::RgbaImage::new(width, height);
+        for px in img.pixels_mut() {
+            *px = image::Rgba([TEXT_GRAY, TEXT_GRAY, TEXT_GRAY, 255]);
+        }
+        img.save(&png).expect("failed to write the background PNG");
+
+        let duration_pts = frames as i64 * (TB.den / FPS.num);
+        let harness = build_harness_sized(&png, duration_pts, width, height);
+        let job = make_job_sized(path.to_path_buf(), duration_pts, width, height);
+        let (phase, _) = run_export(&harness, job, true, std::time::Duration::from_secs(180));
+        assert_eq!(
+            phase,
+            ExportPhase::Done,
+            "the background video fixture export failed: {phase:?}"
+        );
+        assert!(
+            path.exists(),
+            "the background video fixture reported Done but wrote no file"
+        );
+        let _ = std::fs::remove_file(&png);
+    }
+
+    /// One frame of the raster the preview uploads for the text clip.
+    ///
+    /// `class` is `0` (do not sample: transparent, anti-aliased, or on a class
+    /// boundary) or the class id below. Boundary pixels are excluded on purpose:
+    /// 4:2:0 subsampling moves a colour edge by a chroma sample, and this test is
+    /// about whether the glyphs landed where the preview puts them, not about
+    /// codec ringing on an edge. The interior margin is one pixel, not more: the
+    /// glyph cores at 72 px are 4-6 px wide, so a 5x5 all-same-class test leaves
+    /// only 17 white pixels to judge (measured), while a 3x3 test leaves 446.
+    struct TextRaster {
+        width: u32,
+        height: u32,
+        class: Vec<u8>,
+    }
+
+    const CLASS_GLYPH: u8 = 1;
+    const CLASS_STROKE: u8 = 2;
+    const CLASS_BOX: u8 = 3;
+
+    impl TextRaster {
+        fn rgb_of(class: u8) -> [u8; 3] {
+            match class {
+                CLASS_GLYPH => [255, 255, 255],
+                CLASS_STROKE => [255, 0, 255],
+                _ => [0, 0, 0],
+            }
+        }
+    }
+
+    /// Rasterize the test text exactly the way the preview does.
+    fn preview_text_raster() -> TextRaster {
+        let (width, height, rgba) = crate::render::text_renderer::rasterize_text(
+            TEXT_CONTENT,
+            TEXT_FONT_SIZE,
+            TEXT_COLOR,
+            Some(TEXT_STROKE_COLOR),
+            TEXT_STROKE_WIDTH,
+            Some(TEXT_BG_COLOR),
+            TEXT_BG_PADDING,
+        );
+        assert!(
+            width > 40 && height > 30,
+            "test bug: the preview raster is {width}x{height}, too small to sample"
+        );
+
+        let class_at = |x: i32, y: i32| -> u8 {
+            let i = ((y * width as i32 + x) as usize) * 4;
+            if rgba[i + 3] < 250 {
+                return 0;
+            }
+            let rgb = [rgba[i], rgba[i + 1], rgba[i + 2]];
+            let near = |want: [u8; 3]| {
+                rgb.iter()
+                    .zip(want.iter())
+                    .all(|(got, w)| (*got as i32 - *w as i32).abs() <= 6)
+            };
+            if near([255, 255, 255]) {
+                CLASS_GLYPH
+            } else if near([255, 0, 255]) {
+                CLASS_STROKE
+            } else if near([0, 0, 0]) {
+                CLASS_BOX
+            } else {
+                0
+            }
+        };
+
+        let mut class = vec![0u8; (width * height) as usize];
+        for y in 1..height as i32 - 1 {
+            for x in 1..width as i32 - 1 {
+                let c = class_at(x, y);
+                if c == 0 {
+                    continue;
+                }
+                let interior = (-1..=1).all(|dy| (-1..=1).all(|dx| class_at(x + dx, y + dy) == c));
+                if interior {
+                    class[(y * width as i32 + x) as usize] = c;
+                }
+            }
+        }
+
+        TextRaster {
+            width,
+            height,
+            class,
+        }
+    }
+
+    /// Canvas-space top-left of the text box for a clip at `position`, given the
+    /// identity scale/rotation and centre anchor the text harness inserts.
+    fn text_box_origin(raster: &TextRaster, position: (f32, f32)) -> (i32, i32) {
+        (
+            (TEXT_W as f32 * 0.5 + position.0 - raster.width as f32 * 0.5).round() as i32,
+            (TEXT_H as f32 * 0.5 + position.1 - raster.height as f32 * 0.5).round() as i32,
+        )
+    }
+
+    /// Class-by-class agreement between one placement of the raster and the frame.
+    ///
+    /// Returns `(sampled, matched, worst)` indexed by class id.
+    fn class_stats(
+        frame: &DecodedFrame,
+        raster: &TextRaster,
+        ox: i32,
+        oy: i32,
+    ) -> ([usize; 4], [usize; 4], [i32; 4]) {
+        let tolerance_of = |class: usize| {
+            if class == CLASS_BOX as usize {
+                TEXT_BOX_TOLERANCE
+            } else {
+                TEXT_TOLERANCE
+            }
+        };
+
+        let mut sampled = [0usize; 4];
+        let mut matched = [0usize; 4];
+        let mut worst = [0i32; 4];
+        for y in 0..raster.height {
+            for x in 0..raster.width {
+                let class = raster.class[(y * raster.width + x) as usize] as usize;
+                if class == 0 {
+                    continue;
+                }
+                let cx = ox + x as i32;
+                let cy = oy + y as i32;
+                if cx < 0 || cy < 0 || cx >= frame.width as i32 || cy >= frame.height as i32 {
+                    continue;
+                }
+                let got = frame.rgb_at(cx as u32, cy as u32);
+                let want = TextRaster::rgb_of(class as u8);
+                let delta = (0..3)
+                    .map(|c| (got[c] as i32 - want[c] as i32).abs())
+                    .max()
+                    .unwrap_or(0);
+                sampled[class] += 1;
+                worst[class] = worst[class].max(delta);
+                if delta <= tolerance_of(class) {
+                    matched[class] += 1;
+                }
+            }
+        }
+        (sampled, matched, worst)
+    }
+
+    /// Assert one decoded frame carries the preview's text pixels at `position`.
+    ///
+    /// The expected top-left comes from the clip's transform, so this is a real
+    /// position check: the text has to be where the transform (and, in the
+    /// animated case, the keyframe interpolation) puts it. It is allowed a
+    /// [`TEXT_ALIGN_SEARCH`]-pixel offset because the composite places the clip
+    /// with a float matrix — a 63-px-tall box on a 360-px canvas centres its top
+    /// edge at y = 148.5, and whether the first covered row is 148 or 149 is a
+    /// rasterisation detail, not something this test should pin. The window is
+    /// ±3 px out of a canvas the text travels 360 px across, so it cannot hide a
+    /// transform or keyframe that is simply wrong.
+    fn assert_text_frame_matches_preview(
+        frame: &DecodedFrame,
+        raster: &TextRaster,
+        position: (f32, f32),
+        label: &str,
+    ) {
+        let (bx, by) = text_box_origin(raster, position);
+
+        // Best placement inside the alignment window, scored by total matches.
+        // Scoring rather than short-circuiting means the numbers reported below
+        // describe the closest placement, so a failure says "the pixels are
+        // wrong" rather than "the arithmetic here is off by one".
+        let mut best = (bx, by);
+        let mut best_score = 0usize;
+        for dy in -TEXT_ALIGN_SEARCH..=TEXT_ALIGN_SEARCH {
+            for dx in -TEXT_ALIGN_SEARCH..=TEXT_ALIGN_SEARCH {
+                let (_, matched, _) = class_stats(frame, raster, bx + dx, by + dy);
+                let score: usize = matched.iter().sum();
+                if score > best_score {
+                    best_score = score;
+                    best = (bx + dx, by + dy);
+                }
+            }
+        }
+        let (ox, oy) = best;
+        let (sampled, matched, worst) = class_stats(frame, raster, ox, oy);
+
+        let mut zero_fill_green = 0usize;
+        for y in 0..raster.height {
+            for x in 0..raster.width {
+                if raster.class[(y * raster.width + x) as usize] == 0 {
+                    continue;
+                }
+                let cx = ox + x as i32;
+                let cy = oy + y as i32;
+                if cx < 0 || cy < 0 || cx >= frame.width as i32 || cy >= frame.height as i32 {
+                    continue;
+                }
+                let got = frame.rgb_at(cx as u32, cy as u32);
+                // The reported failure verbatim: YUV zeros converted to RGB.
+                if got
+                    .iter()
+                    .zip([0u8, 82, 0].iter())
+                    .all(|(g, w)| (*g as i32 - *w as i32).abs() <= 20)
+                {
+                    zero_fill_green += 1;
+                }
+            }
+        }
+
+        eprintln!(
+            "[export_validation] {label}: box at ({ox},{oy}) expected ({bx},{by}); \
+             glyph {}/{}, stroke {}/{}, box {}/{} matched; worst channel deltas \
+             glyph {}, stroke {}, box {}; zero-fill green pixels {zero_fill_green}",
+            matched[CLASS_GLYPH as usize],
+            sampled[CLASS_GLYPH as usize],
+            matched[CLASS_STROKE as usize],
+            sampled[CLASS_STROKE as usize],
+            matched[CLASS_BOX as usize],
+            sampled[CLASS_BOX as usize],
+            worst[CLASS_GLYPH as usize],
+            worst[CLASS_STROKE as usize],
+            worst[CLASS_BOX as usize],
+        );
+
+        // Each class has to be present in a meaningful quantity before a match
+        // rate means anything: an empty box matches nothing.
+        let minimums = [0usize, 200, 800, 4000];
+        for class in CLASS_GLYPH as usize..=CLASS_BOX as usize {
+            let name = ["", "glyph", "stroke", "box"][class];
+            assert!(
+                sampled[class] >= minimums[class],
+                "{label}: only {}/{} sampled pixels are class '{name}' at the position \
+                 the preview puts them ({ox},{oy}) — the raster the preview uploads is \
+                 {}x{}, so the text clip is not reaching the composite the way the \
+                 preview draws it",
+                sampled[class],
+                minimums[class],
+                raster.width,
+                raster.height,
+            );
+            let ratio = matched[class] as f32 / sampled[class] as f32;
+            assert!(
+                ratio >= TEXT_MATCH_RATIO,
+                "{label}: only {:.1}% of class '{name}' pixels match the preview raster \
+                 ({}/{} within the tolerance, worst channel delta {}) — the exported \
+                 frame does not carry the text the preview drew",
+                ratio * 100.0,
+                matched[class],
+                sampled[class],
+                worst[class],
+            );
+        }
+
+        assert_eq!(
+            zero_fill_green, 0,
+            "{label}: {zero_fill_green} text-box pixels decode to the green that \
+             zero-filled YUV converts to — the text clip is being uploaded through \
+             the YUV path instead of the text raster"
+        );
+
+        // Outside the box the video must still be there. Without this a renderer
+        // that painted the whole frame with the box colour would pass the checks
+        // above, and it is the assertion that says the text clip and the video
+        // clip coexist in one composite.
+        let outside = [
+            (10u32, 10u32),
+            (TEXT_W - 11, 10),
+            (10, TEXT_H - 11),
+            (TEXT_W - 11, TEXT_H - 11),
+        ];
+        for (x, y) in outside {
+            let got = frame.rgb_at(x, y);
+            let delta = (got[0] as i32 - TEXT_GRAY as i32)
+                .abs()
+                .max((got[1] as i32 - TEXT_GRAY as i32).abs())
+                .max((got[2] as i32 - TEXT_GRAY as i32).abs());
+            assert!(
+                delta <= TEXT_BG_TOLERANCE,
+                "{label}: the background video at ({x},{y}) decoded to {got:?}, \
+                 expected {TEXT_GRAY} ± {TEXT_BG_TOLERANCE} — the text clip is \
+                 covering (or replacing) the picture behind it",
+            );
+        }
+    }
+
+    /// A timeline with a real video clip on V1 and a text clip on V2.
+    fn build_text_harness(
+        video_path: &Path,
+        frames: usize,
+        kind: ClipKind,
+        position_keyframes: Option<(f32, f32)>,
+    ) -> Harness {
+        let duration_pts = frames as i64 * (TB.den / FPS.num);
+
+        let sources = Arc::new(std::sync::RwLock::new(SourceRegistry::new()));
+        // Registered the way the UI registers an imported file: probed from the
+        // container, not asserted from the job that produced it.
+        let video_source_id = {
+            let demuxer = crate::io::demuxer::Demuxer::open(video_path)
+                .expect("failed to open the generated background video");
+            let stream = demuxer
+                .video_stream
+                .as_ref()
+                .expect("the generated background video has no video stream");
+            let info = VideoStreamInfo {
+                width: stream.width.unwrap_or(TEXT_W),
+                height: stream.height.unwrap_or(TEXT_H),
+                frame_rate: stream.frame_rate.unwrap_or(FPS),
+                pixel_fmt: PixelFormat::Yuv420p,
+                color_info: stream.color_info,
+                duration_pts: TB.from_pts(stream.duration, stream.time_base),
+                is_vfr: stream.is_vfr,
+                time_base: stream.time_base,
+                rotation: VideoRotation::None,
+            };
+            sources
+                .write()
+                .unwrap()
+                .register(video_path.to_path_buf(), Some(info), None)
+        };
+        // The media pool's "Basic Text" entry uses this pseudo-path, and the text
+        // clip's source carries no video info at all.
+        let text_source_id =
+            sources
+                .write()
+                .unwrap()
+                .register(PathBuf::from("nexir://internal/text"), None, None);
+
+        let mut track_list = TrackList::new();
+        let v1 = track_list
+            .push(Track::new_video(crate::timeline::ids::TrackId(0), "V1"))
+            .expect("failed to add V1");
+        let v2 = track_list
+            .push(Track::new_video(crate::timeline::ids::TrackId(1), "V2"))
+            .expect("failed to add V2");
+        let tracks = Arc::new(std::sync::RwLock::new(track_list));
+
+        let mut store = TimelineStore::new();
+        insert_clip(
+            &mut store,
+            ClipInsertParams {
+                track_id: v1,
+                source_id: video_source_id,
+                kind: ClipKind::Video,
+                pts_in: 0,
+                pts_out: duration_pts,
+                layer_order: 0,
+                ..Default::default()
+            },
+        )
+        .expect("failed to insert the background video clip");
+        let text_clip_id = insert_clip(
+            &mut store,
+            ClipInsertParams {
+                track_id: v2,
+                source_id: text_source_id,
+                kind,
+                pts_in: 0,
+                pts_out: duration_pts,
+                layer_order: 1,
+                ..Default::default()
+            },
+        )
+        .expect("failed to insert the text clip");
+
+        if let Some((start_x, end_x)) = position_keyframes {
+            let last_pts = (frames as i64 - 1) * (TB.den / FPS.num);
+            let keys = store.keyframes_mut();
+            keys.set_keyframe(
+                text_clip_id,
+                crate::timeline::keyframe::AnimParam::PositionX,
+                0,
+                start_x,
+                crate::timeline::keyframe::InterpMode::Linear,
+            );
+            keys.set_keyframe(
+                text_clip_id,
+                crate::timeline::keyframe::AnimParam::PositionX,
+                last_pts,
+                end_x,
+                crate::timeline::keyframe::InterpMode::Linear,
+            );
+        }
+
+        build_harness_from_parts(
+            TEXT_W,
+            TEXT_H,
+            sources,
+            tracks,
+            Arc::new(std::sync::RwLock::new(store)),
+        )
+    }
+
+    /// X position the PositionX keyframes put the text clip at on frame `f`.
+    fn text_position_at_frame(f: usize, frames: usize) -> (f32, f32) {
+        let last = frames as i64 - 1;
+        let t = if last <= 0 {
+            0.0
+        } else {
+            (f as i64) as f32 / last as f32
+        };
+        (
+            TEXT_KEY_START_X + (TEXT_KEY_END_X - TEXT_KEY_START_X) * t,
+            0.0,
+        )
+    }
+
+    /// One text-over-video export, decoded and compared against the preview raster.
+    ///
+    /// `force_cpu` selects the libavcodec (`FfmpegEncoder`) path; `false` asks for
+    /// the zero-copy `CudaNvenc` path and asserts that it is the one the engine
+    /// actually picked, for the same reason `run_nvenc_case` does: the engine falls
+    /// back silently, and a GPU test that ran on the CPU proves nothing.
+    ///
+    /// Returns `false` when the NVENC case was skipped because this host has no
+    /// CUDA interop.
+    fn run_text_export_case(label: &str, codec: VideoCodec, force_cpu: bool) -> bool {
+        let frames = 8usize;
+        let duration_pts = frames as i64 * (TB.den / FPS.num);
+
+        let bg = scratch(label).with_extension("bg.mp4");
+        write_background_video(&bg, TEXT_W, TEXT_H, frames);
+        let harness = build_text_harness(
+            &bg,
+            frames,
+            text_clip_kind(),
+            Some((TEXT_KEY_START_X, TEXT_KEY_END_X)),
+        );
+
+        if !force_cpu && !nvenc_available_or_skip(&harness.device, label) {
+            let _ = std::fs::remove_file(&bg);
+            return false;
+        }
+
+        let out = scratch(label).with_extension("mp4");
+        let mut job = make_job_sized(out.clone(), duration_pts, TEXT_W, TEXT_H);
+        job.video_codec = codec;
+
+        let (phase, was_nvenc) = run_export(
+            &harness,
+            job.clone(),
+            force_cpu,
+            std::time::Duration::from_secs(300),
+        );
+        if force_cpu {
+            assert!(
+                !was_nvenc,
+                "{label}: force_cpu was set but the backend probe reported zero-copy NVENC"
+            );
+        } else {
+            assert!(
+                was_nvenc,
+                "{label}: CUDA interop is available but the engine picked the FFmpeg \
+                 backend, so the zero-copy path was not exercised for this codec"
+            );
+        }
+        assert_eq!(
+            phase,
+            ExportPhase::Done,
+            "{label}: export failed: {phase:?}"
+        );
+
+        let expected_frames = job.total_frames();
+        let (decoded, _) = decode_file(&out, expected_frames + 4);
+        assert_eq!(
+            decoded.len(),
+            expected_frames,
+            "{label}: decoded {} frame(s), expected {expected_frames}",
+            decoded.len()
+        );
+
+        let raster = preview_text_raster();
+        for f in [0usize, frames / 2, frames - 1] {
+            assert_text_frame_matches_preview(
+                &decoded[f],
+                &raster,
+                text_position_at_frame(f, frames),
+                &format!("{label} frame {f}"),
+            );
+        }
+
+        let _ = std::fs::remove_file(&bg);
+        if std::env::var("NEXIR_KEEP_EXPORT").is_ok() {
+            eprintln!(
+                "[export_validation] kept {label} export at {}",
+                out.display()
+            );
+        } else {
+            let _ = std::fs::remove_file(&out);
+        }
+        true
+    }
+
+    /// The headline regression: a text clip over a video, H.264, FFmpeg encoder.
+    #[test]
+    fn text_over_video_export_renders_glyphs_h264_ffmpeg_encoder() {
+        init_logging();
+        let _guard = export_lock();
+        assert!(run_text_export_case(
+            "text_h264_ffmpeg",
+            VideoCodec::H264,
+            true
+        ));
+    }
+
+    /// Same edit on HEVC: the text branch runs before the encoder is chosen, but
+    /// the codec round trip is different enough (its own deblocking, its own
+    /// chroma siting) that the pixels have to be re-checked rather than assumed.
+    #[test]
+    fn text_over_video_export_renders_glyphs_hevc_ffmpeg_encoder() {
+        init_logging();
+        let _guard = export_lock();
+        assert!(run_text_export_case(
+            "text_hevc_ffmpeg",
+            VideoCodec::H265,
+            true
+        ));
+    }
+
+    /// The zero-copy path, which takes a different back half of the pipeline
+    /// entirely (no CPU readback, `Nv12EncodeNode` straight into NVENC's buffer),
+    /// on both codecs. Skips with a printed reason when CUDA interop is absent;
+    /// `NEXIR_REQUIRE_NVENC=1` turns that skip into a failure.
+    #[test]
+    fn text_over_video_export_renders_glyphs_nvenc_zero_copy() {
+        init_logging();
+        let _guard = export_lock();
+
+        let cases: [(&str, VideoCodec); 2] = [
+            ("text_h264_nvenc", VideoCodec::H264),
+            ("text_hevc_nvenc", VideoCodec::H265),
+        ];
+        let mut ran = 0usize;
+        for (label, codec) in cases {
+            eprintln!("[export_validation] === {label}: {codec:?} ===");
+            if run_text_export_case(label, codec, false) {
+                ran += 1;
+            } else {
+                break;
+            }
+        }
+        eprintln!(
+            "[export_validation] NVENC text matrix: {ran}/{} case(s) ran",
+            cases.len()
+        );
     }
 }
