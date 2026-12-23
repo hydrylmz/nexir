@@ -757,7 +757,7 @@ carried as resolved.
   binaries.
 - Pushed and opened as PR #6 (base `main`, head `fix/export-text-clips`, two
   commits: the fix and this release-prep commit). Not merged, tagged or
-  published.
+  published as of this checkpoint; the next checkpoint records the release.
 - "Release Windows" dry run (`workflow_dispatch`, run 51357899566, commit
   `86d48e4`): success, published nothing. Artifact
   `nexir-windows-x86_64-dryrun` holds `nexir-windows-x86_64.zip`, 54,875,377
@@ -777,3 +777,48 @@ carried as resolved.
   `e6e2d9c4472d…`, `swscale-9` `1060f5bafb7d…`. The artifact's own
   `avcodec-62.dll` was re-scanned: no `--enable-gpl`, `--enable-nonfree`,
   `libx264` or `libx265`, and it reports `--enable-version3`.
+
+## Checkpoint - 2026-12-23 (v0.1.4 released)
+
+- Merged and published. PR #6 merged into `main` as merge commit `0d8ea5e`
+  (parents `8657bba` and `dc22eab`). Annotated tag `v0.1.4` (tag object
+  `d7973d8`, message `Nexir v0.1.4`) created on that merge commit and pushed
+  once. No retag and no tag reuse.
+- "Release Windows" tag run 51376658506 (`push`, head `0d8ea5e`): success,
+  `windows` job 5m50s. Tag/version match, pinned FFmpeg checksum, LGPL scan,
+  build, packaging and the asset-content check all passed, the two
+  `workflow_dispatch`-only steps skipped as intended, and "Publish GitHub
+  release" published the release. Only annotation: Node 20 deprecation warnings
+  from `actions/checkout` and `softprops/action-gh-release`.
+- Published asset: one asset, `nexir-windows-x86_64.zip`, 54,875,380 bytes,
+  SHA-256 `dbaf010d7fc83077c83bc07aa1a398e8b2c4094b92c8d23e825837667f4cf6ea`
+  (downloaded and re-hashed locally, matches GitHub's own asset digest). Same 14
+  entries as the dry run. Re-verified file by file against the published v0.1.3
+  asset: all 7 FFmpeg DLLs and all 6 text files are byte-identical - the hashes
+  recorded in the previous checkpoint still hold - and only `nexir.exe` moved,
+  22,725,120 (v0.1.3: 22,703,104). The `avcodec-62.dll` read out of the
+  published ZIP was re-scanned: no `--enable-gpl`, `--enable-nonfree`,
+  `libx264` or `libx265`, and it reports `--enable-version3`.
+- **The published ZIP does not hash equal to the dry-run ZIP** (measured, not
+  assumed): dry run 54,875,377 / `1f22ce85…`, published 54,875,380 /
+  `dbaf010d…`. `Compress-Archive` stores each entry's file timestamp, and
+  `nexir.exe` is relinked on the tag's commit - same 22,725,120 bytes, different
+  content (dry run `2580fa70…`, published `2d0faeaa…`). Every DLL and text file
+  is identical between the two archives, so this is a packaging artifact, not a
+  content change, and the two archives can only collide if every entry's
+  timestamp and bytes collide. Acceptance must therefore compare the downloaded
+  ZIP with the **published asset's own SHA-256**, never with the dry-run
+  summary; `docs/acceptance/v0.1.4.md` step 2 now says so, and README's
+  publishing checklist records it so the next release does not rediscover it.
+- **The workflow does not publish `docs/release-notes/<tag>.md`.**
+  `.github/workflows/release.yml` sends a hardcoded body plus
+  `generate_release_notes: true`, which is exactly what v0.1.3 published. The
+  v0.1.4 notes were added to the live release body after the run with
+  `gh release edit --notes-file`, verbatim except the file's "Draft release
+  notes. Not published." line, which is false once published. Asset untouched
+  (identical digest and `createdAt`); nothing was deleted or replaced. The
+  updater is unaffected because `ui/src/self_update.rs` reads release versions
+  and asset names, never the body. Making the workflow read the notes file is
+  the real fix and is recorded as a candidate, not done here.
+- Not verified: live GUI acceptance on the owner's machine, audible output
+  (Class B), desktop interaction (Class C); see `docs/acceptance/v0.1.4.md`.
