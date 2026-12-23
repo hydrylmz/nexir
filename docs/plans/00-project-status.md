@@ -738,3 +738,22 @@ carried as resolved.
   `src/tests/export_validation.rs`. The still-image branch was reviewed against
   the preview branch and matches it (same `is_still_image` decision, same
   sRGB colour transform), so this is a test gap, not a known divergence.
+
+## Checkpoint - 2026-12-23 (v0.1.4 release preparation)
+
+- Version: `[workspace.package].version` moved 0.1.3 -> 0.1.4 and
+  `cargo update --workspace --offline` changed exactly the two `Cargo.lock`
+  version lines (`nexir` and `ui`). `cargo metadata --no-deps --format-version
+  1` reports `nexir 0.1.4` and `ui 0.1.4`.
+- New docs: `docs/release-notes/v0.1.4.md` (text-export fix, green-box symptom,
+  v0.1.3 users get the in-app update under the same asset name, known issues
+  carried over from v0.1.3) and `docs/acceptance/v0.1.4.md` (manual checklist
+  including exporting text over video and checking the text visually). README
+  updated where it named v0.1.3 as the current release / example version; the
+  pre-0.1.3 warning stays historical.
+- Verification: `cargo fmt --all --check` clean; `cargo test --workspace` 439
+  (nexir lib) + 3 (`audio_dsp_bench`) + 4 (`bench`) + 19 (`ui`) + 0 doctests
+  passed, 0 failed, 0 ignored, rebuilt with the 0.1.4 version in the test
+  binaries.
+- Not pushed, tagged, merged or published at the time of writing; release
+  branch `fix/export-text-clips`, PR and "Release Windows" dry run follow.
