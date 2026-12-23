@@ -5,7 +5,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 # Proprietary: "All rights reserved" (see LICENSE). SPDX `LicenseRef-*` is the
 # registry's way of saying "a licence this crate does not name", and both
 # workspace packages inherit it below. Publishing is not configured; this field

@@ -26,6 +26,7 @@ use crate::render::nodes::yuv_upload::YuvUploadNode;
 use crate::render::resource::ResourceId;
 use crate::render::shader::registry::ShaderRegistry;
 use crate::render::still_image::StillImageCache;
+use crate::render::text_cache::{self, TextCache, TextKey};
 use crate::scheduler::frame_scheduler::FrameScheduler;
 use crate::timeline::ids::SourceId;
 use crate::timeline::source::{is_still_image_path, DecodedFrameMeta, SourceRegistry};
@@ -74,6 +75,15 @@ struct ClipSignature {
     /// `StillImageUploadNode` instead of `YuvUploadNode → YuvToRgbNode`, so a
     /// change in this flag must trigger graph recompilation.
     is_still_image: bool,
+    /// The text clip's raster identity, or `None` when the clip is not text.
+    ///
+    /// In the signature for the same reason `is_still_image` is: the graph
+    /// shape differs (a `TextUploadNode` instead of `YuvUploadNode →
+    /// YuvToRgbNode`), and the raster itself is baked into the upload node's
+    /// staging buffer at graph-compile time. Editing the words, colour, stroke
+    /// or padding without changing the pixel size would otherwise keep serving
+    /// the cached graph and render the OLD glyphs for the rest of the clip.
+    text: Option<TextKey>,
     /// True when this clip's frame arrived already in GPU textures (G2c/G2d).
     ///
     /// **In the signature because the graph SHAPE differs**: an interop clip has no
@@ -101,13 +111,18 @@ pub struct ExportRenderer {
     /// Cache for still-image CPU decoding + GPU staging buffers.
     still_image_cache: StillImageCache,
 
+    /// Cache for rasterized text + GPU staging buffers, shared with the preview
+    /// through [`text_cache::add_text_source_node`].
+    text_cache: TextCache,
+
     /// Current compiled render graph (None before first frame).
     cached_graph: Option<CompiledGraph>,
     /// Clip signatures that the current cached graph was built for.
     cached_sig: Vec<ClipSignature>,
     /// Indices of the YuvUploadNodes inside the cached graph (one per YUV clip).
-    /// Still-image clips do not have an entry here — their upload node writes its
-    /// staging buffer at load time and is a no-op during `upload_frame_data`.
+    /// Still-image and text clips do not have an entry here — their upload node
+    /// writes its staging buffer at load time and is a no-op during
+    /// `upload_frame_data`.
     upload_indices: Vec<Option<usize>>,
 
     pub frames_done: usize,
@@ -143,6 +158,7 @@ impl ExportRenderer {
             shaders,
             compute_cache,
             still_image_cache: StillImageCache::default(),
+            text_cache: TextCache::default(),
             cached_graph: None,
             cached_sig: Vec::new(),
             upload_indices: Vec::new(),
@@ -169,6 +185,11 @@ impl ExportRenderer {
                     // this is not read from `sources.video_info()`.
                     frame_meta: c.frame_meta,
                     is_still_image: is_still,
+                    // Keyed from the clip kind, not the source path: a text
+                    // clip's source is the shared `nexir://internal/text`
+                    // pseudo-path like every other text clip, so the path alone
+                    // says nothing about what the raster looks like.
+                    text: TextKey::from_kind(&c.kind),
                     is_interop: c.is_interop(),
                     effects: c.effects,
                 }
@@ -186,6 +207,11 @@ impl ExportRenderer {
     /// a `StillImageUploadNode` copies the pre-decoded Rgba16Float staging
     /// buffer directly into the composite input texture, avoiding the green-box
     /// artefact that the YUV path produces for non-YUV pixel data.
+    ///
+    /// Text clips bypass it the same way, through
+    /// [`text_cache::add_text_source_node`] — the call the preview makes — and
+    /// their raster identity is part of the signature so an edit to the words or
+    /// style recompiles the graph even when the pixel size is unchanged.
     fn ensure_graph(&mut self, frame: &FrameState) -> Result<(), RenderError> {
         let sig = {
             let sources = self.sources.read().unwrap();
@@ -223,7 +249,8 @@ impl ExportRenderer {
         );
 
         // `upload_indices` maps clip slot → YuvUploadNode index in the graph.
-        // Still-image clips are stored as `None` — they have no YuvUploadNode.
+        // Still-image and text clips are stored as `None` — they have no
+        // YuvUploadNode; their own upload node writes the texture every frame.
         // So are interop clips, and for a stronger reason: their pixels are already
         // in the textures the graph imports, so there is nothing to upload and
         // `upload_frame_data` must not try (G2d).
@@ -231,6 +258,56 @@ impl ExportRenderer {
 
         for (slot, (clip, clip_sig)) in frame.clips.iter().zip(sig.iter()).enumerate() {
             let rgba_id = ResourceId::next(&mut id_counter);
+
+            // ── Text path ─────────────────────────────────────────────────────
+            //
+            // Text clips have no decoder, no slot and no file: their pixels are
+            // a CPU raster produced from `clip.kind` by `rasterize_text`, and
+            // the preview uploads that raster with `TextUploadNode`. Before
+            // v0.1.4 this branch did not exist here, so a text clip fell
+            // through to the YUV path below, uploaded whatever the slot pool
+            // held for slot 0 (zero-filled, because the scheduler never decodes
+            // a text clip) and `YuvToRgbNode` turned the zeros into a solid
+            // green box — the exported frame showed a rectangle where the
+            // preview showed glyphs.
+            //
+            // The branch is `add_text_source_node`, the same call the preview
+            // graph in `ui/src/app.rs` makes, so preview and export share one
+            // raster, one cache key and one upload node rather than two copies
+            // of this logic that can drift.
+            if let Some((text_w, text_h)) = text_cache::add_text_source_node(
+                &mut self.text_cache,
+                &self.device,
+                &mut compiler,
+                &clip.kind,
+                rgba_id,
+            ) {
+                // The raster is 8-bit sRGB bytes, exactly like a still image,
+                // so it takes the same colour path: identity for an SDR job,
+                // 709→2020 + PQ for an HDR one (or it would be read as PQ code
+                // values and come out near-black).
+                let transformed_id = self.add_color_transform(
+                    &mut compiler,
+                    rgba_id,
+                    &crate::timeline::source::ColorInfo::srgb(),
+                    text_w,
+                    text_h,
+                    &mut id_counter,
+                );
+                let final_id = self.add_effect_chain(
+                    &mut compiler,
+                    transformed_id,
+                    clip.effects,
+                    text_w,
+                    text_h,
+                    &mut id_counter,
+                );
+                comp_node.input_textures.push(final_id);
+                // Nothing to upload per frame: `TextUploadNode::record` copies
+                // its staging buffer into the texture itself, like a still.
+                upload_indices.push(None);
+                continue;
+            }
 
             if clip_sig.is_still_image {
                 // ── Still-image path ──────────────────────────────────────────
@@ -260,7 +337,9 @@ impl ExportRenderer {
                         let final_id = self.add_effect_chain(
                             &mut compiler,
                             transformed_id,
-                            clip,
+                            clip.effects,
+                            clip.clip_width,
+                            clip.clip_height,
                             &mut id_counter,
                         );
                         comp_node.input_textures.push(final_id);
@@ -379,8 +458,14 @@ impl ExportRenderer {
                 &mut id_counter,
             );
 
-            let final_rgba_id =
-                self.add_effect_chain(&mut compiler, final_rgba_id, clip, &mut id_counter);
+            let final_rgba_id = self.add_effect_chain(
+                &mut compiler,
+                final_rgba_id,
+                clip.effects,
+                clip.clip_width,
+                clip.clip_height,
+                &mut id_counter,
+            );
             comp_node.input_textures.push(final_rgba_id);
         }
 
@@ -495,16 +580,21 @@ impl ExportRenderer {
         output_id
     }
 
+    /// Insert the clip's effect chain, returning the resource holding the result.
+    ///
+    /// `width`/`height` are the dimensions of `input` — the raster's own size
+    /// for a text clip, the clip's for everything else. The preview passes the
+    /// same numbers (`clip_w`/`clip_h` from the text branch in `ui/src/app.rs`)
+    /// so the passes that take a size bake identical parameters on both paths.
     fn add_effect_chain(
         &self,
         compiler: &mut RenderGraphCompiler,
         input: ResourceId,
-        clip: &crate::render::frame_state::ClipRenderEntry,
+        effects: crate::timeline::transform::ClipEffects,
+        width: u32,
+        height: u32,
         id_counter: &mut u32,
     ) -> ResourceId {
-        let effects = clip.effects;
-        let width = clip.clip_width;
-        let height = clip.clip_height;
         let mut current = input;
 
         if effects.color_enabled {
@@ -1086,4 +1176,133 @@ pub enum RenderError {
     ReadbackInit(String),
     ScheduleFailure,
     GpuTimeout,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::frame_state::ClipRenderEntry;
+    use crate::timeline::transform::{
+        BlendMode, ClipEffects, ClipTransform, CornerPin, CropRect, MatteMode,
+    };
+
+    fn text_entry(kind: crate::timeline::store::ClipKind) -> ClipRenderEntry {
+        ClipRenderEntry {
+            source_id: SourceId(0),
+            texture_slot: 0,
+            layer_order: 0,
+            clip_width: 158,
+            clip_height: 90,
+            transform: ClipTransform::identity(),
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            crop: CropRect::default(),
+            corner_pin: CornerPin::default(),
+            matte_mode: MatteMode::None,
+            effects: ClipEffects::default(),
+            // A text clip is never decoded, so the scheduler hands it
+            // `still_image_frame_meta()`; the values are irrelevant to what this
+            // test measures (the text identity in the signature) as long as the
+            // variants share them.
+            frame_meta: DecodedFrameMeta::default(),
+            kind,
+            interop_planes: None,
+        }
+    }
+
+    fn frame_with(kind: crate::timeline::store::ClipKind) -> FrameState {
+        let mut frame = FrameState::test_empty(640, 360);
+        frame.clips.push(text_entry(kind));
+        frame
+    }
+
+    fn sig_of(kind: crate::timeline::store::ClipKind) -> Vec<ClipSignature> {
+        let mut sources = SourceRegistry::new();
+        // A text clip points at the media pool's shared pseudo-path, exactly
+        // like the UI's "Basic Text" clip — so the path says nothing about the
+        // raster and the signature has to carry the text identity itself.
+        sources.register(
+            std::path::PathBuf::from("nexir://internal/text"),
+            None,
+            None,
+        );
+        ExportRenderer::signature(&frame_with(kind), &sources)
+    }
+
+    fn text_kind(color: [f32; 4], stroke_color: [f32; 4]) -> crate::timeline::store::ClipKind {
+        crate::timeline::store::ClipKind::Text {
+            text: "Nexir".to_string(),
+            font_size: 72.0,
+            color,
+            stroke_color: Some(stroke_color),
+            stroke_width: 6.0,
+            background_color: Some([0.0, 0.0, 0.0, 1.0]),
+            bg_padding: 10.0,
+        }
+    }
+
+    /// A text edit that keeps the raster's pixel size must still recompile the
+    /// export graph.
+    ///
+    /// `ensure_graph` bakes the raster into the `TextUploadNode`'s staging buffer
+    /// when it compiles, so without the text identity in `ClipSignature` an edit
+    /// to the colour (or to the stroke colour) of a clip whose box stays the same
+    /// size would hit the graph cache and keep exporting the OLD pixels for the
+    /// rest of the clip — the preview would show the new colour and the file the
+    /// old one.
+    #[test]
+    fn clip_signature_carries_text_identity_even_when_size_is_unchanged() {
+        use crate::timeline::store::ClipKind;
+
+        let base = text_kind([1.0, 1.0, 1.0, 1.0], [1.0, 0.0, 1.0, 1.0]);
+        let recolored = text_kind([0.2, 0.8, 0.4, 1.0], [1.0, 0.0, 1.0, 1.0]);
+        let restroked = text_kind([1.0, 1.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+
+        // Same kind → identical signature, or the graph would never cache.
+        assert_eq!(sig_of(base.clone()), sig_of(base.clone()));
+
+        // The colour and the stroke colour do not change the raster's size
+        // (stroke WIDTH would; the colour does not), so the dimension fields
+        // `ClipSignature` already had cannot tell these apart. Only `text` can.
+        let measured = |k: &ClipKind| match k {
+            ClipKind::Text {
+                text,
+                font_size,
+                stroke_width,
+                stroke_color,
+                background_color,
+                bg_padding,
+                ..
+            } => crate::render::text_renderer::measure_text(
+                text,
+                *font_size,
+                *stroke_width,
+                stroke_color.is_some(),
+                background_color.is_some(),
+                *bg_padding,
+            ),
+            _ => unreachable!("test builds text clips only"),
+        };
+        assert_eq!(measured(&base), measured(&recolored));
+        assert_eq!(measured(&base), measured(&restroked));
+
+        for (label, variant) in [("glyph colour", recolored), ("stroke colour", restroked)] {
+            let sig = sig_of(variant.clone());
+            let base_sig = sig_of(base.clone());
+            assert!(
+                sig[0].text.is_some(),
+                "{label}: signature dropped the text key"
+            );
+            assert_ne!(
+                sig, base_sig,
+                "{label}: a text edit that keeps the box size produced the same \
+                 ClipSignature, so the export would keep the stale raster"
+            );
+            assert_ne!(
+                sig[0].text, base_sig[0].text,
+                "{label}: the text key did not change, so something OTHER than \
+                 the text identity triggered the recompile"
+            );
+        }
+    }
 }

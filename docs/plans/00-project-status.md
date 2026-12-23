@@ -658,3 +658,122 @@ carried as resolved.
   release text tells v0.1.2 users to download the new ZIP. v0.1.1 and v0.1.2
   assets are left untouched. The five stale GPL DLLs in `target\release` that
   could shadow the LGPL ones during local builds were deleted.
+
+## Checkpoint - 2026-12-22 (text clips were missing from exported video; v0.1.4)
+
+- **FIXED - exported video showed a solid green box where a text clip was
+  drawn, while the preview showed the glyphs.** Root cause:
+  `ExportRenderer::ensure_graph` (`src/export/renderer.rs`) branched on still
+  images, interop clips and YUV video but had no `ClipKind::Text` branch, so a
+  text clip fell through to the YUV path. The scheduler never decodes a text
+  clip and leaves `texture_slot: 0` on its placeholder entry, `YuvUploadNode`
+  uploaded the zero-filled slot-pool buffer, and `YuvToRgbNode` converted the
+  zeros to RGB: the text rectangle decoded as flat (0,82,0) green.
+- **One code path for preview and export.** The per-clip text branch now lives
+  in the engine as `render::text_cache::add_text_source_node` (plus
+  `TextKey::from_kind`), and both the preview graph (`ui/src/app.rs::
+  compile_export_graph`) and the export renderer call it. The text raster
+  (`rasterize_text` -> `TextCache` -> `TextUploadNode`) was already in the
+  engine; what was duplicated was the source selection, and preview and export
+  now share that too. `add_effect_chain` takes explicit width/height so the
+  text clip's raster size feeds the effect chain in export exactly as `clip_w`
+  / `clip_h` do in the preview.
+- **Recompile keying.** `ClipSignature` gained `text: Option<TextKey>`. The
+  raster is baked into the upload node's staging buffer at compile time, so
+  without it an edit to the words, colour, stroke colour or padding of a clip
+  whose box keeps the same pixel size would hit the graph cache and export the
+  stale raster for the rest of the clip.
+- **Tests (failed before the fix, pass after).**
+  `src/tests/export_validation.rs`: a real video clip (generated with the
+  crate's own export path) on V1 and a text clip on V2 with non-default
+  content, font size, glyph colour, stroke colour and width, background colour
+  and padding, animated across the frame with `PositionX` keyframes. Every
+  decoded frame is compared against `rasterize_text`'s own output (glyph,
+  stroke and box classes, plus the bare video outside the box and a check for
+  zero-fill green):
+  `text_over_video_export_renders_glyphs_h264_ffmpeg_encoder`,
+  `text_over_video_export_renders_glyphs_hevc_ffmpeg_encoder`,
+  `text_over_video_export_renders_glyphs_nvenc_zero_copy` (H.264 + H.265 on
+  the zero-copy `CudaNvenc` path; both ran on this machine). Before the fix
+  all three failed with `zero-fill green pixels 9823` and 0/446 glyph pixels
+  matching; after it every frame matched 446/446 glyph, 1729/1729 stroke and
+  7648/7648 box samples on all four codec/encoder combinations. One unit test,
+  `export::renderer::tests::clip_signature_carries_text_identity_even_when_size_is_unchanged`,
+  pins the signature.
+- **Divergence report (not changed, flagged only):**
+  - Still images: preview uses `ui/src/image_still.rs`, export uses
+    `src/render/still_image.rs` - two byte-identical copies (~250 lines) of the
+    same cache/upload node, including the "all-transparent image is forced
+    opaque" rule. A future fix to one will not reach the other.
+  - Preview-only effect gating: preview skips blur when `blur_radius <= 0.1`,
+    sharpen when `sharpen_amount <= 0.001`, vignette when
+    `vignette_intensity <= 0.001`, and colour correction when all four values
+    are at identity; export runs the nodes whenever the `*_enabled` flag is
+    set. For a clip with an enabled effect at a zero/identity value the export
+    burns a pass the preview skips (no pixel difference expected at identity,
+    but the graph shape differs).
+  - Preview composite has a fixed 8 clip slots, export allocates exactly the
+    active clip count (min 1).
+  - Preview HDR handling is one-way HDR->SDR to the SDR viewport; export is
+    job-driven (by design).
+- **Verification:** `cargo fmt --all --check` clean; `cargo test --workspace`
+  passed 439 (nexir lib, including the 3 new text-export tests + 1 new
+  signature test) + 3 (`audio_dsp_bench`) + 4 (`bench`) + 19 (`ui`) + 0
+  doctests with 0 failures and 0 skipped. Clippy was run and still fails on two
+  pre-existing lints outside this change (`src/export/engine.rs:849`
+  `never_loop`, `src/io/ffi/hw_accel.rs:150` `not_unsafe_ptr_arg_deref`); no
+  clippy finding in the files touched here. Not pushed, tagged or merged: this
+  ships as v0.1.4 after owner approval.
+- **Manual check against a real user clip** (a temporary copy of the harness,
+  not left in the tree): `OSUR.mp4`, 1920x1080 h264, as the V1 clip with the
+  same text clip on V2, exported on the zero-copy NVENC path. Frames 0, 3 and 5
+  each matched the preview raster 446/446 glyph, 1649/1729 stroke (95.4%) and
+  7588/7648 box (99.2%) interior samples, with the best fit within one pixel of
+  the origin the transform predicts. The stroke/box misses are the pixels the
+  real, high-contrast picture puts right at the box edge, not a rendering
+  difference: the generated mid-grey fixture scores 100%.
+- **Gap this surfaced (not fixed):** the still-image export path
+  (`renderer.rs:312`) has no pixel-level test at all - the text tests above are
+  the only clip-kind preview/export pixel parity tests in
+  `src/tests/export_validation.rs`. The still-image branch was reviewed against
+  the preview branch and matches it (same `is_still_image` decision, same
+  sRGB colour transform), so this is a test gap, not a known divergence.
+
+## Checkpoint - 2026-12-23 (v0.1.4 release preparation)
+
+- Version: `[workspace.package].version` moved 0.1.3 -> 0.1.4 and
+  `cargo update --workspace --offline` changed exactly the two `Cargo.lock`
+  version lines (`nexir` and `ui`). `cargo metadata --no-deps --format-version
+  1` reports `nexir 0.1.4` and `ui 0.1.4`.
+- New docs: `docs/release-notes/v0.1.4.md` (text-export fix, green-box symptom,
+  v0.1.3 users get the in-app update under the same asset name, known issues
+  carried over from v0.1.3) and `docs/acceptance/v0.1.4.md` (manual checklist
+  including exporting text over video and checking the text visually). README
+  updated where it named v0.1.3 as the current release / example version; the
+  pre-0.1.3 warning stays historical.
+- Verification: `cargo fmt --all --check` clean; `cargo test --workspace` 439
+  (nexir lib) + 3 (`audio_dsp_bench`) + 4 (`bench`) + 19 (`ui`) + 0 doctests
+  passed, 0 failed, 0 ignored, rebuilt with the 0.1.4 version in the test
+  binaries.
+- Pushed and opened as PR #6 (base `main`, head `fix/export-text-clips`, two
+  commits: the fix and this release-prep commit). Not merged, tagged or
+  published.
+- "Release Windows" dry run (`workflow_dispatch`, run 51357899566, commit
+  `86d48e4`): success, published nothing. Artifact
+  `nexir-windows-x86_64-dryrun` holds `nexir-windows-x86_64.zip`, 54,875,377
+  bytes, SHA-256
+  `1f22ce85d4ce8b4df078d035b0aab8c8e2d2391f93d1f3fe4cfe733f595b4489`
+  (re-downloaded and re-hashed locally; matches the run summary). 14 entries:
+  `nexir.exe` 22,725,120 (v0.1.3: 22,703,104), 7 FFmpeg DLLs, `README.txt`,
+  `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`, `FFMPEG_LICENSE.txt`, `OFL-1.1.txt`,
+  `UFL-1.0.txt`.
+- The in-app updater replaces `nexir.exe` only, so the DLLs must not move
+  between v0.1.3 and v0.1.4. Compared every file in the dry-run ZIP against
+  the published v0.1.3 asset (`sha256:e574bdc9f5a6ba60f8157f67779c1a951e0f4dcc78c85e806ac310f0cea3fe3c`,
+  54,885,288 bytes, matching GitHub's own asset digest): all 7 DLLs and all 6
+  text files are byte-identical. `avcodec-62`
+  `2fe188e24d68…`, `avdevice-62` `aed42eb41dbe…`, `avfilter-11` `10f026fd2f1a…`,
+  `avformat-62` `a18bb4de4222…`, `avutil-60` `f4e3970ebae0…`, `swresample-6`
+  `e6e2d9c4472d…`, `swscale-9` `1060f5bafb7d…`. The artifact's own
+  `avcodec-62.dll` was re-scanned: no `--enable-gpl`, `--enable-nonfree`,
+  `libx264` or `libx265`, and it reports `--enable-version3`.

@@ -190,11 +190,15 @@ not delete the DLLs from the installation directory.
 > builds look for the old name, find nothing, and report "up to date"; they are
 > not offered the update automatically.
 
+> **Updating from v0.1.3:** v0.1.4 keeps the asset name and bundles the same
+> FFmpeg DLLs as v0.1.3, so it is a normal in-app update: **Update & Restart**
+> replaces only `nexir.exe`.
+
 #### Publishing the next release
 
 The authoritative version is `[workspace.package].version` in the root
 `Cargo.toml`; both the `nexir` and `ui` packages inherit it. To publish a new
-release (for example, `0.1.3` after `0.1.2`):
+release (for example, `0.1.4` after `0.1.3`):
 
 1. Create a branch from the current `main`; do not prepare a release from an
    unrelated or dirty working tree.
@@ -211,8 +215,8 @@ release (for example, `0.1.3` after `0.1.2`):
    ```powershell
    git switch main
    git pull --ff-only origin main
-   git tag -a v0.1.3 -m "Nexir v0.1.3"
-   git push origin v0.1.3
+   git tag -a v0.1.4 -m "Nexir v0.1.4"
+   git push origin v0.1.4
    ```
 
 6. Optionally dry-run the **Release Windows** workflow first: from the Actions

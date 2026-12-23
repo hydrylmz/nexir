@@ -1637,31 +1637,22 @@ impl NexirApp {
         for (clip_index, clip) in frame.clips.iter().enumerate() {
             // Determine input source type: Text, Still Image, or Video
             let (initial_rgba_id, clip_w, clip_h) =
-                if let nexir::timeline::store::ClipKind::Text {
-                    text,
-                    font_size,
-                    color,
-                    stroke_color,
-                    stroke_width,
-                    background_color,
-                    bg_padding,
-                } = &clip.kind
-                {
-                    let cached = self.text_cache.lock().unwrap().get_or_create(
-                        device,
-                        text,
-                        *font_size,
-                        *color,
-                        *stroke_color,
-                        *stroke_width,
-                        *background_color,
-                        *bg_padding,
-                    );
+                if matches!(clip.kind, nexir::timeline::store::ClipKind::Text { .. }) {
+                    // The same helper the export renderer calls
+                    // (`src/export/renderer.rs::ensure_graph`), so the raster in the
+                    // exported file is produced by the code the user is looking at:
+                    // same key, same cache, same `TextUploadNode`, same size handed
+                    // to the effect chain below.
                     let rgba_id = ResourceId::next(&mut id_counter);
-                    let (w, h) = (cached.width, cached.height);
-                    compiler.add_node(Box::new(nexir::render::text_cache::TextUploadNode::new(
-                        cached, rgba_id,
-                    )));
+                    let mut text_cache = self.text_cache.lock().unwrap();
+                    let (w, h) = nexir::render::text_cache::add_text_source_node(
+                        &mut text_cache,
+                        device,
+                        &mut compiler,
+                        &clip.kind,
+                        rgba_id,
+                    )
+                    .expect("clip.kind matched ClipKind::Text above");
                     (rgba_id, w, h)
                 } else {
                     let is_still = self
