@@ -755,5 +755,25 @@ carried as resolved.
   (nexir lib) + 3 (`audio_dsp_bench`) + 4 (`bench`) + 19 (`ui`) + 0 doctests
   passed, 0 failed, 0 ignored, rebuilt with the 0.1.4 version in the test
   binaries.
-- Not pushed, tagged, merged or published at the time of writing; release
-  branch `fix/export-text-clips`, PR and "Release Windows" dry run follow.
+- Pushed and opened as PR #6 (base `main`, head `fix/export-text-clips`, two
+  commits: the fix and this release-prep commit). Not merged, tagged or
+  published.
+- "Release Windows" dry run (`workflow_dispatch`, run 51357899566, commit
+  `86d48e4`): success, published nothing. Artifact
+  `nexir-windows-x86_64-dryrun` holds `nexir-windows-x86_64.zip`, 54,875,377
+  bytes, SHA-256
+  `1f22ce85d4ce8b4df078d035b0aab8c8e2d2391f93d1f3fe4cfe733f595b4489`
+  (re-downloaded and re-hashed locally; matches the run summary). 14 entries:
+  `nexir.exe` 22,725,120 (v0.1.3: 22,703,104), 7 FFmpeg DLLs, `README.txt`,
+  `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`, `FFMPEG_LICENSE.txt`, `OFL-1.1.txt`,
+  `UFL-1.0.txt`.
+- The in-app updater replaces `nexir.exe` only, so the DLLs must not move
+  between v0.1.3 and v0.1.4. Compared every file in the dry-run ZIP against
+  the published v0.1.3 asset (`sha256:e574bdc9f5a6ba60f8157f67779c1a951e0f4dcc78c85e806ac310f0cea3fe3c`,
+  54,885,288 bytes, matching GitHub's own asset digest): all 7 DLLs and all 6
+  text files are byte-identical. `avcodec-62`
+  `2fe188e24d68…`, `avdevice-62` `aed42eb41dbe…`, `avfilter-11` `10f026fd2f1a…`,
+  `avformat-62` `a18bb4de4222…`, `avutil-60` `f4e3970ebae0…`, `swresample-6`
+  `e6e2d9c4472d…`, `swscale-9` `1060f5bafb7d…`. The artifact's own
+  `avcodec-62.dll` was re-scanned: no `--enable-gpl`, `--enable-nonfree`,
+  `libx264` or `libx265`, and it reports `--enable-version3`.
