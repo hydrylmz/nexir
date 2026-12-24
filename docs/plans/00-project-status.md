@@ -820,6 +820,9 @@ carried as resolved.
   updater is unaffected because `ui/src/self_update.rs` reads release versions
   and asset names, never the body. Making the workflow read the notes file is
   the real fix and is recorded as a candidate, not done here.
+  *(Fixed later the same day: `release.yml` now assembles the body from
+  `docs/release-notes/<tag>.md`; see the later 2026-12-24 checkpoint. The published
+  v0.1.4 body was not edited again.)*
 - Not verified: live GUI acceptance on the owner's machine, audible output
   (Class B), desktop interaction (Class C); see `docs/acceptance/v0.1.4.md`.
 
@@ -868,3 +871,103 @@ carried as resolved.
   flags carry still resolves CUDA.
 - Not measured: audible output (Class B) and desktop interaction (Class C), and
   no CI release run was triggered by this change.
+
+## Checkpoint - 2026-12-24 (release notes drive the release body; first CI workflow)
+
+- Two release-tooling defects closed: `.github/workflows/release.yml` now builds
+  the release body from `docs/release-notes/<tag>.md` on the tagged commit, and
+  `.github/workflows/ci.yml` is the repository's second workflow and its first
+  that runs on ordinary changes. Worked on `main` at `5f41355`.
+- Behaviour of the pinned publish action was read from the pinned commit, not
+  assumed. `softprops/action-gh-release` at `3bb12739c298aeb8a4eeaf626c5b8d85266b0e65`
+  accepts `body_path` (its `action.yml` input list at that SHA), reads it with
+  `readFileSync(path, 'utf8')` in `src/util.ts::releaseBody`, and in
+  `src/github.ts` keeps `generate_release_notes`, calls the notes API, then sets
+  `generate_release_notes = false` and appends the generated list to whatever body
+  it was given. Two consequences, both relied on here: the body file must not
+  contain the generated "What's Changed" list itself or it would appear twice, and
+  a workflow-supplied body is no longer needed at all.
+- New step "Assemble the release body" (`push` only, runs before publish) fails
+  the run when `docs/release-notes/<tag>.md` is missing, when any line still reads
+  "Draft release notes", or when the first line is not a `# ` title containing the
+  tag, and otherwise writes `release-body.md` as the notes followed by
+  `docs/release-notes/upgrade-notice.md`. That notice file holds the two
+  paragraphs previously hardcoded in the workflow, verbatim, and is the file to
+  delete when no install older than 0.1.3 needs them. Publish now passes
+  `body_path: release-body.md` instead of `body:`.
+- Resulting body order: notes file, upgrade notice, then the generated
+  "What's Changed" list. Before this change the order was: workflow boilerplate,
+  generated list - and the notes file was never read. The live bodies confirm it,
+  read with `gh api`: v0.1.2's is only the generated list, v0.1.3's is the
+  boilerplate followed by the generated list.
+- The assembly script was executed locally, extracted from the YAML with PyYAML so
+  what ran was the step's own text, in five cases. Happy path: `release-body.md`
+  byte-identical to notes + blank line + notice + trailing newline, 4696 bytes, no
+  BOM, LF only, non-ASCII characters preserved. Missing file, draft marker and a
+  title naming the wrong version each exit non-zero with the intended message.
+  Without `upgrade-notice.md` the body is the notes alone (4108 bytes). Caveat:
+  the runner uses `shell: pwsh` (PowerShell 7) and this machine only has Windows
+  PowerShell 5.1, so the step was exercised on 5.1; `Get-Content -Encoding utf8`
+  and `[IO.File]::WriteAllText` are explicit about encoding precisely so the two
+  cannot disagree (5.1's `Out-File` would have written a BOM).
+- `.github/workflows/ci.yml`: `push` and `pull_request` on `main`, one job on
+  `windows-2022` (the release runner's image; the link flags in
+  `.cargo/config.toml` are MSVC-only, so a Linux runner would not exercise them),
+  `actions/checkout` pinned to `11d5960a326750d5838078e36cf38b85af677262`, which
+  is what `refs/tags/v4` resolves to today (verified by resolving the tag, and the
+  same SHA the release workflow already uses), `rustup toolchain install stable`
+  as the release workflow does, then `cargo fmt --all -- --check`,
+  `cargo build --workspace --all-targets --locked`,
+  `cargo test -p nexir --lib audio::effects --locked`, `cargo test -p ui --locked`.
+- The workflow had to install FFmpeg first, which is what a first draft of this
+  file missed: `build.rs` links `nexir` against the import libraries in
+  `C:\ffmpeg\lib`, and every binary that links `nexir` - each test binary included -
+  loads the FFmpeg DLLs at process start. Proof of the second half, measured:
+  launching `target\debug\deps\nexir-6a33e9adcac7752d.exe` with `C:\ffmpeg\bin`
+  removed from `PATH` exits with status `-1073741515`, i.e. `0xC0000135`
+  `STATUS_DLL_NOT_FOUND`, with no output at all, before any test is selected,
+  while the same binary runs normally with it on `PATH`. So the workflow downloads
+  the same pinned archive as the release workflow - URL, checksum and extraction
+  layout copied from it - and appends `C:\ffmpeg\bin` to `GITHUB_PATH` with
+  `[IO.File]::AppendAllText`, because `Out-File -Append -Encoding utf8` would write
+  a BOM on PowerShell 5.1 and a BOM mid-file would corrupt the `GITHUB_PATH` entry.
+  The archive was not re-downloaded here: it is 502,541,831 bytes, its checksum and
+  `include`/`lib`/`bin` layout are already exercised by every release run (most
+  recently run 51376658506, which passed), and the URL answers `HEAD` with HTTP 200
+  and that same content length. The pin is therefore duplicated between the two
+  workflows; that duplication is recorded as open work, not accepted silently.
+- The LGPL scan is deliberately not duplicated into CI: the checksum pins the exact
+  bytes, and it is publication, not testing, that the licence check protects.
+- Why the gate is not `cargo test --workspace`, measured on this machine:
+  `cargo test -p nexir --lib` runs 439 tests and failed exactly one of them in
+  each of two consecutive full runs, a different test each time
+  (`tests::yuv_upload::yuv_upload::unaligned_width_uploads_correctly_via_the_general_path`,
+  then
+  `tests::shared_buffer::shared_buffer::bytes_written_through_cuda_are_visible_through_wgpu`),
+  438 passed both times, each failure panicking inside wgpu 0.19.4 with
+  `Error in Queue::submit: Validation Error` / `Caused by: Parent device is lost`,
+  and each failing test passed when re-run on its own. This is with a GPU present
+  (RTX 3050); with none, `GpuDevice::new_headless` cannot get an adapter at all.
+  Intermittent, not broken: the same suite is recorded as 439 passed, 0 failed
+  earlier the same day in `docs/release-notes/v0.1.4.md`. A gate that fails for
+  reasons unrelated to the change is a gate that gets ignored, so the flake has to
+  be fixed before the gate widens.
+- Local numbers for what CI now runs: `cargo fmt --all -- --check` exit 0;
+  `cargo build --workspace --all-targets --locked` finished in 1m 23s;
+  `cargo test -p nexir --lib audio::effects` 118 passed, 0 failed;
+  `cargo test -p ui` 19 passed, 0 failed. Both workflow files parse as YAML, and
+  `release.yml` now has 13 steps with the new one immediately before publish.
+- One pre-existing warning surfaced by `--all-targets` and left alone:
+  "value assigned to `stop_reason` is never read" in the `audio_stop_probe`
+  example. It is not one of the three lib warnings closed earlier today, and the
+  CI job does not treat warnings as errors.
+- README's release procedure is rewritten for this: the notes file becomes step 3,
+  on the release branch before the tag exists; the manual
+  `gh release edit --notes-file` step is gone; the published digest is recorded in
+  the notes file afterwards, in a docs commit, and the published body is left as
+  published. README's Testing section states what CI runs and why the lib suite is
+  not part of it.
+- Not verified by this change: a real Actions run of the modified release
+  workflow, which only executes on the next tag push; the `CI` workflow's first
+  real execution is its own pull request. Audible output (Class B) and desktop
+  interaction (Class C) are still unverified, as before.
