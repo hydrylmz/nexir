@@ -230,6 +230,30 @@ release (for example, `0.1.4` after `0.1.3`):
    `nexir.exe`, all required FFmpeg DLLs, and the licence files (`LICENSE.txt`,
    `THIRD_PARTY_NOTICES.md`, `FFMPEG_LICENSE.txt`, `OFL-1.1.txt`,
    `UFL-1.0.txt`).
+9. Record the **published** asset's SHA-256 (`gh release view <tag> --json
+   assets --template "{{range .assets}}{{.name}} {{.digest}}{{end}}"`) and use
+   that in the acceptance checklist and release notes. It is not the hash the
+   dry run printed: `Compress-Archive` stores each entry's file timestamp and
+   `nexir.exe` is relinked on the tag's commit, so the archives differ whenever
+   the binary or an entry timestamp differs. Only the entry contents carry over
+   — check the FFmpeg DLLs and licence files hash-match the previous release,
+   which is what the in-app updater depends on.
+10. Put the release notes into the release body yourself: the workflow publishes
+    a fixed body plus generated "What's Changed" lines and never reads
+    `docs/release-notes/<tag>.md`. `gh release edit --notes-file` replaces the
+    whole body, so the file must hold the workflow boilerplate, the generated
+    changelog lines and the notes (without any "draft / not published" line),
+    saved as UTF-8 **without** a BOM — PowerShell's `>` redirect writes UTF-16:
+
+    ```powershell
+    gh api repos/hydrylmz/nexir/releases/tags/v0.1.4 --jq .body |
+      Out-File body.md -Encoding utf8NoBOM
+    # append the notes to body.md, keeping the generated lines, then:
+    gh release edit v0.1.4 --notes-file body.md
+    ```
+
+    This changes the body only: the asset keeps its digest, and the updater is
+    unaffected because it reads release versions and asset names, not the body.
 
 Always increment the version and create a new tag. Never move, delete, or reuse
 a public release tag to repair a failed release; merge the fix, increment the
