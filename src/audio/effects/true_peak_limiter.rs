@@ -55,11 +55,19 @@ impl PolyphaseInterpolator {
     }
 
     /// Sum of a normalized phase's taps; unity DC makes this exactly one.
+    ///
+    /// Test-only: asserts the design math. The limiter itself only needs
+    /// `reconstructed_peak`, so this is compiled out of non-test builds.
+    #[cfg(test)]
     pub(crate) fn phase_sum(&self, phase: usize) -> f32 {
         self.phases[phase].iter().sum::<f64>() as f32
     }
 
     /// The reconstructed prototype coefficient at prototype index `i`.
+    ///
+    /// Test-only, like `phase_sum`: used to assert prototype symmetry and
+    /// finiteness, not by the limiter's processing path.
+    #[cfg(test)]
     pub(crate) fn coefficient(&self, i: usize) -> f64 {
         self.phases[i % OVERSAMPLING][i / OVERSAMPLING]
     }
@@ -98,6 +106,11 @@ fn bessel_i0(x: f64) -> f64 {
 
 /// Independent 4x true-peak meter: the greatest absolute value across every base
 /// sample and every reconstructed inter-sample position, over both channels.
+///
+/// Test-only verification meter: it lets the limiter tests check the output
+/// against the ceiling without reusing the limiter's own gain path. Nothing in
+/// the shipped library calls it, so it is compiled out of non-test builds.
+#[cfg(test)]
 pub(crate) fn measure_true_peak_4x(left: &[f32], right: &[f32]) -> f32 {
     let interpolator = PolyphaseInterpolator::design();
     let frames = left.len().min(right.len());

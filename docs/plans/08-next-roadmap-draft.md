@@ -175,14 +175,22 @@ Order these against the owner's product priorities; none is urgent on evidence.
 
 ## Theme G — Hygiene needing no owner input
 
-- The three `dead_code` warnings: methods `phase_sum` and `coefficient` and
+**First two bullets done 2026-12-24**; see the checkpoint of the same date in
+`00-project-status.md`. The `CHANGELOG.md` bullet is still open.
+
+- ✅ The three `dead_code` warnings: methods `phase_sum` and `coefficient` and
   function `measure_true_peak_4x` in `src/audio/effects/true_peak_limiter.rs`,
-  and function `process_master_audio_effects` in `src/export/engine.rs`. Delete
-  them or keep them behind an `#[allow]` that states why.
-- `/DELAYLOAD:nvenc.dll` in `.cargo/config.toml` names a DLL nothing imports —
+  and function `process_master_audio_effects` in `src/export/engine.rs`.
+  Resolved with `#[cfg(test)]` rather than deletion or `#[allow]`: all four are
+  referenced only from a `#[cfg(test)]` module of the same crate, so gating
+  keeps every test that uses them and drops the code from the shipped library.
+  `cargo check -p nexir --lib` now reports no warnings.
+- ✅ `/DELAYLOAD:nvenc.dll` in `.cargo/config.toml` named a DLL nothing imports —
   the NVENC import library is generated from `build/nvidia-encode.def` as
-  `nvEncodeAPI64.dll`. The flag is inert; delete it or record why it stays.
-- A `CHANGELOG.md`, so release notes stop being reconstructed from tags.
+  `nvEncodeAPI64.dll`. The flag was inert and has been removed; the two names
+  that are imported (`nvcuda.dll` from `build/cuda.def`, `nvEncodeAPI64.dll`)
+  stay delay-loaded, and `README.md` already documented only those two.
+- ⏳ A `CHANGELOG.md`, so release notes stop being reconstructed from tags.
 
 ## Sequencing
 
