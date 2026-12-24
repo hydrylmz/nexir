@@ -822,3 +822,49 @@ carried as resolved.
   the real fix and is recorded as a candidate, not done here.
 - Not verified: live GUI acceptance on the owner's machine, audible output
   (Class B), desktop interaction (Class C); see `docs/acceptance/v0.1.4.md`.
+
+## Checkpoint - 2026-12-24 (Theme G hygiene: the dead-code warnings and the inert delay-load flag)
+
+- Both open Theme G items that needed no owner decision are closed; the
+  `CHANGELOG.md` item stays open. Worked on `main` at `d8e0e0d`.
+- Before, measured on `cargo check -p nexir --lib`: three warnings, naming four
+  items - `true_peak_limiter.rs:58:19` "methods `phase_sum` and `coefficient`
+  are never used", `true_peak_limiter.rs:101:15` "function
+  `measure_true_peak_4x` is never used", `engine.rs:1027:4` "function
+  `process_master_audio_effects` is never used" ("`nexir` (lib) generated 3
+  warnings").
+- Resolution: `#[cfg(test)]`, not deletion and not `#[allow(dead_code)]`. Every
+  one of the four is referenced only from a `#[cfg(test)]` module of the same
+  crate - `phase_sum` and `coefficient` from `interpolator_has_unity_dc_and_
+  detects_inter_sample_peak` and `prototype_is_symmetric_and_finite`,
+  `measure_true_peak_4x` from three limiter tests, and
+  `process_master_audio_effects` from the three `export::engine` master-export
+  tests - so deleting them would delete tests and an `#[allow]` would keep
+  compiling code no shipped path reaches. Gating keeps the tests and drops the
+  code from the non-test library, and each item now says why in its doc comment.
+  All four are private or `pub(crate)`, so no public API moved. Matches the
+  existing house pattern (`set_time_immediate` in `src/audio/effects/delay.rs`).
+- After: `cargo check -p nexir --lib` and `cargo build -p ui --release` both
+  report no warnings. `cargo test -p nexir --lib
+  audio::effects::true_peak_limiter` 14/14 and
+  `cargo test -p nexir --lib export::engine` 3/3 passed with the gated helpers
+  compiled in; the lib test binary still holds 439 tests. `cargo fmt --all --
+  --check` exit 0.
+- `/DELAYLOAD:nvenc.dll` removed from `.cargo/config.toml`. It had been added on
+  2026-07-08 (`9cca5bf`) and was never removed. Nothing imports that DLL:
+  `build/nvidia-encode.def` declares `LIBRARY nvEncodeAPI64.dll` and
+  `build/cuda.def` declares `LIBRARY nvcuda.dll`, and `dumpbin /dependents` on
+  the release binary linked without the flag lists exactly
+  `nvcuda.dll` and `nvEncodeAPI64.dll` as delay-load dependencies and no
+  `nvenc.dll` - the same set the pre-change binary (built 2026-12-20, config
+  last touched 2026-12-16) showed. `README.md` already named only the two real
+  flags.
+- Link-level re-verification after the removal: debug and release `ui` both link
+  clean, and `acceptance_smoke.ps1 -Seconds 15 -Profile debug` passes 7/7 -
+  alive 15/15 s, adapter NVIDIA GeForce RTX 3050/Dx12, `CPAL audio stream
+  status: true`, `InteropCapability { transport: D3D12Win32Handle,
+  cuda_device_ordinal: 0, driver_version: "13.3" }`, startup completed, no
+  crash report, no audio failure. So the delay-load path that the two remaining
+  flags carry still resolves CUDA.
+- Not measured: audible output (Class B) and desktop interaction (Class C), and
+  no CI release run was triggered by this change.
