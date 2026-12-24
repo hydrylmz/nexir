@@ -1024,6 +1024,11 @@ fn process_master_audio_effects_stream(
     Ok(())
 }
 
+/// Buffered convenience wrapper over `process_master_audio_effects_stream`.
+///
+/// Test-only: export itself always calls the streaming form. Compiled out of
+/// non-test builds so it does not read as dead code.
+#[cfg(test)]
 fn process_master_audio_effects(
     config: &AudioEffectChainConfig,
     input_left: &[f32],
