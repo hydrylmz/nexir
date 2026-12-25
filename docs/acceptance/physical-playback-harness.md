@@ -142,10 +142,17 @@ Append a dated section to `docs/plans/00-project-status.md` with:
 ## Current Record — 2026-12-14
 
 - Class A — `measured`: `acceptance_smoke.ps1 -Seconds 15` passed 7/7
-  checks. Adapter: NVIDIA GeForce RTX 3050 (Vendor 0x10DE, Backend Dx12);
+  checks. Qualification recorded later: six of those seven carried evidence.
+  The seventh, `no-audio-failure`, tested `-like '*[audio] Failed*'`, and in
+  `-like` the brackets are a character class, so the pattern never matched the
+  line the application writes — the check could not fail for any log. The run's
+  log is gone, so that one assertion cannot be re-checked either way; the record
+  below stands on the other six. Fixed in `acceptance_smoke.ps1` (see
+  `docs/plans/00-project-status.md`, 2026-12-25). Adapter: NVIDIA GeForce
+  RTX 3050 (Vendor 0x10DE, Backend Dx12);
   `CPAL audio stream status: true`; InteropCapability probed with
   `transport: None` (CUDA interop delay-load not engaged on this machine);
-  no crash report; no audio failure. Present audio hardware: Realtek High
+  no crash report. Present audio hardware: Realtek High
   Definition Audio, NVIDIA High Definition Audio, USB audio device (all
   `OK`).
 - Class B — `not reproducible in this environment` as automation: no

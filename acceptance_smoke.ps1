@@ -74,12 +74,20 @@ if (-not $proc.HasExited) {
 $logLines = @()
 if (Test-Path $log) { $logLines = Get-Content $log }
 
-$adapterLine = $logLines | Where-Object { $_ -like '*Selected GPU Adapter:*' } | Select-Object -First 1
-$cpalLine = $logLines | Where-Object { $_ -like '*CPAL audio stream status:*' } | Select-Object -First 1
-$interopLine = $logLines | Where-Object { $_ -like '*InteropCapability probed:*' } | Select-Object -First 1
-$completed = ($logLines | Where-Object { $_ -like '*NexirApp::new: completed successfully!*' }).Count -gt 0
-$crashed = ($logLines | Where-Object { $_ -like '*NEXIR CRASH REPORT*' }).Count -gt 0
-$audioFailed = ($logLines | Where-Object { $_ -like '*[audio] Failed*' }).Count -gt 0
+# Every test below is a substring test, so it uses .Contains() rather than -like.
+# -like treats [ and ] as a character class, so the previous '*[audio] Failed*' asked for
+# one of a/u/d/i/o followed by " Failed" and never matched the line the application
+# actually writes ('[audio] Failed to update preview effects: ...'), which made
+# no-audio-failure impossible to fail. It also treats * and ? as wildcards, so a needle
+# can never be literal here. Measured before/after: see docs/plans/00-project-status.md.
+function Find-LogLine([string]$needle) { $logLines | Where-Object { $_.Contains($needle) } }
+
+$adapterLine = Find-LogLine 'Selected GPU Adapter:' | Select-Object -First 1
+$cpalLine = Find-LogLine 'CPAL audio stream status:' | Select-Object -First 1
+$interopLine = Find-LogLine 'InteropCapability probed:' | Select-Object -First 1
+$completed = @(Find-LogLine 'NexirApp::new: completed successfully!').Count -gt 0
+$crashed = @(Find-LogLine 'NEXIR CRASH REPORT').Count -gt 0
+$audioFailed = @(Find-LogLine '[audio] Failed').Count -gt 0
 
 Write-Output ''
 Write-Output '--- Evidence (verbatim log lines) ---'
@@ -99,7 +107,7 @@ $ok = [bool]$adapterLine
 $allPass = $allPass -and $ok
 Write-Result 'gpu-adapter-selected' $ok $(if ($adapterLine) { 'adapter line present' } else { 'no "Selected GPU Adapter" line' })
 
-$ok = ($cpalLine -like '*status: true*')
+$ok = $(if ($cpalLine) { $cpalLine.Contains('status: true') } else { $false })
 $allPass = $allPass -and $ok
 Write-Result 'cpal-stream-open' $ok $(if ($cpalLine) { $cpalLine.Trim() } else { 'no CPAL status line' })
 
