@@ -69,11 +69,12 @@ jobs:
       # actions/checkout v4.4.0, pinned to a full commit SHA.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      # Same as the release workflow, so both use the same toolchain.
+      # Same toolchain choice as the release workflow, plus rustfmt: the minimal
+      # profile does not include it, and the format step below needs it.
       - name: Install stable Rust
         shell: pwsh
         run: |
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          rustup toolchain install stable --profile minimal --component rustfmt --target x86_64-pc-windows-msvc
           rustup default stable
 
       - name: Show the toolchain
