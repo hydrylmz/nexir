@@ -1149,15 +1149,17 @@ carried as resolved.
 ## Checkpoint - 2026-12-25 (owner acceptance of v0.1.4 on the published artifact)
 
 - The owner executed `docs/acceptance/v0.1.4.md` against the **published asset**, not
-  a local build. Operator `hydrylmz`. Machine: NVIDIA GeForce RTX 3050, driver 592.01,
-  Windows 11 build 26200. `FFMPEG_LIB_DIR` unset and no `nexir.exe` on `PATH`; a
-  separate install under `OneDrive\Desktop\nexir` exists on the machine and was not
-  used. The ZIP was downloaded from the v0.1.4 release and re-hashed before use:
-  54,875,380 bytes, SHA-256
+  a local build. Operator `hydrylmz`. Machine: Windows 11 Pro build 26300, NVIDIA
+  GeForce RTX 3050 on driver 610.88 (`nvidia-smi`; the driver store reports the same
+  driver as `32.0.16.1088`, and the `driver_version: "13.3"` in the logs is the NVENC
+  API version, not this package version). `FFMPEG_LIB_DIR` unset and no `nexir.exe` on
+  `PATH`; a separate install under `OneDrive\Desktop\nexir` exists on the machine and
+  was not used. The ZIP was downloaded from the v0.1.4 release and re-hashed before
+  use: 54,875,380 bytes, SHA-256
   `dbaf010d7fc83077c83bc07aa1a398e8b2c4094b92c8d23e825837667f4cf6ea`. It was extracted
   to a fresh folder, `%TEMP%\nexir-v0.1.4-acceptance\app`, whose `nexir.exe` is
   22,725,120 bytes, SHA-256
-  `2d0faeaa9707b4f341713385576e3b42424d71111d0786287002997d27472d9b`.
+  `2d0faeaa9707b4f32fa4bfa2ec16b48ba984a5d4167dc525a037433814cb43f7`.
 - `ui/src/main.rs` opens `nexir_log.txt` with `.truncate(true)`, so for the extracted
   ZIP the log sits **beside `nexir.exe`** and every relaunch destroys the previous
   session's evidence. Four sessions were run with the log copied out before each
@@ -1167,16 +1169,37 @@ carried as resolved.
   the timeline shortened to 83 frames) and `04-playback-sonn-audio.txt` (9,572 B,
   `34342432.mp4`, 2.767 s). Those files stay on the operator's disk and out of git:
   they contain absolute paths into `Downloads`.
-- **Class A (steps 2-4) - `measured`.** All four logs contain
+- **Checklist step 2 (contents and digests) - `measured`, separately from the log
+  checks.** Re-run against the downloaded ZIP and the extracted folder here, not taken
+  from the release checkpoint: the ZIP is 54,875,380 bytes and
+  `dbaf010d7fc83077c83bc07aa1a398e8b2c4094b92c8d23e825837667f4cf6ea`, equal to the
+  digest GitHub serves for the asset; it holds 14 entries (`nexir.exe`, the 7 FFmpeg
+  DLLs and `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`, `FFMPEG_LICENSE.txt`,
+  `OFL-1.1.txt`, `UFL-1.0.txt`); and every one of those 13 non-executable entries is
+  byte-identical to the published v0.1.3 asset (54,885,288 bytes,
+  `e574bdc9f5a6ba60f8157f67779c1a951e0f4dcc78c85e806ac310f0cea3fe3c`), compared file by
+  file. So an in-app update that replaces only `nexir.exe` still matches the DLLs on
+  disk.
+- **Class A (steps 3-4: launch and startup log) - `measured`.** All four logs contain
   `NexirApp::new: completed successfully!`, `CPAL audio stream status: true` and
   `[decoder] no hardware device usable by this codec — using threaded software
   decode`. `Attached hardware decoder` appears zero times across the four files. No
   `NEXIR CRASH REPORT` in any of them and no `nexir_crash.log` in the folder; no
   `[ERROR]` and no `Failed` line either; the only `[WARN]` in any session is the
-  pre-existing `egui_wgpu::renderer ... Bgra8UnormSrgb` line. The folder content check
-  (14 entries, the 7 FFmpeg DLLs, the published digest against the asset GitHub
-  served) reported 9 of 9, and each of those nine assertions was re-checked against
-  `01-startup.txt` here rather than taken on trust.
+  pre-existing `egui_wgpu::renderer ... Bgra8UnormSrgb` line.
+  - The operator reported `9/9` from `zip_acceptance.ps1 -Mode Check`. That count is
+    nine **log** assertions, not a folder content check: `gpu-adapter-selected`,
+    `cpal-stream-open`, `interop-probed`, `startup-completed`, `no-crash-report`,
+    `no-audio-failure`, `no-hardware-decoder`, `software-decode-line` and
+    `no-invalid-argument-flood`. The last two switch to informational when a log has no
+    `[decoder]` line at all, so a genuine `9/9` means media had been decoded in that
+    session.
+  - Re-run here against each captured log in its own sandbox: all four report
+    `RESULT: 9 passed, 0 failed, 0 informational`, so the operator's number holds for
+    every session and not only the first.
+  - That script is the owner-side companion used for this run; it is not in the
+    repository. The nine assertion names are listed above so this record stays
+    checkable without it.
 - **Class C, step 5 (the headline check) - `partially measured`.** The operator
   confirmed that the text clip on V2 over the picture matched the preview in the
   **exported file**. The export it came from is in the log: `canvas 1920x1080, 1886
