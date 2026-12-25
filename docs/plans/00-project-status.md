@@ -894,7 +894,9 @@ carried as resolved.
   `docs/release-notes/upgrade-notice.md`. That notice file holds the two
   paragraphs previously hardcoded in the workflow, verbatim, and is the file to
   delete when no install older than 0.1.3 needs them. Publish now passes
-  `body_path: release-body.md` instead of `body:`.
+  `body_path: release-body.md` instead of `body:`. (Both parts of this moved in the
+  2026-12-25 checkpoint below: the checks are a separate step that runs before the
+  build, and "any line still reads" turned out to mean only an undecorated line.)
 - Resulting body order: notes file, upgrade notice, then the generated
   "What's Changed" list. Before this change the order was: workflow boilerplate,
   generated list - and the notes file was never read. The live bodies confirm it,
@@ -1073,11 +1075,11 @@ carried as resolved.
   | wrong-title | `v0.9.9.md` titled `# Nexir v0.1.4` | 1 | 1 | no body written |
   | no-hash | `v0.9.9.md` opening `## What's new` | 1 | 1 | no body written |
   | draft-bare | `Draft release notes. Not published.` | 1 | 1 | no body written |
-  | draft-blockquote-bold | `> **Draft release notes** - not published yet.` | 1 | **0** | old published 4733 chars with the marker in it |
-  | draft-bold | `**Draft release notes**` | 1 | **0** | old published, marker leaked |
-  | draft-heading | `## Draft release notes` | 1 | **0** | old published, marker leaked |
-  | draft-list | `1. Draft release notes` | 1 | **0** | old published, marker leaked |
-  | draft-bold-first-word | `> **Draft** release notes - not published` | 1 | **0** | old published, marker leaked |
+  | draft-blockquote-bold | `> **Draft release notes** - not published yet.` | 1 | **0** | old published 4,734 chars with the marker in it |
+  | draft-bold | `**Draft release notes**` | 1 | **0** | old published 4,711 chars, marker leaked |
+  | draft-heading | `## Draft release notes` | 1 | **0** | old published 4,710 chars, marker leaked |
+  | draft-list | `1. Draft release notes` | 1 | **0** | old published 4,710 chars, marker leaked |
+  | draft-bold-first-word | `> **Draft** release notes - not published` | 1 | **0** | old published 4,729 chars, marker leaked |
   | mention-not-marker | prose quoting the phrase mid-sentence | 0 | 0 | byte-identical, 4763 B |
   | draft-lowercase-sentence | `Drafting notes: none needed.` | 0 | 0 | byte-identical, 4726 B |
 
