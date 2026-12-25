@@ -176,7 +176,10 @@ Order these against the owner's product priorities; none is urgent on evidence.
 ## Theme G — Hygiene needing no owner input
 
 **First two bullets done 2026-12-24**; see the checkpoint of the same date in
-`00-project-status.md`. The `CHANGELOG.md` bullet is still open.
+`00-project-status.md`. So are the two release-tooling candidates recorded in that
+file's v0.1.4 checkpoint: the release body now comes from
+`docs/release-notes/<tag>.md`, and a `CI` workflow checks pushes and pull requests
+against `main`. Three bullets are open.
 
 - ✅ The three `dead_code` warnings: methods `phase_sum` and `coefficient` and
   function `measure_true_peak_4x` in `src/audio/effects/true_peak_limiter.rs`,
@@ -191,6 +194,48 @@ Order these against the owner's product priorities; none is urgent on evidence.
   that are imported (`nvcuda.dll` from `build/cuda.def`, `nvEncodeAPI64.dll`)
   stay delay-loaded, and `README.md` already documented only those two.
 - ⏳ A `CHANGELOG.md`, so release notes stop being reconstructed from tags.
+- ⏳ Make the `nexir` lib suite reliable enough to be a CI gate, then widen
+  `.github/workflows/ci.yml` to run it. Measured on 2026-12-24: two full
+  `cargo test -p nexir --lib` runs on a machine with an RTX 3050 each failed
+  exactly one of 439 tests, a different test each time
+  (`tests::yuv_upload::yuv_upload::unaligned_width_uploads_correctly_via_the_general_path`
+  and
+  `tests::shared_buffer::shared_buffer::bytes_written_through_cuda_are_visible_through_wgpu`),
+  both panicking inside wgpu 0.19.4 with `Error in Queue::submit: Validation Error
+  / Caused by: Parent device is lost`, and each passed when re-run on its own.
+  With no GPU at all the same suite cannot run: `new_headless` returns
+  `DeviceError::NoAdapter`. So CI currently gates on formatting,
+  `cargo build --workspace --all-targets --locked`, and the two adapter-free
+  suites (`audio::effects` 118 tests, `ui` 19 tests) and nothing more.
+- ⏳ The pinned FFmpeg archive is declared twice now, in `.github/workflows/release.yml`
+  and in `.github/workflows/ci.yml` (URL, SHA-256, extraction into `C:\ffmpeg`). CI
+  cannot build without the import libraries and no test binary starts without the
+  DLLs, so both workflows need it, but two pins drift. A shared composite action
+  would fix that; it touches the workflow that publishes binaries, so it is worth
+  its own change, and Theme C may change the pin anyway.
+- ⏳ Three dependencies cargo 1.101.0 reports unused in the `nexir` manifest
+  (CI run 51662458669; local cargo 1.98.1 does not report them). Checked by hand:
+  `ash` is a direct `[dependencies]` entry with no `ash::` in the tree, so it is
+  either a leftover or a Linux/Vulkan version-unification pin for `wgpu-hal` - the
+  remedies differ, so it needs a decision, not a deletion. `pkg-config` is a
+  `[build-dependencies]` entry that `build.rs` never calls; only the comment at
+  `build.rs:45` describes a pkg-config path that is not taken. `env_logger` is a
+  `[dev-dependencies]` entry that really is used, by
+  `src/tests/export_validation.rs:1234` and four examples. None of the three was
+  touched here because each needs its own verification.
+- ⏳ CI logs carry `LINK : warning LNK4199: /DELAYLOAD:nvcuda.dll ignored; no
+  imports found from nvcuda.dll` (and the same for `nvEncodeAPI64.dll`) on every
+  link that does not import them, e.g. the `nexir` build-script binary, because
+  `.cargo/config.toml` passes the flags to every link and rustc 1.101 shows linker
+  stdout through the `linker_messages` lint. Harmless, but it is noise in a log a
+  reviewer reads. Either scope the flags per target (see the bullet above) or
+  decide the lint is worth silencing with a stated reason.
+- ⏳ `.cargo/config.toml` sets `[build] rustflags` for the whole machine, so the
+  MSVC-only `/DELAYLOAD` and `delayimp.lib` arguments are passed on any host OS.
+  Harmless today because the project only builds for Windows; scoping them under
+  `[target.x86_64-pc-windows-msvc]` is what a Linux runner would need. Not
+  measured on a non-Windows host — this is read from the config's shape, and the
+  CI workflow is `windows-2022` so nothing depends on it yet.
 
 ## Sequencing
 

@@ -820,6 +820,9 @@ carried as resolved.
   updater is unaffected because `ui/src/self_update.rs` reads release versions
   and asset names, never the body. Making the workflow read the notes file is
   the real fix and is recorded as a candidate, not done here.
+  *(Fixed later the same day: `release.yml` now assembles the body from
+  `docs/release-notes/<tag>.md`; see the later 2026-12-24 checkpoint. The published
+  v0.1.4 body was not edited again.)*
 - Not verified: live GUI acceptance on the owner's machine, audible output
   (Class B), desktop interaction (Class C); see `docs/acceptance/v0.1.4.md`.
 
@@ -868,3 +871,150 @@ carried as resolved.
   flags carry still resolves CUDA.
 - Not measured: audible output (Class B) and desktop interaction (Class C), and
   no CI release run was triggered by this change.
+
+## Checkpoint - 2026-12-24 (release notes drive the release body; first CI workflow)
+
+- Two release-tooling defects closed: `.github/workflows/release.yml` now builds
+  the release body from `docs/release-notes/<tag>.md` on the tagged commit, and
+  `.github/workflows/ci.yml` is the repository's second workflow and its first
+  that runs on ordinary changes. Worked on `main` at `5f41355`.
+- Behaviour of the pinned publish action was read from the pinned commit, not
+  assumed. `softprops/action-gh-release` at `3bb12739c298aeb8a4eeaf626c5b8d85266b0e65`
+  accepts `body_path` (its `action.yml` input list at that SHA), reads it with
+  `readFileSync(path, 'utf8')` in `src/util.ts::releaseBody`, and in
+  `src/github.ts` keeps `generate_release_notes`, calls the notes API, then sets
+  `generate_release_notes = false` and appends the generated list to whatever body
+  it was given. Two consequences, both relied on here: the body file must not
+  contain the generated "What's Changed" list itself or it would appear twice, and
+  a workflow-supplied body is no longer needed at all.
+- New step "Assemble the release body" (`push` only, runs before publish) fails
+  the run when `docs/release-notes/<tag>.md` is missing, when any line still reads
+  "Draft release notes", or when the first line is not a `# ` title containing the
+  tag, and otherwise writes `release-body.md` as the notes followed by
+  `docs/release-notes/upgrade-notice.md`. That notice file holds the two
+  paragraphs previously hardcoded in the workflow, verbatim, and is the file to
+  delete when no install older than 0.1.3 needs them. Publish now passes
+  `body_path: release-body.md` instead of `body:`.
+- Resulting body order: notes file, upgrade notice, then the generated
+  "What's Changed" list. Before this change the order was: workflow boilerplate,
+  generated list - and the notes file was never read. The live bodies confirm it,
+  read with `gh api`: v0.1.2's is only the generated list, v0.1.3's is the
+  boilerplate followed by the generated list.
+- The assembly script was executed locally, extracted from the YAML with PyYAML so
+  what ran was the step's own text, in five cases. Happy path: `release-body.md`
+  byte-identical to notes + blank line + notice + trailing newline, 4696 bytes, no
+  BOM, LF only, non-ASCII characters preserved. Missing file, draft marker and a
+  title naming the wrong version each exit non-zero with the intended message.
+  Without `upgrade-notice.md` the body is the notes alone (4108 bytes). Caveat:
+  the runner uses `shell: pwsh` (PowerShell 7) and this machine only has Windows
+  PowerShell 5.1, so the step was exercised on 5.1; `Get-Content -Encoding utf8`
+  and `[IO.File]::WriteAllText` are explicit about encoding precisely so the two
+  cannot disagree (5.1's `Out-File` would have written a BOM).
+- `.github/workflows/ci.yml`: `push` and `pull_request` on `main`, one job on
+  `windows-2022` (the release runner's image; the link flags in
+  `.cargo/config.toml` are MSVC-only, so a Linux runner would not exercise them),
+  `actions/checkout` pinned to `11d5960a326750d5838078e36cf38b85af677262`, which
+  is what `refs/tags/v4` resolves to today (verified by resolving the tag, and the
+  same SHA the release workflow already uses), `rustup toolchain install stable`
+  as the release workflow does - with `--component rustfmt` added, because the
+  minimal profile that release.yml uses does not install rustfmt and the format
+  step needs it - then `cargo fmt --all -- --check`,
+  `cargo build --workspace --all-targets --locked`,
+  `cargo test -p nexir --lib audio::effects --locked`, `cargo test -p ui --locked`.
+- The workflow had to install FFmpeg first, which is what a first draft of this
+  file missed: `build.rs` links `nexir` against the import libraries in
+  `C:\ffmpeg\lib`, and every binary that links `nexir` - each test binary included -
+  loads the FFmpeg DLLs at process start. Proof of the second half, measured:
+  launching `target\debug\deps\nexir-6a33e9adcac7752d.exe` with `C:\ffmpeg\bin`
+  removed from `PATH` exits with status `-1073741515`, i.e. `0xC0000135`
+  `STATUS_DLL_NOT_FOUND`, with no output at all, before any test is selected,
+  while the same binary runs normally with it on `PATH`. So the workflow downloads
+  the same pinned archive as the release workflow - URL, checksum and extraction
+  layout copied from it - and appends `C:\ffmpeg\bin` to `GITHUB_PATH` with
+  `[IO.File]::AppendAllText`, because `Out-File -Append -Encoding utf8` would write
+  a BOM on PowerShell 5.1 and a BOM mid-file would corrupt the `GITHUB_PATH` entry.
+  The archive was not re-downloaded here: it is 502,541,831 bytes, its checksum and
+  `include`/`lib`/`bin` layout are already exercised by every release run (most
+  recently run 51376658506, which passed), and the URL answers `HEAD` with HTTP 200
+  and that same content length. The pin is therefore duplicated between the two
+  workflows; that duplication is recorded as open work, not accepted silently.
+- The LGPL scan is deliberately not duplicated into CI: the checksum pins the exact
+  bytes, and it is publication, not testing, that the licence check protects.
+- Why the gate is not `cargo test --workspace`, measured on this machine:
+  `cargo test -p nexir --lib` runs 439 tests and failed exactly one of them in
+  each of two consecutive full runs, a different test each time
+  (`tests::yuv_upload::yuv_upload::unaligned_width_uploads_correctly_via_the_general_path`,
+  then
+  `tests::shared_buffer::shared_buffer::bytes_written_through_cuda_are_visible_through_wgpu`),
+  438 passed both times, each failure panicking inside wgpu 0.19.4 with
+  `Error in Queue::submit: Validation Error` / `Caused by: Parent device is lost`,
+  and each failing test passed when re-run on its own. This is with a GPU present
+  (RTX 3050); with none, `GpuDevice::new_headless` cannot get an adapter at all.
+  Intermittent, not broken: the same suite is recorded as 439 passed, 0 failed
+  earlier the same day in `docs/release-notes/v0.1.4.md`. A gate that fails for
+  reasons unrelated to the change is a gate that gets ignored, so the flake has to
+  be fixed before the gate widens.
+- Local numbers for what CI now runs: `cargo fmt --all -- --check` exit 0;
+  `cargo build --workspace --all-targets --locked` finished in 1m 23s;
+  `cargo test -p nexir --lib audio::effects` 118 passed, 0 failed;
+  `cargo test -p ui` 19 passed, 0 failed. Both workflow files parse as YAML, and
+  `release.yml` now has 13 steps with the new one immediately before publish.
+- Warnings in the build: locally, with cargo 1.98.1, `--all-targets` surfaced one
+  ("value assigned to `stop_reason` is never read" in `examples/audio_stop_probe.rs`).
+  The CI runner's cargo 1.101.0 surfaces more, listed under the run record below.
+  Neither the CI job nor the release job treats warnings as errors, so nothing here
+  is a gate change; the difference is toolchain drift, recorded so the next reader
+  does not mistake CI's extra warnings for a regression from this change.
+- README's release procedure is rewritten for this: the notes file becomes step 3,
+  on the release branch before the tag exists; the manual
+  `gh release edit --notes-file` step is gone; the published digest is recorded in
+  the notes file afterwards, in a docs commit, and the published body is left as
+  published. README's Testing section states what CI runs and why the lib suite is
+  not part of it.
+- **First real CI run, on its own pull request.** Run 51662458669, `pull_request`,
+  head `c630044`, all eight steps green; job wall time 9m 1s on `windows-2022`.
+  Per-step: checkout 5s, Install stable Rust 19s, toolchain 1s, Install the pinned
+  FFmpeg 17s, Check formatting 1s, Build all targets 346s, Audio DSP tests 147s, UI
+  tests 1s. Test lines from the log: `118 passed; 0 failed; 0 ignored; 321 filtered
+  out` and `19 passed; 0 failed; 0 ignored`. This settles the two things that were
+  reasoned about rather than measured: the 502,541,831-byte FFmpeg archive installs
+  in 17 seconds on a runner (GitHub-to-GitHub, not the slow download assumed here),
+  and the test binaries start and run there, so the `C:\ffmpeg\bin` `GITHUB_PATH`
+  entry was both necessary and sufficient. Runner toolchain after the install step:
+  `rustc 1.101.0` / `cargo 1.101.0`; the image had 1.100.1 and the step reported
+  `stable-x86_64-pc-windows-msvc updated - rustc 1.101.0 ... (from rustc 1.100.1)`
+  while downloading 7 components. That run did not need the `--component rustfmt`
+  added afterwards - the image supplies rustfmt - so the flag is defensive, and run
+  51808933810 (head `57bc3c4`, the first head containing it) is green too: 8/8 steps,
+  10m 44s, `118 passed; 0 failed; 321 filtered out` and `19 passed; 0 failed`, same
+  toolchain. So the workflow has now really run twice, and the build step's own time
+  varied from 346s to 419s between them, which is the honest range to expect from an
+  uncached Windows build.
+- What cargo 1.101.0 shows in that run's log that local cargo 1.98.1 does not, all
+  of it pre-existing and none of it failing the job:
+  - `LINK : warning LNK4199: /DELAYLOAD:nvcuda.dll ignored; no imports found from
+    nvcuda.dll` and the same for `nvEncodeAPI64.dll`, surfaced by rustc's
+    `linker_messages` lint during the `nexir` build-script link - a link that
+    legitimately imports neither DLL. This is the diagnostic that describes exactly
+    the flag removed earlier today: a `/DELAYLOAD` naming a DLL the link does not
+    import is inert. It also shows why that removal had to be proved with
+    `dumpbin /dependents` on the final executable rather than by the absence of a
+    link error.
+  - `unused dependency ash`, `unused dependency pkg-config`,
+    `unused dependency env_logger` from the `nexir` manifest. Checked against the
+    tree: `ash` is a direct `[dependencies]` entry with no `ash::` anywhere in the
+    source, so it is either a leftover or a Linux/Vulkan version-unification pin,
+    which are different remedies; `pkg-config` is a `[build-dependencies]` entry with
+    no call in `build.rs`, only the comment at `build.rs:45` describing a
+    pkg-config path that is not taken; `env_logger` is a `[dev-dependencies]` entry
+    used by `src/tests/export_validation.rs:1234` and four examples. None of the
+    three was removed here - each needs its own check, recorded as open work.
+  - `stop_reason` twice, once attributed to the `audio_stop_probe` example and once
+    to `probe_image`, plus `nexir (build script) generated 1 warning` (the LNK4199
+    pair) and `nexir (manifest) generated 2 warnings`.
+- Not verified by this change: a real Actions run of the modified release workflow.
+  Its new "Assemble the release body" step executes only on a tag push, so the first
+  real test of the release-notes path is the next release; the failure modes were
+  exercised locally against the step's own extracted script instead. The `CI`
+  workflow, by contrast, has now really run - see the record above. Audible output
+  (Class B) and desktop interaction (Class C) are still unverified, as before.

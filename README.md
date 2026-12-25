@@ -205,12 +205,23 @@ release (for example, `0.1.4` after `0.1.3`):
 2. Change the workspace version in `Cargo.toml` from the current version to
    the new one and refresh `Cargo.lock`. Verify that both workspace packages
    report the new version with `cargo metadata --no-deps --format-version 1`.
-3. Run the relevant tests and a locked release build:
+3. Write `docs/release-notes/<tag>.md` (for example `docs/release-notes/v0.1.5.md`)
+   on that same branch. The release workflow uses that file as the release body,
+   so it must be merged before the tag exists. The workflow reads it verbatim and
+   fails the run if it is missing, if any line still reads "Draft release notes",
+   or if the first line is not a `# ` title containing the tag. Because the body
+   comes from the tagged commit, it cannot contain the published asset's digest,
+   which does not exist yet: write "recorded after release" there and add the
+   digest to this file in a later docs commit, leaving the published body alone.
+   `docs/release-notes/upgrade-notice.md` is appended to every body; delete that
+   file once no install older than 0.1.3 needs the warning in it.
+4. Run the relevant tests and a locked release build:
    `cargo test -p ui`, then `cargo build -p ui --release --locked` from a
    Developer PowerShell prompt with the documented FFmpeg prerequisites.
-4. Commit the version and lockfile changes, open a pull request, and merge it
-   into `main`.
-5. Tag the merge commit with the exact matching annotated tag and push it:
+5. Commit the version, lockfile and release-notes changes together, open a pull
+   request, and merge it into `main`. Tests and the release build happen before
+   this merge, because the merge commit is what gets tagged.
+6. Tag the merge commit with the exact matching annotated tag and push it:
 
    ```powershell
    git switch main
@@ -219,41 +230,36 @@ release (for example, `0.1.4` after `0.1.3`):
    git push origin v0.1.4
    ```
 
-6. Optionally dry-run the **Release Windows** workflow first: from the Actions
+7. Optionally dry-run the **Release Windows** workflow first: from the Actions
    tab choose **Release Windows** → **Run workflow** on the release branch. It
    builds, packages and prints the ZIP's SHA-256 and contents, but does not
    publish anything.
-7. Watch the **Release Windows** workflow on the tag. It rejects a tag that
-   differs from the Cargo workspace version, builds with `--locked`, creates
-   `nexir-windows-x86_64.zip`, and publishes the GitHub release.
-8. On the release page, confirm that the ZIP exists and contains root-level
+8. Watch the **Release Windows** workflow on the tag. It rejects a tag that
+   differs from the Cargo workspace version, rejects a `docs/release-notes/<tag>.md`
+   that is missing, still drafted, or titled for another version, builds with
+   `--locked`, creates `nexir-windows-x86_64.zip`, and publishes the GitHub
+   release using the notes file as the body followed by the generated
+   "What's Changed" list. Nothing about the body is written by hand after this.
+9. On the release page, confirm that the ZIP exists and contains root-level
    `nexir.exe`, all required FFmpeg DLLs, and the licence files (`LICENSE.txt`,
    `THIRD_PARTY_NOTICES.md`, `FFMPEG_LICENSE.txt`, `OFL-1.1.txt`,
-   `UFL-1.0.txt`).
-9. Record the **published** asset's SHA-256 (`gh release view <tag> --json
-   assets --template "{{range .assets}}{{.name}} {{.digest}}{{end}}"`) and use
-   that in the acceptance checklist and release notes. It is not the hash the
-   dry run printed: `Compress-Archive` stores each entry's file timestamp and
-   `nexir.exe` is relinked on the tag's commit, so the archives differ whenever
-   the binary or an entry timestamp differs. Only the entry contents carry over
-   — check the FFmpeg DLLs and licence files hash-match the previous release,
-   which is what the in-app updater depends on.
-10. Put the release notes into the release body yourself: the workflow publishes
-    a fixed body plus generated "What's Changed" lines and never reads
-    `docs/release-notes/<tag>.md`. `gh release edit --notes-file` replaces the
-    whole body, so the file must hold the workflow boilerplate, the generated
-    changelog lines and the notes (without any "draft / not published" line),
-    saved as UTF-8 **without** a BOM — PowerShell's `>` redirect writes UTF-16:
+   `UFL-1.0.txt`), and that the body is the notes you merged.
+10. Record the **published** asset's SHA-256 (`gh release view <tag> --json
+    assets --template "{{range .assets}}{{.name}} {{.digest}}{{end}}"`) in the
+    acceptance checklist and in `docs/release-notes/<tag>.md`, in a docs commit.
+    It is not the hash the dry run printed: `Compress-Archive` stores each entry's
+    file timestamp and `nexir.exe` is relinked on the tag's commit, so the archives
+    differ whenever the binary or an entry timestamp differs. Only the entry
+    contents carry over — check the FFmpeg DLLs and licence files hash-match the
+    previous release, which is what the in-app updater depends on. The published
+    body is left as published; the file on `main` carries the digest.
 
-    ```powershell
-    gh api repos/hydrylmz/nexir/releases/tags/v0.1.4 --jq .body |
-      Out-File body.md -Encoding utf8NoBOM
-    # append the notes to body.md, keeping the generated lines, then:
-    gh release edit v0.1.4 --notes-file body.md
-    ```
-
-    This changes the body only: the asset keeps its digest, and the updater is
-    unaffected because it reads release versions and asset names, not the body.
+Before v0.1.5 the body was not the notes: the workflow sent its own fixed text and
+the notes had to be pasted in afterwards with `gh release edit --notes-file`, which
+is how v0.1.4's live page ended up describing a dry-run artifact. Editing a body
+that way is still possible and still changes only the body (the asset keeps its
+digest, and the updater reads release versions and asset names, not the body), but
+it should not be needed.
 
 Always increment the version and create a new tag. Never move, delete, or reuse
 a public release tag to repair a failed release; merge the fix, increment the
@@ -274,6 +280,21 @@ Two environment properties gate parts of the suite:
 - **CUDA/NVENC tests skip when the hardware is absent.** Set
   `NEXIR_REQUIRE_NVENC=1` to turn those skips into failures on a machine that is
   supposed to have it. `NEXIR_KEEP_EXPORT=1` keeps exported files for inspection.
+
+The **CI** workflow (`.github/workflows/ci.yml`) runs on every pull request that
+targets `main` and every push to it, on `windows-2022`. It installs the same pinned
+FFmpeg the release workflow installs - the workspace links against it, and no test
+binary even starts without the DLLs on `PATH` - then runs
+`cargo fmt --all -- --check`, `cargo build --workspace --all-targets --locked`, and
+the two suites that need no adapter: `cargo test -p nexir --lib audio::effects`
+(118 tests) and `cargo test -p ui` (19 tests). It deliberately does not run the
+whole `nexir` lib suite, and the reason is measured rather than assumed: two full runs on a machine
+that has an RTX 3050, on 2026-12-24, each failed exactly one of 439 tests, a
+different test each time, both panicking inside wgpu 0.19.4 with
+`Error in Queue::submit: Validation Error / Caused by: Parent device is lost`, and
+each passed when re-run on its own. Until that flake is fixed,
+`cargo test -p nexir --lib` is an on-GPU local check and not a gate; the evidence
+is in the 2026-12-24 checkpoint of `docs/plans/00-project-status.md`.
 
 `nvchk/` holds standalone C probes that back every "measured" or "verified"
 claim in `src/interop/`. They are deliberately outside the Cargo build and are

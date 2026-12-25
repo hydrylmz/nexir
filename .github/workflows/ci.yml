@@ -1,0 +1,126 @@
+# Checks every change that lands on `main`, on the OS the product ships and
+# links on. Runs on pull requests targeting `main` and on pushes to `main`.
+#
+# Two things about this workflow are deliberate and both are measured, not
+# assumed:
+#
+# 1. It installs the same pinned FFmpeg the release workflow installs, because
+#    nothing here compiles without it. `build.rs` links the `nexir` library
+#    against the FFmpeg import libraries in `C:\ffmpeg\lib` (override with
+#    `VE_FFMPEG_LIB_DIR`), and anything that links `nexir` - every test binary
+#    included - loads the FFmpeg DLLs when the process starts. A fresh runner
+#    has neither, so the build step would fail and the test steps could not even
+#    start. The LGPL scan that the release workflow runs against these DLLs is
+#    not repeated here: the SHA-256 below pins the exact bytes, and publication,
+#    not testing, is what the licence check gates. The archive is 502,541,831
+#    bytes, so every run pays that download; caching is the first thing to add if
+#    that becomes the complaint.
+#
+# 2. It does not run the whole `nexir` lib suite. That suite needs a graphics
+#    adapter - `GpuDevice::new_headless` returns `DeviceError::NoAdapter` with no
+#    GPU, and README.md records that these tests "need a headless GPU adapter...
+#    on a machine without one these fail rather than skip" - and it is not stable
+#    even on a machine that has one. Two full runs on an RTX 3050 on 2026-12-24
+#    each failed exactly one of 439 tests, a different test each time
+#    (`tests::yuv_upload::yuv_upload::unaligned_width_uploads_correctly_via_the_general_path`
+#    and
+#    `tests::shared_buffer::shared_buffer::bytes_written_through_cuda_are_visible_through_wgpu`),
+#    both panicking inside wgpu 0.19.4 with `Error in Queue::submit: Validation
+#    Error / Caused by: Parent device is lost`, and each passed when re-run alone.
+#    The same suite had passed 439/439 earlier the same day, so this is
+#    intermittent, not broken. A gate that fails for reasons unrelated to the
+#    change is a gate that gets ignored, so CI runs the suites that are
+#    deterministic without hardware and the full lib suite stays an on-GPU local
+#    check. Fixing the flake is the precondition for widening this file; the
+#    evidence is repeated in the 2026-12-24 checkpoint of
+#    docs/plans/00-project-status.md.
+#
+# Nothing here is cached. The first runs compile wgpu, winit and egui from source
+# on a Windows runner, which is slow; if that becomes the complaint, add caching
+# rather than removing steps.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  # The same archive and checksum as the release workflow, which documents where
+  # it comes from and why an LGPL shared build is required. Two copies of a pin
+  # can drift; if either changes, change both. Making the release workflow and CI
+  # share one FFmpeg setup is open work, tracked as Theme C in
+  # docs/plans/08-next-roadmap-draft.md.
+  FFMPEG_ARCHIVE: ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip
+  FFMPEG_SHA256: 4a84ba543272d275060d67eadb9c0addea7360683b55d0822154881372619e43
+  FFMPEG_URL: https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/ffmpeg-8.0.1-r3/ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip
+
+jobs:
+  checks:
+    name: Format, build, GPU-free tests
+    # Same image as the release workflow, so the MSVC toolchain that builds the
+    # shipped binary is the one being checked. The link flags in
+    # .cargo/config.toml are MSVC-only (/DELAYLOAD, delayimp.lib), so a Linux
+    # runner would not exercise the path that matters.
+    runs-on: windows-2022
+
+    steps:
+      # actions/checkout v4.4.0, pinned to a full commit SHA.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      # Same toolchain choice as the release workflow, plus rustfmt: the minimal
+      # profile does not include it, and the format step below needs it.
+      - name: Install stable Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --target x86_64-pc-windows-msvc
+          rustup default stable
+
+      - name: Show the toolchain
+        shell: pwsh
+        run: |
+          rustc -vV
+          cargo --version
+
+      - name: Install the pinned FFmpeg
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $env:FFMPEG_ARCHIVE
+          $actual = (Get-FileHash $env:FFMPEG_ARCHIVE -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:FFMPEG_SHA256) { throw "FFmpeg archive checksum mismatch: $actual" }
+          Expand-Archive $env:FFMPEG_ARCHIVE -DestinationPath ffmpeg-package
+          New-Item -ItemType Directory -Force C:\ffmpeg | Out-Null
+          Copy-Item "ffmpeg-package\include" C:\ffmpeg\include -Recurse
+          Copy-Item "ffmpeg-package\lib" C:\ffmpeg\lib -Recurse
+          Copy-Item "ffmpeg-package\bin" C:\ffmpeg\bin -Recurse
+          # build.rs links against these; the test binaries load the DLLs at
+          # process start, so C:\ffmpeg\bin has to be on PATH for every later
+          # step. Verified locally: launching the nexir lib test binary with
+          # C:\ffmpeg\bin removed from PATH fails before any test runs, exit
+          # status 0xC0000135 (STATUS_DLL_NOT_FOUND), no output.
+          if (-not (Test-Path C:\ffmpeg\lib\avcodec.lib)) { throw "C:\ffmpeg\lib\avcodec.lib missing after extraction" }
+          if (-not (Test-Path C:\ffmpeg\bin\avcodec-62.dll)) { throw "C:\ffmpeg\bin\avcodec-62.dll missing after extraction" }
+          # AppendAllText rather than Out-File -Append: both write UTF-8 here, but
+          # only this one is guaranteed BOM-free on every PowerShell version, and a
+          # BOM in the middle of GITHUB_PATH would corrupt the entry.
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "C:\ffmpeg\bin`n")
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      # A build, not a `cargo check`, because this is the step that links: a bad
+      # link flag in .cargo/config.toml is invisible to `check`. `--all-targets`
+      # adds the bins in src/bin, the examples and every test target, none of
+      # which a plain workspace build compiles.
+      - name: Build all targets
+        run: cargo build --workspace --all-targets --locked
+
+      # All of src/audio/effects: 118 tests, no adapter, no window, about 2 s
+      # once the crate is compiled.
+      - name: Audio DSP tests
+        run: cargo test -p nexir --lib audio::effects --locked
+
+      # ui/src: history, self-update, layout. 19 tests, no adapter, no window.
+      - name: UI tests
+        run: cargo test -p ui --locked
