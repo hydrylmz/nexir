@@ -825,6 +825,10 @@ carried as resolved.
   v0.1.4 body was not edited again.)*
 - Not verified: live GUI acceptance on the owner's machine, audible output
   (Class B), desktop interaction (Class C); see `docs/acceptance/v0.1.4.md`.
+  *(Partly answered on 2026-12-25, when the owner ran that checklist against the
+  published asset: Class A `measured`, step 5 `partially measured`, everything
+  audible still unverified. See the "owner acceptance of v0.1.4 on the published
+  artifact" checkpoint below.)*
 
 ## Checkpoint - 2026-12-24 (Theme G hygiene: the dead-code warnings and the inert delay-load flag)
 
@@ -997,9 +1001,10 @@ carried as resolved.
   10m 44s, `118 passed; 0 failed; 321 filtered out` and `19 passed; 0 failed`, same
   toolchain. Four more runs have landed since: heads `1b95721` and `594bd14` (the
   latter 7m 12s), and the first run on `main` itself, 51811687065 (`push`, merge
-  commit `913e431`, 10m 50s, 8/8 steps). So five consecutive green runs, and the
-  honest range on an uncached Windows runner is 346-422s for the build step and
-  7m 12s - 10m 50s for the job.
+  commit `913e431`, 10m 50s, 8/8 steps). Every run on the merged tree has been green
+  up to this point, and the honest range on an uncached Windows runner was
+  346-422s for the build step and 7m 12s - 10m 50s for the job; the runs recorded in
+  the 2026-12-25 checkpoints below widen that range, so no run count is stated here.
 - What cargo 1.101.0 shows in that run's log that local cargo 1.98.1 does not, all
   of it pre-existing and none of it failing the job:
   - `LINK : warning LNK4199: /DELAYLOAD:nvcuda.dll ignored; no imports found from
@@ -1140,3 +1145,108 @@ carried as resolved.
 - Not done here: the script was not run end to end, because that builds `ui` and opens a
   real window on the operator's desktop. It parses with zero errors under the
   `Language.Parser`, and the extracted blocks above are its own text.
+
+## Checkpoint - 2026-12-25 (owner acceptance of v0.1.4 on the published artifact)
+
+- The owner executed `docs/acceptance/v0.1.4.md` against the **published asset**, not
+  a local build. Operator `hydrylmz`. Machine: Windows 11 Pro build 26300, NVIDIA
+  GeForce RTX 3050 on driver 610.88 (`nvidia-smi`; the driver store reports the same
+  driver as `32.0.16.1088`, and the `driver_version: "13.3"` in the logs is the NVENC
+  API version, not this package version). `FFMPEG_LIB_DIR` unset and no `nexir.exe` on
+  `PATH`; a separate install under `OneDrive\Desktop\nexir` exists on the machine and
+  was not used. The ZIP was downloaded from the v0.1.4 release and re-hashed before
+  use: 54,875,380 bytes, SHA-256
+  `dbaf010d7fc83077c83bc07aa1a398e8b2c4094b92c8d23e825837667f4cf6ea`. It was extracted
+  to a fresh folder, `%TEMP%\nexir-v0.1.4-acceptance\app`, whose `nexir.exe` is
+  22,725,120 bytes, SHA-256
+  `2d0faeaa9707b4f32fa4bfa2ec16b48ba984a5d4167dc525a037433814cb43f7`.
+- `ui/src/main.rs` opens `nexir_log.txt` with `.truncate(true)`, so for the extracted
+  ZIP the log sits **beside `nexir.exe`** and every relaunch destroys the previous
+  session's evidence. Four sessions were run with the log copied out before each
+  relaunch, into `evidence\` beside the exe: `01-startup.txt` (4,217 B,
+  `WhatsApp Video 2026-08-26 at 12.46.58.mp4`, 7.7 s), `02-text-over-video.txt`
+  (7,784 B, `314343.mp4`, 62.89 s), `03-video-only.txt` (6,458 B, the same clip with
+  the timeline shortened to 83 frames) and `04-playback-sonn-audio.txt` (9,572 B,
+  `34342432.mp4`, 2.767 s). Those files stay on the operator's disk and out of git:
+  they contain absolute paths into `Downloads`.
+- **Checklist step 2 (contents and digests) - `measured`, separately from the log
+  checks.** Re-run against the downloaded ZIP and the extracted folder here, not taken
+  from the release checkpoint: the ZIP is 54,875,380 bytes and
+  `dbaf010d7fc83077c83bc07aa1a398e8b2c4094b92c8d23e825837667f4cf6ea`, equal to the
+  digest GitHub serves for the asset; it holds 14 entries (`nexir.exe`, the 7 FFmpeg
+  DLLs and `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.md`, `FFMPEG_LICENSE.txt`,
+  `OFL-1.1.txt`, `UFL-1.0.txt`); and every one of those 13 non-executable entries is
+  byte-identical to the published v0.1.3 asset (54,885,288 bytes,
+  `e574bdc9f5a6ba60f8157f67779c1a951e0f4dcc78c85e806ac310f0cea3fe3c`), compared file by
+  file. So an in-app update that replaces only `nexir.exe` still matches the DLLs on
+  disk.
+- **Class A (steps 3-4: launch and startup log) - `measured`.** All four logs contain
+  `NexirApp::new: completed successfully!`, `CPAL audio stream status: true` and
+  `[decoder] no hardware device usable by this codec — using threaded software
+  decode`. `Attached hardware decoder` appears zero times across the four files. No
+  `NEXIR CRASH REPORT` in any of them and no `nexir_crash.log` in the folder; no
+  `[ERROR]` and no `Failed` line either; the only `[WARN]` in any session is the
+  pre-existing `egui_wgpu::renderer ... Bgra8UnormSrgb` line.
+  - The operator reported `9/9` from `zip_acceptance.ps1 -Mode Check`. That count is
+    nine **log** assertions, not a folder content check: `gpu-adapter-selected`,
+    `cpal-stream-open`, `interop-probed`, `startup-completed`, `no-crash-report`,
+    `no-audio-failure`, `no-hardware-decoder`, `software-decode-line` and
+    `no-invalid-argument-flood`. The last two switch to informational when a log has no
+    `[decoder]` line at all, so a genuine `9/9` means media had been decoded in that
+    session.
+  - Re-run here against each captured log in its own sandbox: all four report
+    `RESULT: 9 passed, 0 failed, 0 informational`, so the operator's number holds for
+    every session and not only the first.
+  - That script is the owner-side companion used for this run; it is not in the
+    repository. The nine assertion names are listed above so this record stays
+    checkable without it.
+- **Class C, step 5 (the headline check) - `partially measured`.** The operator
+  confirmed that the text clip on V2 over the picture matched the preview in the
+  **exported file**. The export it came from is in the log: `canvas 1920x1080, 1886
+  total frames` (`02-text-over-video.txt:51`), `[export] backend: CudaNvenc (NVENC)`
+  (`:49`), `encoded packets: video=1886, audio=2948` (`:82`). The specific frames
+  compared were not recorded, which is why the step is not a complete Class C record.
+- **The export did carry the second clip.** The export render graph compiled
+  `2 clip(s)` in the text session (`02-text-over-video.txt:55`) and `1 clip(s)` in the
+  session with the text removed (`03-video-only.txt:46`). Audio rules out the boring
+  explanation: that single-clip session muxed `audio=131`, so an audio source does not
+  add a clip to the render graph and the second clip in the text session is the text
+  clip. That is graph-shape evidence, not pixel evidence, so it does not upgrade the
+  label above.
+- **Step 6 - the export ran, the comparison did not.** `83 total frames`
+  (`03-video-only.txt:42`) and `encoded packets: video=83, audio=131` (`:71`). The
+  picture comparison against a v0.1.3 export of the same timeline was not performed,
+  so nothing in this record says the no-text export matches v0.1.3.
+- That audio count was checked rather than assumed, because a video-only export of the
+  wrong length would be a bug. 131 packets at 1024 samples and 48 kHz is 2.795 s
+  against 83/30 = 2.767 s of video, and the same arithmetic on the full-length session
+  gives 2948 * 1024 / 48000 = 62.89 s, which is exactly that clip's duration. So the
+  shortened timeline was muxed correctly and no bug is indicated.
+- **Step 7 - `measured` for stop and restart, not verified for sync.**
+  `04-playback-sonn-audio.txt` carries four `playback stopped: reached the end of the
+  timeline (frame 83, media 2.767 s)` lines, five `play requested at the end of the
+  timeline: restarting from frame 0` lines and nine `play requested from the UI` lines.
+  Whether audio and video are in sync after such a restart is a listening judgement,
+  and no listener confirmed it.
+- **Steps 8 and 9 - not verified.** The operator did not confirm that `sonn.mp4`
+  imports and plays, or that a master effect produced an audible change. The logs
+  could not have settled either question: no log line names an imported video file,
+  and none records a master-effect toggle. Step 10, the in-app update path from a
+  v0.1.3 install, was not performed.
+- **One audio outlier, no cause claimed.** `04-playback-sonn-audio.txt:71` reads
+  `first audible block published 256 ms after the clock gate was armed`. That session
+  has ten `first audible block published` lines against nine `play requested from the
+  UI` lines, and the 256 ms line sits between a decoder out-point line and a
+  `playback stopped` line with no play, seek or decoder start before it, so the log
+  does not identify what triggered it. The other nine values in that session and all
+  seven in the other three sessions are 15-22 ms.
+- Two deviations from the checklist, recorded rather than smoothed over: sessions 1 and
+  3 opened with `[recovery] project restored from autosave` instead of an empty
+  project, and the operator shortened the timeline to 83 frames deliberately for the
+  second export.
+- **Consequences.** `docs/release-notes/v0.1.4.md`'s "Not verified" line is replaced by
+  this record in the same change. The live v0.1.4 release body was not edited, and the
+  text proposed for it is new rather than a correction: measured against the body as
+  `gh api` serves it, that body contains no `Not verified`, `Class B` or `Class C`
+  text at all today. Audible output (Class B) stays unmeasured on every version,
+  consistent with `docs/acceptance/physical-playback-harness.md`.
