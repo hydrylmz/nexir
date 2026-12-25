@@ -916,7 +916,9 @@ carried as resolved.
   `actions/checkout` pinned to `11d5960a326750d5838078e36cf38b85af677262`, which
   is what `refs/tags/v4` resolves to today (verified by resolving the tag, and the
   same SHA the release workflow already uses), `rustup toolchain install stable`
-  as the release workflow does, then `cargo fmt --all -- --check`,
+  as the release workflow does - with `--component rustfmt` added, because the
+  minimal profile that release.yml uses does not install rustfmt and the format
+  step needs it - then `cargo fmt --all -- --check`,
   `cargo build --workspace --all-targets --locked`,
   `cargo test -p nexir --lib audio::effects --locked`, `cargo test -p ui --locked`.
 - The workflow had to install FFmpeg first, which is what a first draft of this
