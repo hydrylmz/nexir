@@ -904,8 +904,14 @@ carried as resolved.
   what ran was the step's own text, in five cases. Happy path: `release-body.md`
   byte-identical to notes + blank line + notice + trailing newline, 4696 bytes, no
   BOM, LF only, non-ASCII characters preserved. Missing file, draft marker and a
-  title naming the wrong version each exit non-zero with the intended message.
-  Without `upgrade-notice.md` the body is the notes alone (4108 bytes). Caveat:
+  title naming the wrong version each exit non-zero. Without `upgrade-notice.md` the
+  body is the notes alone (4108 bytes). Correction, recorded when the step was split
+  (see below): the draft case as first run did not exercise the draft check at all.
+  Its marker line was written as a blockquote, `> **Draft release notes**`, and the
+  check is `^\s*Draft release notes`, so the line failed the *title* check and the
+  run reported the wrong reason for passing. The canonical marker is the bare line
+  `docs/release-notes/v0.1.3.md:3` uses; with that form the draft check is what fires.
+  Caveat:
   the runner uses `shell: pwsh` (PowerShell 7) and this machine only has Windows
   PowerShell 5.1, so the step was exercised on 5.1; `Get-Content -Encoding utf8`
   and `[IO.File]::WriteAllText` are explicit about encoding precisely so the two
@@ -987,9 +993,11 @@ carried as resolved.
   added afterwards - the image supplies rustfmt - so the flag is defensive, and run
   51808933810 (head `57bc3c4`, the first head containing it) is green too: 8/8 steps,
   10m 44s, `118 passed; 0 failed; 321 filtered out` and `19 passed; 0 failed`, same
-  toolchain. So the workflow has now really run twice, and the build step's own time
-  varied from 346s to 419s between them, which is the honest range to expect from an
-  uncached Windows build.
+  toolchain. Four more runs have landed since: heads `1b95721` and `594bd14` (the
+  latter 7m 12s), and the first run on `main` itself, 51811687065 (`push`, merge
+  commit `913e431`, 10m 50s, 8/8 steps). So five consecutive green runs, and the
+  honest range on an uncached Windows runner is 346-422s for the build step and
+  7m 12s - 10m 50s for the job.
 - What cargo 1.101.0 shows in that run's log that local cargo 1.98.1 does not, all
   of it pre-existing and none of it failing the job:
   - `LINK : warning LNK4199: /DELAYLOAD:nvcuda.dll ignored; no imports found from
@@ -1018,3 +1026,38 @@ carried as resolved.
   exercised locally against the step's own extracted script instead. The `CI`
   workflow, by contrast, has now really run - see the record above. Audible output
   (Class B) and desktop interaction (Class C) are still unverified, as before.
+
+## Checkpoint - 2026-12-25 (the release-notes checks moved before the build)
+
+- `release.yml` split one step into two. "Verify the release notes" is now step 4,
+  directly after "Verify tag matches workspace version" and before the 502,541,831-byte
+  FFmpeg download; "Assemble the release body" stays where it was, immediately before
+  publish, and now only concatenates. The reason for the position: a missing notes
+  file, a leftover draft marker and a copied title are the only failures in this
+  workflow that are knowable from the tag alone, and the workflow had 422 seconds of
+  build in front of them. Both steps keep `if: github.event_name == 'push'`, which is
+  what keeps a `workflow_dispatch` dry run from checking notes at all - a dispatch run
+  has no tag, so `github.ref_name` would be the branch name and the check would fail
+  on its own input.
+- The split was measured, not assumed to be safe. Both variants were extracted from
+  the YAML with PyYAML and run as a child `powershell.exe` per step - so the new pair
+  really runs as two processes, the way Actions does - against six input cases built
+  from the real `docs/release-notes/v0.1.4.md` and `upgrade-notice.md`. The baseline
+  was the combined step as merged in PR #9, read from `origin/main`.
+
+  | Case | Input | Exit | Output |
+  |---|---|---|---|
+  | happy | notes + notice, tag `v0.1.4` | 0 both | byte-identical, 4696 bytes |
+  | missing | no `v9.9.9.md` | 1 both | neither wrote a body |
+  | draft | bare `Draft release notes.` line, valid title | 1 both | neither wrote a body |
+  | wrong-title | `v0.9.9.md` whose title says `# Nexir v0.1.4` | 1 both | neither wrote a body |
+  | no-hash | `v0.9.9.md` opening `## What's new` | 1 both | neither wrote a body |
+  | no-notice | notes only | 0 both | byte-identical, 4108 bytes |
+
+  Each failure case now fires the check it is named for: "is still marked as a draft",
+  "must open with a '# ' title naming v0.9.9. Found: '# Nexir v0.1.4'", "not found".
+  The `no-hash` case also shows `^#\s` rejects `## ` - a second-level heading is not a
+  title.
+- Still not verified, unchanged: no Actions run of `release.yml` itself. Step 4 changes
+  when the failure appears, not what the run publishes, and that equivalence is what
+  the table above measures.
