@@ -1018,3 +1018,46 @@ carried as resolved.
   exercised locally against the step's own extracted script instead. The `CI`
   workflow, by contrast, has now really run - see the record above. Audible output
   (Class B) and desktop interaction (Class C) are still unverified, as before.
+
+## Checkpoint - 2026-12-25 (acceptance_smoke.ps1's audio check could not fail)
+
+- Found while preparing the v0.1.4 owner acceptance run. `acceptance_smoke.ps1` selected
+  log lines with `-like`, and in `-like` the brackets are a **character class**, not
+  literal text. `'*[audio] Failed*'` therefore asks for one of a/u/d/i/o immediately
+  followed by `" Failed"`, and the line the application writes is
+  `[ERROR] ui::app - [audio] Failed to update preview effects: {error}` (`ui/src/app.rs:832`) -
+  a `]` before the space, not one of those letters. Measured both ways on that exact
+  string: `-like` False, `.Contains` True. So `no-audio-failure` was a check that no log
+  could fail, and it was one of the seven reported as passing in the harness document's
+  2026-12-14 Class A record. That record now says six of the seven carried evidence; the
+  log from that run is gone, so nothing can be recovered about 2026-12-14 itself.
+- Audited for the same hazard elsewhere: `acceptance_smoke.ps1` had seven `-like` tests
+  and only this one contains brackets, so the other six were correct but fragile - a
+  needle with `[`, `*` or `?` would have broken the same way silently. `package_windows.ps1`
+  was checked too and uses `.Contains()` and `-notcontains`, which are literal; it has no
+  `-like` or `-match` at all. All seven tests now go through one helper,
+  `Find-LogLine`, that matches with `.Contains()`, so the trap has no remaining door, and
+  the CPAL gate compares `'status: true'` the same way.
+- Shown rather than asserted, by extracting the parsing block *and* the `no-audio-failure`
+  verdict lines verbatim from both the committed and the working copy and running each
+  against the same logs. Inputs 1-19 are the real bytes of `target\debug\nexir_log.txt`;
+  the last column is the extracted verdict statement's own output.
+
+  | Log | old | new |
+  |---|---|---|
+  | startup log only | `[PASS] none` | `[PASS] none` |
+  | + `[audio] Failed to update preview effects: MixerBusy` | `[PASS] none` | **`[FAIL] "[audio] Failed" present in log`** |
+  | + `NEXIR CRASH REPORT` | `[PASS] none` | `[PASS] none` |
+  | + `[encoder] Failed to open hardware encoder (error code -1)` | `[PASS] none` | `[PASS] none` |
+  | `CPAL audio stream status: false` | `[PASS] none` | `[PASS] none` |
+
+  The middle row is the point: one real application log line now turns the script's
+  `[FAIL]` and therefore `$allPass` and `exit 1`, where before it produced `PASS`. Every
+  other row is identical between the two versions, including the `encoder` row - a
+  different "Failed" line that must not count as an audio failure, and does not. The
+  `-like`-versus-`.Contains` form of the CPAL gate was compared directly on all five
+  inputs and agreed on every one, including `status: false`, so that swap is measured as
+  behaviour-preserving rather than assumed.
+- Not done here: the script was not run end to end, because that builds `ui` and opens a
+  real window on the operator's desktop. It parses with zero errors under the
+  `Language.Parser`, and the extracted blocks above are its own text.
