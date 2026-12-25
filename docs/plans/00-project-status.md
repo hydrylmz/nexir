@@ -908,10 +908,10 @@ carried as resolved.
   body is the notes alone (4108 bytes). Correction, recorded when the step was split
   (see below): the draft case as first run did not exercise the draft check at all.
   Its marker line was written as a blockquote, `> **Draft release notes**`, and the
-  check is `^\s*Draft release notes`, so the line failed the *title* check and the
-  run reported the wrong reason for passing. The canonical marker is the bare line
-  `docs/release-notes/v0.1.3.md:3` uses; with that form the draft check is what fires.
-  Caveat:
+  check at the time was `^\s*Draft release notes`, so the line tripped the *title*
+  check instead and the run passed for the wrong reason. The gap is closed, not merely
+  documented - the 2026-12-25 checkpoint measures five marker shapes the old pattern
+  let through into a published body. Caveat:
   the runner uses `shell: pwsh` (PowerShell 7) and this machine only has Windows
   PowerShell 5.1, so the step was exercised on 5.1; `Get-Content -Encoding utf8`
   and `[IO.File]::WriteAllText` are explicit about encoding precisely so the two
@@ -1027,7 +1027,7 @@ carried as resolved.
   workflow, by contrast, has now really run - see the record above. Audible output
   (Class B) and desktop interaction (Class C) are still unverified, as before.
 
-## Checkpoint - 2026-12-25 (the release-notes checks moved before the build)
+## Checkpoint - 2026-12-25 (the release-notes checks moved before the build, and the draft-marker net widened)
 
 - `release.yml` split one step into two. "Verify the release notes" is now step 4,
   directly after "Verify tag matches workspace version" and before the 502,541,831-byte
@@ -1039,25 +1039,55 @@ carried as resolved.
   what keeps a `workflow_dispatch` dry run from checking notes at all - a dispatch run
   has no tag, so `github.ref_name` would be the branch name and the check would fail
   on its own input.
-- The split was measured, not assumed to be safe. Both variants were extracted from
-  the YAML with PyYAML and run as a child `powershell.exe` per step - so the new pair
-  really runs as two processes, the way Actions does - against six input cases built
-  from the real `docs/release-notes/v0.1.4.md` and `upgrade-notice.md`. The baseline
-  was the combined step as merged in PR #9, read from `origin/main`.
+- The draft check was then rewritten, because the split is what exposed how narrow it
+  was. The old test was `$text -match '(?im)^\s*Draft release notes'`, which fires only
+  when the line begins with the phrase after whitespace. Measured against the shapes
+  people actually write, it let five of fifteen through, and "let through" here means
+  the workflow published a release body containing the marker. It now removes every
+  non-letter from the line and requires `draftreleasenotes` at the start, so decoration
+  anywhere in the marker collapses to the same prefix, and it quotes the offending line
+  in the error so a false positive is diagnosable in one glance.
+  - Two implementations were tried, not one. A decoration character class anchored at
+    line start (`^[ \t>#*_~+\-]*Draft\s+release\s+notes`) caught 13 of 15 marker forms
+    and missed `1. Draft release notes` and `> **Draft** release notes`, with no false
+    positives; the strip-to-letters version caught 15 of 15 and still rejected all ten
+    control sentences, including `The workflow fails if any line still reads "Draft
+    release notes".` - a real sentence keeps the words before the phrase, so it does not
+    start with it. The character-class version was rejected on that measurement.
+  - What it does fire on that is arguably prose: a genuine sentence that merely *begins*
+    with "Draft release notes". That is the acceptable direction to be wrong, because the
+    message quotes the line and the fix is to reword it.
+- Both changes were measured against the step's own text, extracted from the YAML with
+  PyYAML and run as a child `powershell.exe` per step, so the new pair really runs as two
+  processes the way Actions does and no variable survives between them. Baseline is the
+  combined step as merged in PR #9, read from `origin/main`. Inputs are the real
+  `docs/release-notes/v0.1.4.md` and `upgrade-notice.md`, with the marker on line 3 under
+  a valid title on line 1 wherever a marker is involved. `new` is this branch, `old` is
+  PR #9.
 
-  | Case | Input | Exit | Output |
-  |---|---|---|---|
-  | happy | notes + notice, tag `v0.1.4` | 0 both | byte-identical, 4696 bytes |
-  | missing | no `v9.9.9.md` | 1 both | neither wrote a body |
-  | draft | bare `Draft release notes.` line, valid title | 1 both | neither wrote a body |
-  | wrong-title | `v0.9.9.md` whose title says `# Nexir v0.1.4` | 1 both | neither wrote a body |
-  | no-hash | `v0.9.9.md` opening `## What's new` | 1 both | neither wrote a body |
-  | no-notice | notes only | 0 both | byte-identical, 4108 bytes |
+  | Case | Input | new | old | Output |
+  |---|---|---|---|---|
+  | happy | notes + notice, tag `v0.1.4` | 0 | 0 | byte-identical, 4696 B |
+  | no-notice | notes only | 0 | 0 | byte-identical, 4108 B |
+  | missing | no `v9.9.9.md` | 1 | 1 | no body written |
+  | wrong-title | `v0.9.9.md` titled `# Nexir v0.1.4` | 1 | 1 | no body written |
+  | no-hash | `v0.9.9.md` opening `## What's new` | 1 | 1 | no body written |
+  | draft-bare | `Draft release notes. Not published.` | 1 | 1 | no body written |
+  | draft-blockquote-bold | `> **Draft release notes** - not published yet.` | 1 | **0** | old published 4733 chars with the marker in it |
+  | draft-bold | `**Draft release notes**` | 1 | **0** | old published, marker leaked |
+  | draft-heading | `## Draft release notes` | 1 | **0** | old published, marker leaked |
+  | draft-list | `1. Draft release notes` | 1 | **0** | old published, marker leaked |
+  | draft-bold-first-word | `> **Draft** release notes - not published` | 1 | **0** | old published, marker leaked |
+  | mention-not-marker | prose quoting the phrase mid-sentence | 0 | 0 | byte-identical, 4763 B |
+  | draft-lowercase-sentence | `Drafting notes: none needed.` | 0 | 0 | byte-identical, 4726 B |
 
-  Each failure case now fires the check it is named for: "is still marked as a draft",
+  13/13 as expected. Every case that should publish produces bytes identical to PR #9's
+  step; every failure case exits 1, writes no body, and fires the check it is named for:
+  "is still marked as a draft. Remove that line before tagging. Found: '<line>'",
   "must open with a '# ' title naming v0.9.9. Found: '# Nexir v0.1.4'", "not found".
-  The `no-hash` case also shows `^#\s` rejects `## ` - a second-level heading is not a
-  title.
-- Still not verified, unchanged: no Actions run of `release.yml` itself. Step 4 changes
-  when the failure appears, not what the run publishes, and that equivalence is what
-  the table above measures.
+  The quoted line was checked byte-exact against the input from a file rather than the
+  console, which wraps it. `no-hash` also confirms `^#\s` rejects `## ` - a second-level
+  heading is not a title.
+- Still not verified, unchanged: no Actions run of `release.yml` itself. Steps 4 and 13
+  run only on a tag push, so their first real execution is the next release; the table
+  above is the evidence that the two changes preserve what gets published.

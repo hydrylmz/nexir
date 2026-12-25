@@ -80,8 +80,25 @@ jobs:
             throw "$notes not found. Write the notes for $env:TAG, merge them, then tag the commit that contains them."
           }
           $text = (Get-Content -LiteralPath $notes -Raw -Encoding utf8).Trim()
-          if ($text -match '(?im)^\s*Draft release notes') {
-            throw "$notes is still marked as a draft. Remove that line before tagging."
+          # A leftover draft marker is the most likely way to publish the wrong body, and
+          # people write it in many shapes: bare (the form docs/release-notes/v0.1.3.md
+          # uses), bolded, blockquoted, as a heading, as a list item. So the phrase is
+          # matched after every non-letter is removed from the line, which collapses
+          # "Draft release notes", "> **Draft release notes**", "## Draft release notes",
+          # "1. Draft release notes" and "> **Draft** release notes" onto one prefix. An
+          # earlier version anchored on a decoration character class instead and missed
+          # the last two of those.
+          #
+          # A sentence that merely mentions the phrase still does not fire, because the
+          # words before it survive the strip: 'any line still reads "Draft release
+          # notes"' starts with "anylinese...". A line that genuinely begins with the
+          # phrase does fire even if it is prose, which is the right way to be wrong here
+          # - the error quotes the line, so a false positive is diagnosed in one glance.
+          $draft = ($text -split "\r?\n") | Where-Object {
+            ($_ -replace '[^A-Za-z]', '').StartsWith('draftreleasenotes', [StringComparison]::OrdinalIgnoreCase)
+          } | Select-Object -First 1
+          if ($draft) {
+            throw "$notes is still marked as a draft. Remove that line before tagging. Found: '$($draft.Trim())'"
           }
           $title = ($text -split "\r?\n")[0]
           if (-not ($title -match '^#\s') -or -not $title.Contains($env:TAG)) {
