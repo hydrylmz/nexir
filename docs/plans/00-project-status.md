@@ -984,8 +984,12 @@ carried as resolved.
   `rustc 1.101.0` / `cargo 1.101.0`; the image had 1.100.1 and the step reported
   `stable-x86_64-pc-windows-msvc updated - rustc 1.101.0 ... (from rustc 1.100.1)`
   while downloading 7 components. That run did not need the `--component rustfmt`
-  added afterwards - the image supplies rustfmt - so the flag is defensive; run
-  51808933810 on the later commit is the one that exercises it.
+  added afterwards - the image supplies rustfmt - so the flag is defensive, and run
+  51808933810 (head `57bc3c4`, the first head containing it) is green too: 8/8 steps,
+  10m 44s, `118 passed; 0 failed; 321 filtered out` and `19 passed; 0 failed`, same
+  toolchain. So the workflow has now really run twice, and the build step's own time
+  varied from 346s to 419s between them, which is the honest range to expect from an
+  uncached Windows build.
 - What cargo 1.101.0 shows in that run's log that local cargo 1.98.1 does not, all
   of it pre-existing and none of it failing the job:
   - `LINK : warning LNK4199: /DELAYLOAD:nvcuda.dll ignored; no imports found from
