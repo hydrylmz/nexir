@@ -208,8 +208,9 @@ release (for example, `0.1.4` after `0.1.3`):
 3. Write `docs/release-notes/<tag>.md` (for example `docs/release-notes/v0.1.5.md`)
    on that same branch. The release workflow uses that file as the release body,
    so it must be merged before the tag exists. The workflow reads it verbatim and
-   fails the run if it is missing, if any line still reads "Draft release notes",
-   or if the first line is not a `# ` title containing the tag. Because the body
+   fails the run if it is missing, if any line begins with "Draft release notes"
+   in any decoration (bare, bold, blockquoted, heading, list item), or if the first
+   line is not a `# ` title containing the tag. Because the body
    comes from the tagged commit, it cannot contain the published asset's digest,
    which does not exist yet: write "recorded after release" there and add the
    digest to this file in a later docs commit, leaving the published body alone.

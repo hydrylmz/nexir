@@ -894,7 +894,9 @@ carried as resolved.
   `docs/release-notes/upgrade-notice.md`. That notice file holds the two
   paragraphs previously hardcoded in the workflow, verbatim, and is the file to
   delete when no install older than 0.1.3 needs them. Publish now passes
-  `body_path: release-body.md` instead of `body:`.
+  `body_path: release-body.md` instead of `body:`. (Both parts of this moved in the
+  2026-12-25 checkpoint below: the checks are a separate step that runs before the
+  build, and "any line still reads" turned out to mean only an undecorated line.)
 - Resulting body order: notes file, upgrade notice, then the generated
   "What's Changed" list. Before this change the order was: workflow boilerplate,
   generated list - and the notes file was never read. The live bodies confirm it,
@@ -904,8 +906,14 @@ carried as resolved.
   what ran was the step's own text, in five cases. Happy path: `release-body.md`
   byte-identical to notes + blank line + notice + trailing newline, 4696 bytes, no
   BOM, LF only, non-ASCII characters preserved. Missing file, draft marker and a
-  title naming the wrong version each exit non-zero with the intended message.
-  Without `upgrade-notice.md` the body is the notes alone (4108 bytes). Caveat:
+  title naming the wrong version each exit non-zero. Without `upgrade-notice.md` the
+  body is the notes alone (4108 bytes). Correction, recorded when the step was split
+  (see below): the draft case as first run did not exercise the draft check at all.
+  Its marker line was written as a blockquote, `> **Draft release notes**`, and the
+  check at the time was `^\s*Draft release notes`, so the line tripped the *title*
+  check instead and the run passed for the wrong reason. The gap is closed, not merely
+  documented - the 2026-12-25 checkpoint measures five marker shapes the old pattern
+  let through into a published body. Caveat:
   the runner uses `shell: pwsh` (PowerShell 7) and this machine only has Windows
   PowerShell 5.1, so the step was exercised on 5.1; `Get-Content -Encoding utf8`
   and `[IO.File]::WriteAllText` are explicit about encoding precisely so the two
@@ -987,9 +995,11 @@ carried as resolved.
   added afterwards - the image supplies rustfmt - so the flag is defensive, and run
   51808933810 (head `57bc3c4`, the first head containing it) is green too: 8/8 steps,
   10m 44s, `118 passed; 0 failed; 321 filtered out` and `19 passed; 0 failed`, same
-  toolchain. So the workflow has now really run twice, and the build step's own time
-  varied from 346s to 419s between them, which is the honest range to expect from an
-  uncached Windows build.
+  toolchain. Four more runs have landed since: heads `1b95721` and `594bd14` (the
+  latter 7m 12s), and the first run on `main` itself, 51811687065 (`push`, merge
+  commit `913e431`, 10m 50s, 8/8 steps). So five consecutive green runs, and the
+  honest range on an uncached Windows runner is 346-422s for the build step and
+  7m 12s - 10m 50s for the job.
 - What cargo 1.101.0 shows in that run's log that local cargo 1.98.1 does not, all
   of it pre-existing and none of it failing the job:
   - `LINK : warning LNK4199: /DELAYLOAD:nvcuda.dll ignored; no imports found from
@@ -1019,6 +1029,71 @@ carried as resolved.
   workflow, by contrast, has now really run - see the record above. Audible output
   (Class B) and desktop interaction (Class C) are still unverified, as before.
 
+## Checkpoint - 2026-12-25 (the release-notes checks moved before the build, and the draft-marker net widened)
+
+- `release.yml` split one step into two. "Verify the release notes" is now step 4,
+  directly after "Verify tag matches workspace version" and before the 502,541,831-byte
+  FFmpeg download; "Assemble the release body" stays where it was, immediately before
+  publish, and now only concatenates. The reason for the position: a missing notes
+  file, a leftover draft marker and a copied title are the only failures in this
+  workflow that are knowable from the tag alone, and the workflow had 422 seconds of
+  build in front of them. Both steps keep `if: github.event_name == 'push'`, which is
+  what keeps a `workflow_dispatch` dry run from checking notes at all - a dispatch run
+  has no tag, so `github.ref_name` would be the branch name and the check would fail
+  on its own input.
+- The draft check was then rewritten, because the split is what exposed how narrow it
+  was. The old test was `$text -match '(?im)^\s*Draft release notes'`, which fires only
+  when the line begins with the phrase after whitespace. Measured against the shapes
+  people actually write, it let five of fifteen through, and "let through" here means
+  the workflow published a release body containing the marker. It now removes every
+  non-letter from the line and requires `draftreleasenotes` at the start, so decoration
+  anywhere in the marker collapses to the same prefix, and it quotes the offending line
+  in the error so a false positive is diagnosable in one glance.
+  - Two implementations were tried, not one. A decoration character class anchored at
+    line start (`^[ \t>#*_~+\-]*Draft\s+release\s+notes`) caught 13 of 15 marker forms
+    and missed `1. Draft release notes` and `> **Draft** release notes`, with no false
+    positives; the strip-to-letters version caught 15 of 15 and still rejected all ten
+    control sentences, including `The workflow fails if any line still reads "Draft
+    release notes".` - a real sentence keeps the words before the phrase, so it does not
+    start with it. The character-class version was rejected on that measurement.
+  - What it does fire on that is arguably prose: a genuine sentence that merely *begins*
+    with "Draft release notes". That is the acceptable direction to be wrong, because the
+    message quotes the line and the fix is to reword it.
+- Both changes were measured against the step's own text, extracted from the YAML with
+  PyYAML and run as a child `powershell.exe` per step, so the new pair really runs as two
+  processes the way Actions does and no variable survives between them. Baseline is the
+  combined step as merged in PR #9, read from `origin/main`. Inputs are the real
+  `docs/release-notes/v0.1.4.md` and `upgrade-notice.md`, with the marker on line 3 under
+  a valid title on line 1 wherever a marker is involved. `new` is this branch, `old` is
+  PR #9.
+
+  | Case | Input | new | old | Output |
+  |---|---|---|---|---|
+  | happy | notes + notice, tag `v0.1.4` | 0 | 0 | byte-identical, 4696 B |
+  | no-notice | notes only | 0 | 0 | byte-identical, 4108 B |
+  | missing | no `v9.9.9.md` | 1 | 1 | no body written |
+  | wrong-title | `v0.9.9.md` titled `# Nexir v0.1.4` | 1 | 1 | no body written |
+  | no-hash | `v0.9.9.md` opening `## What's new` | 1 | 1 | no body written |
+  | draft-bare | `Draft release notes. Not published.` | 1 | 1 | no body written |
+  | draft-blockquote-bold | `> **Draft release notes** - not published yet.` | 1 | **0** | old published 4,734 chars with the marker in it |
+  | draft-bold | `**Draft release notes**` | 1 | **0** | old published 4,711 chars, marker leaked |
+  | draft-heading | `## Draft release notes` | 1 | **0** | old published 4,710 chars, marker leaked |
+  | draft-list | `1. Draft release notes` | 1 | **0** | old published 4,710 chars, marker leaked |
+  | draft-bold-first-word | `> **Draft** release notes - not published` | 1 | **0** | old published 4,729 chars, marker leaked |
+  | mention-not-marker | prose quoting the phrase mid-sentence | 0 | 0 | byte-identical, 4763 B |
+  | draft-lowercase-sentence | `Drafting notes: none needed.` | 0 | 0 | byte-identical, 4726 B |
+
+  13/13 as expected. Every case that should publish produces bytes identical to PR #9's
+  step; every failure case exits 1, writes no body, and fires the check it is named for:
+  "is still marked as a draft. Remove that line before tagging. Found: '<line>'",
+  "must open with a '# ' title naming v0.9.9. Found: '# Nexir v0.1.4'", "not found".
+  The quoted line was checked byte-exact against the input from a file rather than the
+  console, which wraps it. `no-hash` also confirms `^#\s` rejects `## ` - a second-level
+  heading is not a title.
+- Still not verified, unchanged: no Actions run of `release.yml` itself. Steps 4 and 13
+  run only on a tag push, so their first real execution is the next release; the table
+  above is the evidence that the two changes preserve what gets published.
+
 ## Checkpoint - 2026-12-25 (acceptance_smoke.ps1's audio check could not fail)
 
 - Found while preparing the v0.1.4 owner acceptance run. `acceptance_smoke.ps1` selected
@@ -1039,9 +1114,13 @@ carried as resolved.
   `Find-LogLine`, that matches with `.Contains()`, so the trap has no remaining door, and
   the CPAL gate compares `'status: true'` the same way.
 - Shown rather than asserted, by extracting the parsing block *and* the `no-audio-failure`
-  verdict lines verbatim from both the committed and the working copy and running each
-  against the same logs. Inputs 1-19 are the real bytes of `target\debug\nexir_log.txt`;
-  the last column is the extracted verdict statement's own output.
+  verdict lines verbatim from both versions and running each against the same logs. Both
+  sides come from commits (`origin/main` and this branch), never the working tree: an
+  earlier run read the working tree for the "new" side and so compared PR #9 against itself
+  whenever the wrong branch happened to be checked out. The harness now refuses to run
+  unless the new side really contains `Find-LogLine`. Inputs 1-19 are the real bytes of
+  `target\debug\nexir_log.txt`; the last column is the extracted verdict statement's own
+  output, which is what feeds `$allPass` and `exit`.
 
   | Log | old | new |
   |---|---|---|
