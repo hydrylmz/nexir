@@ -213,6 +213,23 @@ against `main`. Three bullets are open.
   DLLs, so both workflows need it, but two pins drift. A shared composite action
   would fix that; it touches the workflow that publishes binaries, so it is worth
   its own change, and Theme C may change the pin anyway.
+- ⏳ Three dependencies cargo 1.101.0 reports unused in the `nexir` manifest
+  (CI run 51662458669; local cargo 1.98.1 does not report them). Checked by hand:
+  `ash` is a direct `[dependencies]` entry with no `ash::` in the tree, so it is
+  either a leftover or a Linux/Vulkan version-unification pin for `wgpu-hal` - the
+  remedies differ, so it needs a decision, not a deletion. `pkg-config` is a
+  `[build-dependencies]` entry that `build.rs` never calls; only the comment at
+  `build.rs:45` describes a pkg-config path that is not taken. `env_logger` is a
+  `[dev-dependencies]` entry that really is used, by
+  `src/tests/export_validation.rs:1234` and four examples. None of the three was
+  touched here because each needs its own verification.
+- ⏳ CI logs carry `LINK : warning LNK4199: /DELAYLOAD:nvcuda.dll ignored; no
+  imports found from nvcuda.dll` (and the same for `nvEncodeAPI64.dll`) on every
+  link that does not import them, e.g. the `nexir` build-script binary, because
+  `.cargo/config.toml` passes the flags to every link and rustc 1.101 shows linker
+  stdout through the `linker_messages` lint. Harmless, but it is noise in a log a
+  reviewer reads. Either scope the flags per target (see the bullet above) or
+  decide the lint is worth silencing with a stated reason.
 - ⏳ `.cargo/config.toml` sets `[build] rustflags` for the whole machine, so the
   MSVC-only `/DELAYLOAD` and `delayimp.lib` arguments are passed on any host OS.
   Harmless today because the project only builds for Windows; scoping them under

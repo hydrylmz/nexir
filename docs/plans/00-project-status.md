@@ -959,17 +959,58 @@ carried as resolved.
   `cargo test -p nexir --lib audio::effects` 118 passed, 0 failed;
   `cargo test -p ui` 19 passed, 0 failed. Both workflow files parse as YAML, and
   `release.yml` now has 13 steps with the new one immediately before publish.
-- One pre-existing warning surfaced by `--all-targets` and left alone:
-  "value assigned to `stop_reason` is never read" in the `audio_stop_probe`
-  example. It is not one of the three lib warnings closed earlier today, and the
-  CI job does not treat warnings as errors.
+- Warnings in the build: locally, with cargo 1.98.1, `--all-targets` surfaced one
+  ("value assigned to `stop_reason` is never read" in `examples/audio_stop_probe.rs`).
+  The CI runner's cargo 1.101.0 surfaces more, listed under the run record below.
+  Neither the CI job nor the release job treats warnings as errors, so nothing here
+  is a gate change; the difference is toolchain drift, recorded so the next reader
+  does not mistake CI's extra warnings for a regression from this change.
 - README's release procedure is rewritten for this: the notes file becomes step 3,
   on the release branch before the tag exists; the manual
   `gh release edit --notes-file` step is gone; the published digest is recorded in
   the notes file afterwards, in a docs commit, and the published body is left as
   published. README's Testing section states what CI runs and why the lib suite is
   not part of it.
-- Not verified by this change: a real Actions run of the modified release
-  workflow, which only executes on the next tag push; the `CI` workflow's first
-  real execution is its own pull request. Audible output (Class B) and desktop
-  interaction (Class C) are still unverified, as before.
+- **First real CI run, on its own pull request.** Run 51662458669, `pull_request`,
+  head `c630044`, all eight steps green; job wall time 9m 1s on `windows-2022`.
+  Per-step: checkout 5s, Install stable Rust 19s, toolchain 1s, Install the pinned
+  FFmpeg 17s, Check formatting 1s, Build all targets 346s, Audio DSP tests 147s, UI
+  tests 1s. Test lines from the log: `118 passed; 0 failed; 0 ignored; 321 filtered
+  out` and `19 passed; 0 failed; 0 ignored`. This settles the two things that were
+  reasoned about rather than measured: the 502,541,831-byte FFmpeg archive installs
+  in 17 seconds on a runner (GitHub-to-GitHub, not the slow download assumed here),
+  and the test binaries start and run there, so the `C:\ffmpeg\bin` `GITHUB_PATH`
+  entry was both necessary and sufficient. Runner toolchain after the install step:
+  `rustc 1.101.0` / `cargo 1.101.0`; the image had 1.100.1 and the step reported
+  `stable-x86_64-pc-windows-msvc updated - rustc 1.101.0 ... (from rustc 1.100.1)`
+  while downloading 7 components. That run did not need the `--component rustfmt`
+  added afterwards - the image supplies rustfmt - so the flag is defensive; run
+  51808933810 on the later commit is the one that exercises it.
+- What cargo 1.101.0 shows in that run's log that local cargo 1.98.1 does not, all
+  of it pre-existing and none of it failing the job:
+  - `LINK : warning LNK4199: /DELAYLOAD:nvcuda.dll ignored; no imports found from
+    nvcuda.dll` and the same for `nvEncodeAPI64.dll`, surfaced by rustc's
+    `linker_messages` lint during the `nexir` build-script link - a link that
+    legitimately imports neither DLL. This is the diagnostic that describes exactly
+    the flag removed earlier today: a `/DELAYLOAD` naming a DLL the link does not
+    import is inert. It also shows why that removal had to be proved with
+    `dumpbin /dependents` on the final executable rather than by the absence of a
+    link error.
+  - `unused dependency ash`, `unused dependency pkg-config`,
+    `unused dependency env_logger` from the `nexir` manifest. Checked against the
+    tree: `ash` is a direct `[dependencies]` entry with no `ash::` anywhere in the
+    source, so it is either a leftover or a Linux/Vulkan version-unification pin,
+    which are different remedies; `pkg-config` is a `[build-dependencies]` entry with
+    no call in `build.rs`, only the comment at `build.rs:45` describing a
+    pkg-config path that is not taken; `env_logger` is a `[dev-dependencies]` entry
+    used by `src/tests/export_validation.rs:1234` and four examples. None of the
+    three was removed here - each needs its own check, recorded as open work.
+  - `stop_reason` twice, once attributed to the `audio_stop_probe` example and once
+    to `probe_image`, plus `nexir (build script) generated 1 warning` (the LNK4199
+    pair) and `nexir (manifest) generated 2 warnings`.
+- Not verified by this change: a real Actions run of the modified release workflow.
+  Its new "Assemble the release body" step executes only on a tag push, so the first
+  real test of the release-notes path is the next release; the failure modes were
+  exercised locally against the step's own extracted script instead. The `CI`
+  workflow, by contrast, has now really run - see the record above. Audible output
+  (Class B) and desktop interaction (Class C) are still unverified, as before.
