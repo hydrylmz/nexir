@@ -152,7 +152,7 @@ Append a dated section to `docs/plans/00-project-status.md` with:
   RTX 3050 (Vendor 0x10DE, Backend Dx12);
   `CPAL audio stream status: true`; InteropCapability probed with
   `transport: None` (CUDA interop delay-load not engaged on this machine);
-  no crash report; no audio failure. Present audio hardware: Realtek High
+  no crash report. Present audio hardware: Realtek High
   Definition Audio, NVIDIA High Definition Audio, USB audio device (all
   `OK`).
 - Class B — `not reproducible in this environment` as automation: no
