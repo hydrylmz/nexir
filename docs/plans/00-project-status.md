@@ -1250,3 +1250,87 @@ carried as resolved.
   `gh api` serves it, that body contains no `Not verified`, `Class B` or `Class C`
   text at all today. Audible output (Class B) stays unmeasured on every version,
   consistent with `docs/acceptance/physical-playback-harness.md`.
+
+## Checkpoint - 2026-12-26 (the lib suite's `Parent device is lost` flake: cause found, test-only fix)
+
+- **Mechanism.** `src/tests/export_validation.rs` spawned one `PrefetchWorker` per test
+  harness and threw the handle away (`let _ = spawn_prefetch_worker(worker)`), and nothing
+  ever set that worker's shutdown flag. `PrefetchWorker::run` leaves its loop on the flag or
+  when its request channel disconnects (`src/io/prefetch.rs:46-53`), but the worker owns
+  `Arc<IoLayer>` and `IoLayer` owns the channel's only sender (`src/io/io_layer.rs:29`), so
+  the channel can never disconnect and the flag was the only exit nobody used. Every worker
+  therefore outlived its test and pinned its harness's `IoLayer`, its `FrameSlotPool`, its
+  decoders and its `wgpu::Device` — and each harness builds its own D3D12 device
+  (`src/render/device.rs:112`), so N survivors means N devices with their own heaps,
+  descriptor heaps and command allocators, each with debug-layer shadow copies in a debug
+  build. The repo already knew this: `ClipHarness::drop` (`src/bin/bench.rs:3903`) stops its
+  worker for exactly this reason and says so. The test harness never got the same treatment.
+- **Why the symptom is `Parent device is lost`.** Leaking, the suite peaks at 27.8-28.2 GB of
+  process private bytes, 138-143 threads and 36.9-46.8 GiB of system commit. When the driver
+  cannot make the next allocation the D3D12 debug layer reports
+  `EXECUTION ERROR #834: MAP_OUTOFMEMORY_RETURN` — "Kernel memory failure. There might be a
+  memory leak." — and the failing D3D12 call returns `0x887A0005`
+  (`DXGI_ERROR_DEVICE_REMOVED`). `wgpu-hal-0.19.5/src/auxil/dxgi/result.rs:23-32` maps every
+  HRESULT except `E_OUTOFMEMORY` to `DeviceError::Lost`, `wgpu-core-0.19.4` renders that as
+  `Parent device is lost`, and `wgpu-0.19.4/src/backend/wgpu_core.rs:3006` panics it as
+  `Validation Error`. The first thread to lose dies, so the failing test name changes run to
+  run and the test passes when re-run alone. Four surfaces, all reproduced here in the unfixed
+  build and all absent in the fixed one: `Error in Queue::submit: Validation Error / Caused
+  by: Parent device is lost` in
+  `tests::yuv_upload::...unaligned_width_uploads_correctly_via_the_general_path`, the test the
+  2026-12-24 note names; `wgpu error: Validation Error / Caused by: Parent device is lost` in
+  `tests::yuv_upload::...write_texture_path_matches_the_staging_path`;
+  `Queue creation failed: 0x887A0005` at
+  `GpuDevice::new_headless().expect("headless GpuDevice")`; and
+  `In Queue::write_buffer / Creation of a resource failed for a reason other than running out
+  of memory` on `ve-export-dispatch`, which `src/export/engine.rs:295-307` reports as
+  `Failed("dispatch thread panicked: ...")` so the waiting test sees an assertion mismatch.
+- **Why it is intermittent, measured.** The unfixed build drives system commit to 36.9-46.8
+  GiB; the fixed build peaks at 17.5-26.2 GiB. This box has 15.86 GiB of RAM and a
+  system-managed pagefile that rests at 16,382 MB, which puts the commit limit at about
+  31.9 GiB — 36.9 GiB once the pagefile had grown to 21,548 MB, 39.9 GiB at 23,614 MB. A run
+  of the unfixed build therefore survives only if Windows has grown the pagefile in time: with
+  it grown to 23,614 MB the unfixed build failed 2 of 12 runs, and after it settled back to
+  16,382 MB the unfixed build failed 3 of 3 consecutive runs while the fixed build passed both
+  of its runs, nothing else about the machine changed. That is the whole of the intermittency,
+  and it is why the 2026-12-24 note's "failed exactly one of 439" understates the
+  distribution: across clean runs of the unfixed build here, 5 of 15 runs failed, with one, two
+  or three tests failing and never the same set twice. Test parallelism is not the variable —
+  the same demand at `--test-threads=1`: with one thread the 14 export tests still climb to
+  109-126 threads and 23.9-24.0 GB of private bytes and release neither, because the leak is
+  per harness, not per thread.
+- **Fix (test-only).** `Harness` keeps the `JoinHandle` and stops the worker in `Drop`: the
+  `ClipHarness` pattern, plus a `join` so the memory is really back before the next test
+  allocates (`ClipHarness` only sets the flag, which is enough there because a benchmark
+  measures wall time, not the next allocation). Measured with the same pinned FFmpeg, GPU
+  idle, 12 test threads: process private bytes 27.8-28.2 GB down to 7.4-7.8 GB, threads
+  138-143 down to 44-59, and the 14 export tests run serially go from 23.9-24.0 GB and
+  109-126 threads to 3.8-3.9 GB and 26-42 threads. On the GPU the unfixed build drives the
+  8,192 MiB card to 7,566-7,845 MiB (92-96% of it); the fixed build peaked at 4,235-4,875 MiB
+  in the ten runs that started from a verified idle baseline of 832-1,160 MiB, and its rise
+  over that baseline was 3,066-3,836 MiB across the 18 runs where the baseline was recorded.
+  Absolute peaks are the weaker figure here: WDDM reports 0 MiB for the test process in
+  `nvidia-smi --query-compute-apps`, so GPU numbers are machine-wide, and six runs started
+  while the driver still held a predecessor's ~4.0 GiB, which inflates their peak without
+  moving the delta. Private bytes and thread count are per-process and carry the claim. `cargo fmt --all -- --check` exit 0,
+  `cargo build --workspace --all-targets --locked` exit 0 (only the pre-existing `stop_reason`
+  warning in `examples/audio_stop_probe.rs`), `cargo test -p nexir --lib` 439 passed / 0 failed
+  in 35.18 s, and 29 clean full-suite runs of the fixed build at 439 passed / 0 failed with
+  zero `EXECUTION ERROR` lines against 5 failures in 15 clean runs of the unfixed build.
+- **Still open, deliberately not in this change.**
+  - The suite's remaining working set is roughly 3.5 GB for 12 concurrent GPU tests, against a
+    settled idle baseline of 0.8-1.2 GB. That is a legitimate peak and the unbounded ratchet is
+    gone, but 12 concurrent GPU tests on an 8 GiB card still leaves no headroom for anything
+    else using the machine. If it flakes again the levers are parallelism and the per-harness
+    387 MB `FrameSlotPool`.
+  - Nothing in `src` or `ui/src` handles GPU device loss. `ui/src/main.rs:141` `expect`s the
+    device and `src/export/engine.rs:295-307` turns a panicking dispatch thread into
+    `Failed("dispatch thread panicked: ...")`, so a real removal in the app is a hard stop with
+    a misleading message. Pre-existing, unrelated to the leak, needs its own change.
+  - The leak was never app-reachable: the app spawns one worker for the whole process
+    (`ui/src/app.rs:262`) and its export path deliberately spawns none, holding the receiver
+    open instead (`ui/src/app.rs:2065-2074`). `examples/export_test.rs:68` has the same
+    dropped-handle shape but builds one harness per process, so it leaks once and stops.
+  - `ci.yml` still does not run the lib suite, for the adapter reason recorded at
+    `ci.yml:19-36` and not only the flake. Widening CI is a separate decision; this change
+    removes the flake half of the reason recorded there.
