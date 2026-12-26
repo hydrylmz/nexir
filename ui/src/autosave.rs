@@ -101,6 +101,41 @@ impl AutosaveState {
         }
     }
 
+    /// Serialise and write this project NOW, on the calling thread.
+    ///
+    /// [`flush`](Self::flush) is the normal path: hand the snapshot to the worker
+    /// and keep the frame moving. It can only promise the bytes land eventually,
+    /// which is worthless in the one situation that needs a promise — the GPU is
+    /// gone and the user is about to be told to restart. This writes inline so the
+    /// message can honestly say the work was saved.
+    ///
+    /// Returns the path to resume from, or `None` if the write failed. A caller
+    /// that says "saved" without checking has guessed.
+    pub fn save_now(
+        &mut self,
+        project: &Project,
+        change_token: u64,
+        current_project_path: Option<&std::path::Path>,
+    ) -> Option<PathBuf> {
+        let path = ProjectFile::autosave_path_for(current_project_path);
+        let json = match serde_json::to_string_pretty(&ProjectFile::from(project)) {
+            Ok(json) => json,
+            Err(e) => {
+                log::error!("[autosave] serialisation failed on the fatal path: {}", e);
+                return None;
+            }
+        };
+
+        if !nexir::autosave::write_snapshot_now(&path, &json) {
+            return None;
+        }
+
+        self.last_saved_token = change_token;
+        self.dirty_since = None;
+        self.last_autosave_path = Some(path.clone());
+        Some(path)
+    }
+
     /// Delete the last-written autosave file (called after an explicit save).
     pub fn delete_last_autosave(&self) {
         if let Some(ref path) = self.last_autosave_path {
@@ -173,4 +208,64 @@ pub fn peek_project_name_from(path: &std::path::Path) -> Option<String> {
     // and extract `name`.
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     v.get("name")?.as_str().map(|s| s.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nexir_ui_autosave_{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The fatal-GPU path is only worth having if what it writes is what the
+    /// recovery dialog reads on the next start. Writing a file nothing will offer
+    /// is not saving the user's work.
+    #[test]
+    fn save_now_leaves_a_file_the_recovery_dialog_offers() {
+        let dir = scratch_dir("savenow");
+        let project_path = dir.join("movie.nexp");
+        let mut state = AutosaveState::new();
+
+        let written = state.save_now(&Project::new("Fatal Path"), 3, Some(&project_path));
+
+        let expected = PathBuf::from(format!("{}.autosave", project_path.display()));
+        assert_eq!(written.as_deref(), Some(expected.as_path()));
+        assert_eq!(
+            state.last_autosave_path.as_deref(),
+            Some(expected.as_path())
+        );
+
+        let recovery = AutosaveState::check_for_recovery(Some(&project_path))
+            .expect("what the fatal path wrote should be offered as a recovery");
+        assert_eq!(recovery.project_name, "Fatal Path");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The dialog promises the user their work is safe. A failed write has to come
+    /// back as a failure so the promise is not made, and the state must not
+    /// remember a path that was never written.
+    #[test]
+    fn a_write_that_cannot_land_is_reported_as_a_failure() {
+        let dir = scratch_dir("unwritable");
+        let project_path = dir.join("movie.nexp");
+        // A directory sitting exactly where the autosave file goes: the atomic
+        // rename onto it cannot succeed on any platform.
+        std::fs::create_dir_all(dir.join("movie.nexp.autosave")).unwrap();
+
+        let mut state = AutosaveState::new();
+        let written = state.save_now(&Project::new("Unsavable"), 1, Some(&project_path));
+
+        assert_eq!(written, None, "a failed write must not look like a save");
+        assert_eq!(
+            state.last_autosave_path, None,
+            "a path that was never written must not be remembered"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

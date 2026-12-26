@@ -1576,8 +1576,26 @@ mod export_validation {
             phase => panic!("missing audio source should fail export, got {phase:?}"),
         }
 
+        // The muxer is finalised even for a failed export, so the only reason this
+        // is safe to assert is that a FAILED export is moved to
+        // `<name>.incomplete.mp4` instead of staying at the path the user asked for.
+        // A truncated H.264 file plays, so by eye it looks like it worked.
+        let stem = mp4
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let partial = mp4.with_file_name(format!("{stem}.incomplete.mp4"));
+        assert!(
+            !mp4.exists(),
+            "a failed export left a truncated file at the requested path"
+        );
+        assert!(
+            partial.exists(),
+            "the truncated export should have been moved to {partial:?}"
+        );
         let _ = std::fs::remove_file(&png);
         let _ = std::fs::remove_file(&mp4);
+        let _ = std::fs::remove_file(mp4.with_file_name(format!("{stem}.incomplete.mp4")));
     }
 
     /// The colour description reaches the ENCODER context, for an HDR profile that

@@ -1,4 +1,5 @@
 use crate::autosave::{AutosaveState, RecoveryInfo};
+use crate::frame_guard::FrameOutcome;
 use crate::history::HistoryState;
 use crate::layout::inspector::InspectorState;
 use crate::layout::media_pool::MediaPoolState;
@@ -2115,6 +2116,53 @@ impl NexirApp {
                 // `{:?}` would bury it in variant noise.
                 self.export_status = Some(format!("Export failed: {e}"));
             }
+        }
+    }
+
+    /// The last frame died, and with it the only device this window can draw
+    /// with: the preview, egui and the blit pipeline all share it. Nothing can be
+    /// painted to explain that, so this saves through the filesystem and speaks
+    /// through `rfd`, which needs no GPU, and the caller closes the window.
+    ///
+    /// The save is deliberately NOT the usual `autosave.flush`: that hands the
+    /// snapshot to a worker thread and returns, and a process that is about to end
+    /// cannot spend what it has left on a promise about later.
+    pub fn on_gpu_fatal(&mut self, outcome: &FrameOutcome) {
+        let reason = outcome.message().unwrap_or("unknown graphics error");
+        log::error!("[gpu] fatal frame failure, ending the session: {reason}");
+
+        let token = self.history.change_token();
+        let project_path = self.current_project_path.as_deref();
+        let saved = self.autosave.save_now(&self.project, token, project_path);
+
+        let rescue = match saved.as_deref() {
+            Some(path) => format!(
+                "Your work was saved to:\n{}\n\nStart Nexir again and it will offer to reopen it.",
+                path.display()
+            ),
+            None => "Nexir could not save your work automatically.\n\n\
+                      Anything you saved yourself is untouched."
+                .to_string(),
+        };
+
+        let title = if matches!(outcome, FrameOutcome::DeviceLost(_)) {
+            "Graphics device lost"
+        } else {
+            "Nexir hit an unexpected error"
+        };
+
+        // Best effort by definition: this runs on a machine that just lost its
+        // GPU, and a dialog that itself fails must not turn a clean shutdown into
+        // a second panic.
+        let dialog = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title(title)
+                .set_description(format!("{reason}\n\n{rescue}"))
+                .show();
+        }));
+        if dialog.is_err() {
+            log::error!("[gpu] the fatal-error dialog could not be shown; see the log above");
         }
     }
 

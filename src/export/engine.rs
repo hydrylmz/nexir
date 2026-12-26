@@ -13,12 +13,13 @@ use crate::interop::cuda_context::CudaContext;
 use crate::io::ffi::avutil::AVRational;
 use crate::io::ffi::avutil::{av_frame_free, AVFrame};
 use crate::render::compute::ComputePipelineCache;
-use crate::render::device::GpuDevice;
+use crate::render::device::{is_device_lost_text, GpuDevice};
 use crate::render::shader::registry::ShaderRegistry;
 use crate::scheduler::frame_scheduler::FrameScheduler;
 use crate::timeline::source::SourceRegistry;
 use crate::timeline::store::TimelineStore;
 use crate::timeline::track::TrackList;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 struct AudioDecodeResources {
@@ -245,6 +246,8 @@ impl ExportEngine {
         let muxer_for_dispatch = Arc::clone(&muxer);
         let prog_tx_dispatch = prog_tx.clone();
         let total_frames_count = self.job.total_frames();
+        // Needed on the dispatch thread to move a truncated file out of the way.
+        let output_path = self.job.output_path.clone();
         std::thread::Builder::new()
             .name("ve-export-dispatch".into())
             .spawn(move || {
@@ -367,6 +370,15 @@ impl ExportEngine {
                 }
 
                 if let Some(error) = first_error {
+                    let error = describe_failure(error);
+                    // `finalise_sync` above already closed the muxer, so anything
+                    // that got this far is a playable file at the requested path.
+                    let error = match quarantine_partial_output(&output_path) {
+                        Some(partial) => {
+                            format!("{error} The unfinished file was moved to {partial:?}.")
+                        }
+                        None => error,
+                    };
                     log::error!("[export] dispatch thread error: {error}");
                     prog_tx_dispatch.report(0, ExportPhase::Failed(error));
                 } else if prog_tx_dispatch.control().is_cancelled() {
@@ -1070,10 +1082,138 @@ impl std::fmt::Display for ExportError {
 
 impl std::error::Error for ExportError {}
 
+/// Say what a lost GPU during export actually means, in terms the user can act on.
+///
+/// Without this the status line reads "dispatch thread panicked: Validation Error,
+/// Parent device is lost", which looks like something wrong with the project rather
+/// than with the driver. The original text is kept after the sentence because it is
+/// the only record of which submission died.
+fn describe_failure(error: String) -> String {
+    if is_device_lost_text(&error) {
+        format!(
+            "The graphics device was lost during the export (the driver reset it). This is not \
+             a problem with the project or these settings; wait for the driver to come back and \
+             start the export again. Original error: {error}"
+        )
+    } else {
+        error
+    }
+}
+
+/// Move a failed export aside so it cannot be mistaken for the finished file.
+///
+/// `finalise_sync` runs unconditionally, because the muxer must be closed even when
+/// the renderer panicked. So a failed export leaves a playable, truncated file at
+/// exactly the path the user asked for, and "playable but short" is how a truncated
+/// H.264 file looks when it is inspected by eye. Renaming keeps the evidence and
+/// removes the ambiguity.
+///
+/// Returns the new path, or `None` when there was nothing to move: the muxer never
+/// got as far as creating the file, or the rename itself failed (in which case the
+/// original is left where it is rather than risked).
+fn quarantine_partial_output(output: &Path) -> Option<PathBuf> {
+    if !output.is_file() {
+        return None;
+    }
+
+    let file_name = output.file_name()?.to_string_lossy().into_owned();
+    let split = file_name.rfind('.');
+    let partial = match split {
+        Some(index) if index > 0 => {
+            let (stem, extension) = file_name.split_at(index);
+            output.with_file_name(format!("{stem}.incomplete{extension}"))
+        }
+        _ => output.with_file_name(format!("{file_name}.incomplete")),
+    };
+
+    match std::fs::rename(output, &partial) {
+        Ok(()) => {
+            log::warn!("[export] unfinished export moved to {partial:?}");
+            Some(partial)
+        }
+        Err(e) => {
+            log::error!("[export] could not move the unfinished file {output:?} aside: {e}");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::process_master_audio_effects;
+    use super::{describe_failure, quarantine_partial_output};
     use crate::audio::effects::{AudioEffectChain, AudioEffectChainConfig, ProcessSpec};
+
+    /// What the user sees today when the driver resets mid-export reads like a bug
+    /// in their project.
+    #[test]
+    fn a_lost_device_during_export_is_named_as_a_lost_device() {
+        let described = describe_failure(
+            "dispatch thread panicked: Error in Queue::submit: Parent device is lost".to_string(),
+        );
+        assert!(
+            described.contains("graphics device was lost"),
+            "the failure should name the cause: {described}"
+        );
+        assert!(
+            described.contains("Parent device is lost"),
+            "the original text is the only record of which submission died: {described}"
+        );
+    }
+
+    #[test]
+    fn an_unrelated_export_failure_is_left_exactly_as_written() {
+        let text = "failed to open audio source \"gone.wav\"".to_string();
+        assert_eq!(describe_failure(text.clone()), text);
+    }
+
+    /// The file a failed export leaves behind plays, so by eye it looks finished.
+    #[test]
+    fn a_failed_export_is_moved_out_of_the_way_rather_than_deleted() {
+        let dir = std::env::temp_dir().join("nexir_export_quarantine");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("movie.mp4");
+        std::fs::write(&output, b"truncated but playable").unwrap();
+
+        let partial = quarantine_partial_output(&output).expect("the partial file should move");
+
+        assert_eq!(partial.file_name().unwrap(), "movie.incomplete.mp4");
+        assert!(
+            !output.exists(),
+            "the truncated file must not stay at the path the user asked for"
+        );
+        assert_eq!(
+            std::fs::read(&partial).unwrap(),
+            b"truncated but playable",
+            "moving a file must not change its bytes"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A failure before the muxer opened has no file, and must not claim one.
+    #[test]
+    fn an_export_that_never_wrote_a_file_has_nothing_to_move() {
+        let missing = std::env::temp_dir()
+            .join("nexir_export_quarantine_absent")
+            .join("movie.mp4");
+        assert_eq!(quarantine_partial_output(&missing), None);
+    }
+
+    #[test]
+    fn a_partial_file_without_an_extension_is_still_moved_aside() {
+        let dir = std::env::temp_dir().join("nexir_export_quarantine_noext");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("movie");
+        std::fs::write(&output, b"x").unwrap();
+
+        let partial = quarantine_partial_output(&output).expect("moved");
+        assert_eq!(partial.file_name().unwrap(), "movie.incomplete");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn master_export_processing_preserves_length_for_legacy_chain() {

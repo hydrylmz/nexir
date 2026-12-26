@@ -392,6 +392,22 @@ int avformat_open_output_pb(AVFormatContext* s, const char* url, int flags) {
     return avio_open(&s->pb, url, flags);
 }
 
+/*
+ * Counterpart of avformat_open_output_pb above.
+ *
+ * `avformat_free_context()` frees the context and its streams but deliberately
+ * leaves `pb` alone: the caller owns the AVIOContext it opened. Nothing called
+ * that counterpart, so every export left the output file open until the process
+ * exited -- which on Windows shows up as ERROR_SHARING_VIOLATION the moment
+ * anything tries to rename or delete the file it just wrote.
+ *
+ * Goes through a shim because `pb` is a struct field.
+ */
+int avformat_close_output_pb(AVFormatContext* s) {
+    if (!s || !s->pb) return 0;
+    return avio_closep(&s->pb);
+}
+
 void av_packet_set_stream_index(AVPacket* pkt, int idx) {
     pkt->stream_index = idx;
 }

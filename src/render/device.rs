@@ -23,6 +23,12 @@ pub struct GpuDevice {
     /// lacks it must still work — every GPU-time column then prints `n/a`
     /// rather than a CPU-side number wearing a GPU label.
     pub has_timestamp_queries: bool,
+    /// Set when the graphics device stops working under us — a driver reset (TDR),
+    /// a removed GPU, or the display driver crashing.
+    ///
+    /// Nothing else can tell: `Queue::submit` returns `()`, so there is no
+    /// `Result` to inspect. See [`DeviceLoss`].
+    pub loss: DeviceLoss,
 }
 
 impl GpuDevice {
@@ -200,6 +206,10 @@ impl GpuDevice {
             surface_format: Mutex::new(surface_format),
             has_binding_arrays,
             has_timestamp_queries,
+            // Headless devices keep wgpu's default panic-on-error handler: in a
+            // test binary a GPU error MUST fail the test. Only the windowed
+            // device records loss instead of panicking.
+            loss: DeviceLoss::new(),
         })
     }
 
@@ -282,6 +292,32 @@ impl GpuDevice {
             .await
             .map_err(DeviceError::NoDevice)?;
 
+        // A driver reset must not kill the editor. `Queue::submit` returns `()`,
+        // so a lost device reaches wgpu's error sink, whose default handler
+        // PANICS (`wgpu-0.19.4/src/backend/wgpu_core.rs:3005-3006`) — which is
+        // what took the process down on a TDR. Here the loss is recorded instead,
+        // so the caller can save and say so.
+        //
+        // Only this constructor does it. `new_headless` is what every test uses,
+        // and a test must still fail loudly on a GPU error; this one is called
+        // from exactly one place, `ui/src/main.rs`.
+        let loss = DeviceLoss::new();
+        {
+            let loss = loss.clone();
+            device.on_uncaptured_error(Box::new(move |err| {
+                let text = err.to_string();
+                if is_device_lost_text(&text) {
+                    loss.mark(text);
+                } else {
+                    // Everything that is not a lost device keeps wgpu's own
+                    // semantics: panic, so the panic hook writes nexir_crash.log.
+                    // A bug in our render graph must stay loud, not become a
+                    // log line nobody reads.
+                    panic!("wgpu error: {text}");
+                }
+            }));
+        }
+
         let format_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
         let hdr_format = if format_features
             .allowed_usages
@@ -302,11 +338,23 @@ impl GpuDevice {
             surface_format: Mutex::new(wgpu::TextureFormat::Bgra8UnormSrgb),
             has_binding_arrays,
             has_timestamp_queries,
+            loss,
         };
 
         gpu_device.configure_surface(&surface, window_width, window_height);
 
         Ok((gpu_device, surface))
+    }
+
+    /// Has this device been lost? A true here means every further submission is
+    /// futile — the caller must stop rendering and preserve the user's work.
+    pub fn is_lost(&self) -> bool {
+        self.loss.is_lost()
+    }
+
+    /// The first message that reported the loss, for the log and for the user.
+    pub fn loss_reason(&self) -> Option<String> {
+        self.loss.reason()
     }
 
     /// Configure (or reconfigure) the swapchain for a given surface and size.
@@ -385,4 +433,152 @@ pub enum DeviceError {
     NoAdapter,
     NoDevice(wgpu::RequestDeviceError),
     SurfaceIncompatible,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Device loss
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Shared, lock-light record of whether the device behind a [`GpuDevice`] has
+/// been lost, and the first message that said so.
+///
+/// Why a flag at all: `Queue::submit` returns `()`, so a lost device has no
+/// return value to check. wgpu routes the error to its error sink, whose default
+/// handler PANICS (`wgpu-0.19.4/src/backend/wgpu_core.rs:3005-3006`). For a test
+/// binary that is the right behaviour — a validation bug must fail the test. For
+/// the editor it means a driver reset (TDR) kills the process. The handler
+/// installed on the windowed device writes here instead of panicking, so the app
+/// can save and tell the user.
+///
+/// Deliberately not using `Device::set_device_lost_callback`: in wgpu 0.19.4 that
+/// closure only fires when the device is dropped, replaced or destroyed
+/// (`wgpu-core-0.19.4/src/global.rs:2232-2234`, `:2266`,
+/// `wgpu-core-0.19.4/src/resource.rs:386-390`), not when the driver resets the
+/// GPU. It cannot detect a TDR at this version.
+#[derive(Clone, Default)]
+pub struct DeviceLoss {
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    reason: std::sync::Arc<Mutex<Option<String>>>,
+}
+
+impl DeviceLoss {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record a loss. First writer wins: the first message is the cause, later
+    /// ones are the cascade of every queued submission failing after it.
+    pub fn mark(&self, message: impl Into<String>) {
+        self.lost.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut reason = self.reason.lock().unwrap_or_else(|e| e.into_inner());
+        if reason.is_none() {
+            *reason = Some(message.into());
+        }
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The first recorded message, for display and for the log.
+    pub fn reason(&self) -> Option<String> {
+        self.reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+/// Does this error text mean the graphics device is gone, as opposed to a bug in
+/// our own rendering code?
+///
+/// The strings are the ones this exact stack emits, not guesses:
+/// `wgpu-core-0.19.4/src/device/mod.rs:426` "Parent device is lost",
+/// `wgpu-hal-0.19.5/src/lib.rs:118` "Device is lost", and
+/// `wgpu-core-0.19.4/src/instance.rs:423` for a loss during initialisation.
+/// DXGI removal codes do not need matching: `wgpu-hal`'s `into_device_result`
+/// (`auxil/dxgi/result.rs:23-31`) turns every failure except `E_OUTOFMEMORY`
+/// into `DeviceError::Lost`, so `DXGI_ERROR_DEVICE_REMOVED` already arrives
+/// here as "Device is lost".
+pub fn is_device_lost_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("parent device is lost")
+        || lower.contains("device is lost")
+        || lower.contains("connection to device was lost")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_device_lost_text, DeviceLoss};
+
+    /// Verbatim shape of what actually happened when this flaked: the two lib
+    /// tests that failed on 2026-12-24 (2026-12-24 checkpoint of
+    /// `docs/plans/00-project-status.md`) panicked with wgpu's default
+    /// uncaptured-error handler on exactly this text. Classified as loss because
+    /// it is the real thing, not a validation bug of ours.
+    #[test]
+    fn the_observed_queue_submit_panic_text_is_a_lost_device() {
+        let observed = "wgpu error: Validation Error\n\nCaused by:\n    \
+                        In Queue::submit\n  \n    Error in Queue::submit\n  \n    \
+                        Parent device is lost\n";
+        assert!(is_device_lost_text(observed));
+    }
+
+    #[test]
+    fn every_loss_string_this_wgpu_stack_emits_is_classified() {
+        for text in [
+            "Parent device is lost",
+            "Device is lost",
+            "Connection to device was lost during initialization",
+        ] {
+            assert!(is_device_lost_text(text), "{text:?} must read as lost");
+        }
+    }
+
+    /// The whole point of the classifier: an ordinary validation bug must NOT be
+    /// reported as a lost device, or the app would tell the user to restart for
+    /// what is a bug in our own render graph.
+    #[test]
+    fn an_ordinary_rendering_bug_is_not_reported_as_a_lost_device() {
+        for text in [
+            "Texture binding at index 0 is not visible in the fragment stage",
+            "out of memory",
+            "Validation Error: buffer is 64 bytes, binding requires 128",
+        ] {
+            assert!(!is_device_lost_text(text), "{text:?} is not a lost device");
+        }
+    }
+
+    /// "Surface is lost" is `wgpu-hal-0.19.5/src/lib.rs:144` — the swapchain
+    /// needing a reconfigure, which is what a resize does and which
+    /// `configure_surface` already fixes. Treating it as device loss would make
+    /// every window drag look fatal.
+    #[test]
+    fn a_lost_surface_is_not_a_lost_device() {
+        assert!(!is_device_lost_text("Surface is lost"));
+    }
+
+    #[test]
+    fn loss_is_sticky_and_keeps_the_first_reason() {
+        let loss = DeviceLoss::new();
+        assert!(!loss.is_lost());
+        assert_eq!(loss.reason(), None);
+
+        loss.mark("Parent device is lost");
+        loss.mark("second submission failed");
+
+        assert!(loss.is_lost(), "a lost device never becomes usable again");
+        assert_eq!(loss.reason().as_deref(), Some("Parent device is lost"));
+    }
+
+    #[test]
+    fn the_flag_is_visible_from_another_thread() {
+        let loss = DeviceLoss::new();
+        let remote = loss.clone();
+        std::thread::spawn(move || remote.mark("Device is lost"))
+            .join()
+            .expect("marker thread");
+        assert!(loss.is_lost());
+        assert_eq!(loss.reason().as_deref(), Some("Device is lost"));
+    }
 }

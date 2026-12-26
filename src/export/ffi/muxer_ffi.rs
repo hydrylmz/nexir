@@ -84,6 +84,10 @@ extern "C" {
         url: *const std::ffi::c_char,
         flags: std::ffi::c_int,
     ) -> std::ffi::c_int;
+    /// Closes the `AVIOContext` `avformat_open_output_pb` opened. Required:
+    /// `avformat_free_context` does not close it, and an open handle keeps the
+    /// output file locked on Windows.
+    pub fn avformat_close_output_pb(s: *mut AVFormatContext) -> std::ffi::c_int;
     pub fn av_packet_rescale_ts(pkt: *mut AVPacket, tb_src: AVRational, tb_dst: AVRational);
 
     pub fn av_interleaved_write_frame(
