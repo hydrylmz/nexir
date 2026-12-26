@@ -120,6 +120,10 @@ impl Muxer {
                 std::ptr::null_mut(),
             );
             if ret < 0 {
+                // Nothing will own `ctx` from here (the `Muxer` is never built, so
+                // `MuxerInner::drop` never runs), and an unclosed handle would leave
+                // a zero-byte file LOCKED at the path the user asked for.
+                avformat_close_output_pb(ctx);
                 return Err(MuxError::WriteHeader(format!(
                     "Failed to write header: error {}",
                     ret
@@ -197,6 +201,13 @@ impl Muxer {
         inner.finalised = true;
         unsafe {
             let ret = av_write_trailer(inner.ctx);
+            // `avformat_free_context` frees the context and its streams but leaves
+            // `pb` to the caller who opened it -- and that caller is `open` above.
+            // Without this the file stays open for the life of the process, which
+            // on Windows means ERROR_SHARING_VIOLATION for anything that tries to
+            // rename or delete an export it just finished: an unfinished export
+            // cannot be moved aside, and a leftover file cannot be cleaned up.
+            avformat_close_output_pb(inner.ctx);
             avformat_free_context(inner.ctx);
             inner.ctx = std::ptr::null_mut();
             if ret < 0 {
@@ -222,6 +233,10 @@ impl Drop for MuxerInner {
         if !self.finalised && !self.ctx.is_null() {
             unsafe {
                 let _ = av_write_trailer(self.ctx);
+                // Same reason as in `finalise_sync`: dropping the context does not
+                // close the handle, and a dropped-but-still-locked file is worse
+                // than no file at all.
+                avformat_close_output_pb(self.ctx);
                 avformat_free_context(self.ctx);
                 self.ctx = std::ptr::null_mut();
             }
