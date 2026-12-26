@@ -23,7 +23,7 @@ cargo run -p ui
 
 The workspace root is a package, so its default member is `nexir` only: a bare `cargo build` or `cargo test` there never compiles or tests `ui`. Pass `--workspace` or `-p ui` when the application must be covered.
 
-Tests require a working GPU for headless wgpu integration tests. CUDA/NVENC tests may skip when hardware is unavailable. Report skips and environment failures separately from passes.
+Tests require a graphics device for the headless wgpu integration tests, but not a real GPU: with no driver wgpu falls back to WARP and most of the suite still passes (measured on a driver-less `windows-2022` runner: 423 of the 439 tests then in the suite). The tests that really need hardware are the H.264/H.265 fixtures and exports, which require NVENC, AMF or QSV and fail with `HardwareEncoderRequired` without one; CUDA/NVENC tests may skip when hardware is unavailable. Report skips and environment failures separately from passes.
 
 ## Workspace Map
 
