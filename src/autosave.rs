@@ -199,25 +199,56 @@ pub fn spawn_autosave_worker() -> AutosaveHandle {
 /// renaming.  On most filesystems a rename is atomic, so the autosave file is
 /// never in a partially-written state on disk.
 fn write_atomic(dest: &Path, data: &str) {
+    write_via_temp(dest, data, &worker_temp_path(dest));
+}
+
+/// The worker's temp name for `dest`.
+fn worker_temp_path(dest: &Path) -> PathBuf {
+    dest.with_extension("nexp.autosave.tmp")
+}
+
+/// Write a snapshot from the CALLING thread, returning only once the bytes are on
+/// disk.
+///
+/// [`AutosaveHandle::push_snapshot`] can only promise that the newest snapshot
+/// EVENTUALLY reaches disk. That is the right trade on a normal frame and the
+/// wrong one when the process is about to end because the GPU died and the user
+/// has just been told to restart; this is the version that lets the dialog say
+/// "your work was saved" and mean it.
+///
+/// It uses its own temp name rather than the worker's, so an inline flush can
+/// never share a file with a worker that is mid-write. Both rename onto `dest`
+/// and a rename is atomic, so whichever lands last is a complete file — never a
+/// mixture of two snapshots.
+pub fn write_snapshot_now(dest: &Path, data: &str) -> bool {
+    let file_name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "project.nexp.autosave".to_string());
+    let tmp = dest.with_file_name(format!("{file_name}.sync.tmp"));
+    write_via_temp(dest, data, &tmp)
+}
+
+fn write_via_temp(dest: &Path, data: &str, tmp: &Path) -> bool {
     // Ensure the parent directory exists.
     if let Some(parent) = dest.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             log::error!("[autosave] could not create dir {:?}: {}", parent, e);
-            return;
+            return false;
         }
     }
 
-    let tmp = dest.with_extension("nexp.autosave.tmp");
-    if let Err(e) = std::fs::write(&tmp, data) {
+    if let Err(e) = std::fs::write(tmp, data) {
         log::error!("[autosave] write to {:?} failed: {}", tmp, e);
-        return;
+        return false;
     }
-    if let Err(e) = std::fs::rename(&tmp, dest) {
+    if let Err(e) = std::fs::rename(tmp, dest) {
         log::error!("[autosave] rename {:?} -> {:?} failed: {}", tmp, dest, e);
         // Leave the tmp file behind so the user can still recover manually.
-        return;
+        return false;
     }
     log::info!("[autosave] wrote {:?}", dest);
+    true
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -245,6 +276,71 @@ mod tests {
 
         let contents = std::fs::read_to_string(&dest).unwrap();
         assert_eq!(contents, "{\"test\": 1}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The whole reason `write_snapshot_now` exists: when it returns, the file is
+    /// there. `push_snapshot` cannot make that promise, and a dialog that claims
+    /// the work was saved has to be able to keep it.
+    #[test]
+    fn write_snapshot_now_is_on_disk_when_it_returns() {
+        let dir = std::env::temp_dir().join("nexir_autosave_sync_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let dest = dir.join("project.nexp.autosave");
+        assert!(
+            write_snapshot_now(&dest, "{\"name\":\"Synced\"}"),
+            "inline flush reported failure"
+        );
+
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "{\"name\":\"Synced\"}"
+        );
+        assert!(
+            !dir.join("project.nexp.autosave.sync.tmp").exists(),
+            "the inline temp file should be gone"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// If the inline flush reused the worker's temp name, a flush while the worker
+    /// was mid-write would have both writers renaming the SAME temp file, and the
+    /// second rename would fail with the file already moved. The two names are the
+    /// safety property, so they are pinned here rather than left to inference.
+    #[test]
+    fn the_inline_flush_never_shares_a_temp_file_with_the_worker() {
+        let dest = std::path::Path::new("/tmp/wherever/project.nexp.autosave");
+        let inline = dest.with_file_name("project.nexp.autosave.sync.tmp");
+        assert_ne!(worker_temp_path(dest), inline);
+    }
+
+    /// A flush on the way out races a worker that is already writing. Either
+    /// snapshot may win, and that is fine; a file that is half of one and half of
+    /// the other is not.
+    #[test]
+    fn flushing_while_the_worker_is_writing_still_leaves_a_complete_file() {
+        let dir = std::env::temp_dir().join("nexir_autosave_race_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("project.nexp.autosave");
+
+        let worker = spawn_autosave_worker();
+        // Pushed, not yet on disk: the worker has at most been woken.
+        worker.push_snapshot(dest.clone(), "{\"name\":\"FromWorker\"}".into());
+        let inline_ok = write_snapshot_now(&dest, "{\"name\":\"Inline\"}");
+
+        drop(worker); // shutdown drains and writes whatever is still pending.
+
+        assert!(inline_ok);
+        let final_text = std::fs::read_to_string(&dest).expect("autosave file missing");
+        assert!(
+            final_text == "{\"name\":\"FromWorker\"}" || final_text == "{\"name\":\"Inline\"}",
+            "autosave file is neither snapshot, so a write interleaved: {final_text}"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }

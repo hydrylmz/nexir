@@ -8,6 +8,7 @@ use winit::window::WindowBuilder;
 mod app;
 mod audio_mixer;
 mod autosave;
+mod frame_guard;
 mod history;
 #[cfg(test)]
 mod history_tests;
@@ -173,7 +174,20 @@ fn main() {
                         }
                         WindowEvent::RedrawRequested => {
                             let viewport_size = app_state.update(&window);
-                            app_state.render(&device, &surface, &window, viewport_size);
+                            // A frame that cannot be drawn ends the session, not
+                            // the process: the work gets saved and the user is
+                            // told, instead of the window vanishing.
+                            // See ui/src/frame_guard.rs for why both shapes of a
+                            // dead GPU have to be caught here.
+                            let outcome = frame_guard::guard_frame(
+                                device.is_lost(),
+                                device.loss_reason(),
+                                || app_state.render(&device, &surface, &window, viewport_size),
+                            );
+                            if outcome.is_fatal() {
+                                app_state.on_gpu_fatal(&outcome);
+                                elwt.exit();
+                            }
                         }
                         _ => {}
                     }
