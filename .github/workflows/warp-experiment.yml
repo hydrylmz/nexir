@@ -105,14 +105,32 @@ jobs:
           Set-Content -Path test-exit-code.txt -Value $code
           exit $code
 
+      # The answer this file exists for, measured rather than argued: the 16
+      # failures above are 15 `HardwareEncoderRequired` (H.264/H.265 fixtures and
+      # exports need NVENC/AMF/QSV, and there is deliberately no software
+      # fallback) plus 1 timing assertion in profiling.rs that cannot hold on a
+      # shared VM. None of them is about adapters. Skipping exactly those proves
+      # whether the rest is a usable gate.
+      - name: Same suite minus the encoder-dependent and timing tests
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $skip = @("--skip", "export_validation", "--skip", "colour_plumbing",
+                    "--skip", "a_consistent_latency_series_is_not_flagged")
+          cargo test -p nexir --lib --locked --no-fail-fast -- $skip 2>&1 |
+            Tee-Object -FilePath warp-scoped.log
+          $code = $LASTEXITCODE
+          "scoped suite exit code: $code" | Tee-Object -FilePath warp-scoped.log -Append
+          exit $code
+
       - name: Summarise
         if: always()
         shell: pwsh
         run: |
-          foreach ($f in @("canary.log", "warp-test.log")) {
+          foreach ($f in @("canary.log", "warp-test.log", "warp-scoped.log")) {
             if (Test-Path $f) {
               "--- $f ---"
-              Select-String -Path $f -Pattern 'test result:|NoAdapter|Parent device is lost|Device Lost|panicked at' |
+              Select-String -Path $f -Pattern 'test result:|NoAdapter|Parent device is lost|Device Lost|HardwareEncoderRequired|panicked at' |
                 Select-Object -First 40 | ForEach-Object { $_.Line }
             }
           }
@@ -125,5 +143,6 @@ jobs:
           path: |
             canary.log
             warp-test.log
+            warp-scoped.log
             test-exit-code.txt
           if-no-files-found: warn
