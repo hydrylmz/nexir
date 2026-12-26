@@ -773,6 +773,34 @@ mod export_validation {
         compute: Arc<ComputePipelineCache>,
         /// Kept alive so the prefetch worker's channel does not disconnect.
         _shutdown: Arc<std::sync::atomic::AtomicBool>,
+        /// The harness's prefetch worker, stopped by [`Drop`].
+        prefetch: Option<std::thread::JoinHandle<()>>,
+    }
+
+    /// Stops the prefetch worker this harness spawned.
+    ///
+    /// Not tidiness, and the same reason `bench.rs` already does it for `ClipHarness`:
+    /// the worker owns `Arc<IoLayer>` and `IoLayer` owns the request channel's only
+    /// sender (`io_layer.rs:29`), so that channel can never disconnect and the flag is
+    /// the only way out of `PrefetchWorker::run`. A worker nobody stops therefore pins
+    /// its harness's `IoLayer` for the life of the process — the 387 MB `FrameSlotPool`,
+    /// its decoders, and the `wgpu::Device` with every heap it ever made. Measured on an
+    /// 8 GiB GPU: this module's 14 tests, run one after another in one process, take
+    /// device memory from 858 MiB to 7,812 MiB and never give any of it back, until the
+    /// driver answers `CreateHeap`/`CreateCommandList` with `DXGI_ERROR_DEVICE_REMOVED`
+    /// (0x887A0005) and wgpu panics `Validation Error / Parent device is lost`.
+    ///
+    /// Joins rather than only setting the flag so the memory is really back before the
+    /// next test allocates. `run` re-checks the flag in its `while` condition and sleeps
+    /// 500 us when idle, so this returns promptly instead of blocking on an empty channel.
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            if let Some(worker) = self.prefetch.take() {
+                self._shutdown
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = worker.join();
+            }
+        }
     }
 
     fn build_harness(pattern_path: &Path, duration_pts: i64) -> Harness {
@@ -874,7 +902,7 @@ mod export_validation {
             Arc::clone(&cache),
             Arc::clone(&shutdown),
         );
-        let _ = crate::io::prefetch::spawn_prefetch_worker(worker);
+        let prefetch = crate::io::prefetch::spawn_prefetch_worker(worker);
 
         let scheduler = Arc::new(FrameScheduler::new(io_layer, width, height));
 
@@ -891,6 +919,7 @@ mod export_validation {
             shaders,
             compute,
             _shutdown: shutdown,
+            prefetch: Some(prefetch),
         }
     }
 
