@@ -1,0 +1,129 @@
+# THROWAWAY EXPERIMENT - DO NOT MERGE AS-IS.
+#
+# Question: can a GitHub `windows-2022` runner run the adapter-dependent part of
+# the `nexir` lib suite at all? The runner has no GPU driver, so the only
+# candidate is WARP, the OS software rasterizer, which DXGI exposes as
+# "Microsoft Basic Render Driver" with DeviceType::Cpu.
+#
+# Why this is worth a run rather than a read of the source: the current docs say
+# a driver-less machine gets no adapter at all (`new_headless` returns
+# `DeviceError::NoAdapter` - README.md, docs/plans/08-next-roadmap-draft.md), but
+# wgpu-core 0.19.4 only restricts to `DeviceType::Cpu` when
+# `force_fallback_adapter` is set and never excludes it otherwise
+# (wgpu-core-0.19.4/src/instance.rs:801-803), and wgpu-hal's DX12 enumeration
+# keeps WARP (wgpu-hal-0.19.5/src/auxil/dxgi/factory.rs:39-44). Measured locally
+# with this repo's exact wgpu versions, WARP offers every feature the engine
+# requests (PUSH_CONSTANTS, TEXTURE_BINDING_ARRAY +
+# SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING, TIMESTAMP_QUERY,
+# TEXTURE_ADAPTER_SPECIFIC_FORMATS), accepts our exact DeviceDescriptor, compiles
+# WGSL and draws 1080p passes at 4.4 ms/frame against 0.5 ms/frame on a discrete
+# GPU. That says a device is *possible*; only a run says whether ~420 tests
+# actually pass on a software rasterizer with different limits and no hardware
+# float-filterable guarantees.
+#
+# This workflow is deliberately not a gate: it never blocks anything (it triggers
+# on its own branch and manually), it does not fail fast, and it keeps the full
+# log as an artifact so the answer is readable either way. Whatever it proves, the
+# result belongs in the docs; the file itself goes away.
+name: WARP experiment (throwaway)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/experimental-warp-lib-tests]
+
+env:
+  # Identical to ci.yml. Nothing links without the import libraries, and no test
+  # binary even starts without the DLLs on PATH.
+  FFMPEG_ARCHIVE: ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip
+  FFMPEG_SHA256: 4a84ba543272d275060d67eadb9c0addea7360683b55d0822154881372619e43
+  FFMPEG_URL: https://github.com/System233/ffmpeg-msvc-prebuilt/releases/download/ffmpeg-8.0.1-r3/ffmpeg-8.0.1-r3_x64-windows-shared-lgpl-develop.zip
+
+jobs:
+  warp:
+    name: Full nexir lib suite on a driver-less runner
+    runs-on: windows-2022
+    # Locally the suite is ~35 s on a discrete GPU. Software rasterization of
+    # full-frame 1080p passes is roughly 9x slower per pass, and several tests
+    # render hundreds of them, so this needs a generous ceiling.
+    timeout-minutes: 75
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install stable Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --target x86_64-pc-windows-msvc
+          rustup default stable
+
+      - name: Install the pinned FFmpeg
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $env:FFMPEG_ARCHIVE
+          $actual = (Get-FileHash $env:FFMPEG_ARCHIVE -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:FFMPEG_SHA256) { throw "FFmpeg archive checksum mismatch: $actual" }
+          Expand-Archive $env:FFMPEG_ARCHIVE -DestinationPath ffmpeg-package
+          New-Item -ItemType Directory -Force C:\ffmpeg | Out-Null
+          Copy-Item "ffmpeg-package\include" C:\ffmpeg\include -Recurse
+          Copy-Item "ffmpeg-package\lib" C:\ffmpeg\lib -Recurse
+          Copy-Item "ffmpeg-package\bin" C:\ffmpeg\bin -Recurse
+          if (-not (Test-Path C:\ffmpeg\lib\avcodec.lib)) { throw "C:\ffmpeg\lib\avcodec.lib missing after extraction" }
+          if (-not (Test-Path C:\ffmpeg\bin\avcodec-62.dll)) { throw "C:\ffmpeg\bin\avcodec-62.dll missing after extraction" }
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "C:\ffmpeg\bin`n")
+
+      # The cheap half of the answer: does the runner advertise any real GPU, or
+      # only the Basic Render Driver? If this prints only the latter and the
+      # suite below still gets a device, that device is WARP.
+      - name: Show video controllers
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_VideoController |
+            Select-Object Name, AdapterCompatibility, DriverVersion, Status |
+            Format-Table -AutoSize | Out-String -Width 200
+          "d3d10warp.dll present: " + (Test-Path "$env:SystemRoot\System32\d3d10warp.dll")
+
+      # A short, definitely adapter-dependent module first. Kept separate and
+      # continue-on-error so that a total absence of an adapter is visible as its
+      # own line (`DeviceError::NoAdapter`) instead of being buried under several
+      # hundred downstream failures.
+      - name: Canary - one adapter-dependent module
+        continue-on-error: true
+        shell: pwsh
+        run: cargo test -p nexir --lib render::resource --locked 2>&1 | Tee-Object -FilePath canary.log
+
+      # The actual measurement. `--no-fail-fast` so one failure does not hide the
+      # shape of the rest: "everything failed with NoAdapter" and "398 passed, 22
+      # failed on float texture formats" are completely different answers.
+      - name: Full nexir lib suite
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cargo test -p nexir --lib --locked --no-fail-fast 2>&1 | Tee-Object -FilePath warp-test.log
+          $code = $LASTEXITCODE
+          "cargo test exit code: $code" | Tee-Object -FilePath warp-test.log -Append
+          Set-Content -Path test-exit-code.txt -Value $code
+          exit $code
+
+      - name: Summarise
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($f in @("canary.log", "warp-test.log")) {
+            if (Test-Path $f) {
+              "--- $f ---"
+              Select-String -Path $f -Pattern 'test result:|NoAdapter|Parent device is lost|Device Lost|panicked at' |
+                Select-Object -First 40 | ForEach-Object { $_.Line }
+            }
+          }
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: warp-lib-suite
+          path: |
+            canary.log
+            warp-test.log
+            test-exit-code.txt
+          if-no-files-found: warn
