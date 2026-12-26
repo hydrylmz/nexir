@@ -1393,7 +1393,13 @@ carried as resolved.
   satisfies them: 5 of 6 `frame_guard` tests failed against a stub that called
   `render()` unconditionally, and
   `missing_audio_source_fails_once_after_video_worker_stops` failed at its new
-  assertion until the `avio_close` shim existed.
+  assertion until the `avio_close` shim existed. The unchanged path was smoke-run
+  on `main` after the merge: `target\debug\ui.exe` started, enumerated two Dx12
+  adapters (`NVIDIA GeForce RTX 3050` and `Microsoft Basic Render Driver`),
+  selected the RTX 3050, compiled its shaders, opened the CPAL stream, and was
+  still alive with its window 25 s later with no crash log written - so the new
+  error handler and per-frame guard cost nothing on a machine where nothing is
+  wrong.
 - **Not measured, stated plainly.** No test forces a device loss, so the loss path
   itself has not been exercised - not by a real TDR, which is not reproducible on
   demand here, and not by a simulated one, because wgpu 0.19.4 exposes no
