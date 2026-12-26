@@ -1334,3 +1334,72 @@ carried as resolved.
   - `ci.yml` still does not run the lib suite, for the adapter reason recorded at
     `ci.yml:19-36` and not only the flake. Widening CI is a separate decision; this change
     removes the flake half of the reason recorded there.
+
+## Checkpoint - 2026-12-26 (a lost graphics device no longer kills the editor)
+
+- **The failure.** A driver reset took the window down with no message. The
+  mechanism is that `Queue::submit` returns `()`, so there is no `Result` for a lost
+  device to travel back on; wgpu routes it to its uncaptured-error sink and the
+  default handler PANICS (`wgpu-0.19.4/src/backend/wgpu_core.rs:3005-3006`,
+  "Handling wgpu errors as fatal by default"). From inside `NexirApp::render` the
+  panic unwound through the winit event-loop closure and the process ended, with
+  `nexir_crash.log` as the only trace. This closes the item the checkpoint above
+  left open as "nothing in `src` or `ui/src` handles GPU device loss".
+- **Engine (PR #15, commit 1).** `GpuDevice` owns a `DeviceLoss` flag, and the
+  WINDOWED constructor (`new_with_surface`, one caller: `ui/src/main.rs`) installs a
+  handler that records a loss instead of panicking. Every other wgpu error still
+  panics, so a bug in the render graph stays loud and still writes a crash log, and
+  `new_headless` is untouched, so all 453 lib tests keep failing on GPU errors
+  exactly as before. `set_device_lost_callback` is not used because in wgpu 0.19.4
+  it fires only when the device is dropped, replaced or destroyed
+  (`wgpu-core-0.19.4/src/global.rs:2232-2234`, `:2266`,
+  `wgpu-core-0.19.4/src/resource.rs:386-390`) and cannot observe a reset.
+  `is_device_lost_text` matches the three strings this stack really emits and
+  deliberately does NOT match "Surface is lost", which is the resize case.
+- **UI (PR #15, commit 2).** `ui/src/frame_guard.rs` turns both shapes of a dead GPU
+  - the flag, and a loss that arrives as a panic before the flag was set - into a
+  value. On a fatal frame `NexirApp::on_gpu_fatal` writes the project and shows a
+  native `rfd` dialog naming the file it wrote and saying the next start will offer
+  to recover it. egui cannot show that message: the window, the preview and the
+  blit pipeline are the same dead device. The save is deliberately NOT
+  `autosave.flush`, which hands the snapshot to a worker thread and returns; only
+  `AutosaveHandle::shutdown` drains, and a process that is ending cannot spend what
+  it has left on a promise about later. `src/autosave.rs` gains
+  `write_snapshot_now`, which writes on the calling thread under its own temp name,
+  so an inline flush can never share a file with a worker that is mid-write: both
+  rename onto the same destination and a rename is atomic, so whichever lands last
+  is a complete project, never a mixture of two snapshots.
+- **Export (PR #15, commit 3).** A lost GPU mid-export now says so, instead of
+  reporting `dispatch thread panicked: Validation Error / Parent device is lost`,
+  which read as a fault in the user's project. And a failed export's file is moved
+  to `<stem>.incomplete<ext>`: `finalise_sync` runs unconditionally, so a failed
+  export used to leave a playable, truncated file at exactly the path the user asked
+  for, and "plays but is short" is how a truncated H.264 file looks by eye.
+- **The FFmpeg bug that blocked the above, now fixed.** The first version of that
+  rename failed with `... (os error 32)`, ERROR_SHARING_VIOLATION.
+  `avformat_open_output_pb` opened the AVIOContext and nothing ever closed it:
+  `finalise_sync` and `MuxerInner::drop` called `avformat_free_context`, which frees
+  the context and its streams but deliberately leaves `pb` to the caller who opened
+  it. So every export held its output file open until the process exited, unnoticed
+  because the only code that ever touched such a file was a `let _ = remove_file(..)`
+  in a test. `avformat_close_output_pb` in `src/shim.c` (`pb` is a struct field, so
+  it needs a shim) is now called before `avformat_free_context` in `finalise_sync`,
+  in `Drop`, and on the write-header failure path where no `Muxer` is ever
+  constructed to own the context.
+- **Verification.** `cargo test -p nexir --lib` 453 passed / 0 failed in 34.98 s;
+  `cargo test -p ui` 27 passed / 0 failed; `cargo fmt --all -- --check` exit 0;
+  `cargo build --workspace --all-targets --locked` exit 0; CI run 51998198445 green
+  on PR #15, merged into `main` as `b19b635`. New tests fail before the code that
+  satisfies them: 5 of 6 `frame_guard` tests failed against a stub that called
+  `render()` unconditionally, and
+  `missing_audio_source_fails_once_after_video_worker_stops` failed at its new
+  assertion until the `avio_close` shim existed.
+- **Not measured, stated plainly.** No test forces a device loss, so the loss path
+  itself has not been exercised - not by a real TDR, which is not reproducible on
+  demand here, and not by a simulated one, because wgpu 0.19.4 exposes no
+  `Device::kill` or `is_lost`. What is verified is the classification of the exact
+  text the 2026-12-24 failures produced, the guard's behaviour for each
+  `FrameOutcome`, and the save-then-dialog path given an outcome.
+- **Still open.** Nothing reconnects: the fix saves, tells the user, and exits, and
+  recovering the preview without a restart would mean rebuilding the device, the
+  surface, and every wgpu resource the render graph holds.

@@ -276,11 +276,21 @@ decodes the exported file and compares pixels against the source pattern.
 
 Two environment properties gate parts of the suite:
 
-- **A GPU is required.** `src/tests/` creates a headless wgpu device; without a
-  driver these fail rather than skip. Most CI runners cannot run them.
-- **CUDA/NVENC tests skip when the hardware is absent.** Set
-  `NEXIR_REQUIRE_NVENC=1` to turn those skips into failures on a machine that is
-  supposed to have it. `NEXIR_KEEP_EXPORT=1` keeps exported files for inspection.
+- **A graphics device is required; a real GPU is not.** `src/tests/` creates a
+  headless wgpu device and these tests fail rather than skip without one — but a
+  machine with no GPU driver still provides one, because wgpu's DirectX backends
+  can build a software adapter (WARP, `System32\d3d10warp.dll`). Measured on
+  `windows-2022` on 2026-12-26, on a runner whose only video controller is
+  `Microsoft Hyper-V Video`: 423 of the 439 tests then in the suite pass there.
+  The 16 that fail need either a hardware video encoder (15) or a clock a shared
+  VM cannot hold (1).
+- **H.264/H.265 tests need a hardware encoder, and CUDA/NVENC tests skip when the
+  hardware is absent.** The export and colour-matrix fixtures open NVENC, AMF or
+  QSV; with none of them they fail with `HardwareEncoderRequired` rather than
+  skip, because a software encoder is declined on purpose. Set
+  `NEXIR_REQUIRE_NVENC=1` to turn the CUDA skips into failures on a machine that
+  is supposed to have it. `NEXIR_KEEP_EXPORT=1` keeps exported files for
+  inspection.
 
 The **CI** workflow (`.github/workflows/ci.yml`) runs on every pull request that
 targets `main` and every push to it, on `windows-2022`. It installs the same pinned
@@ -288,14 +298,17 @@ FFmpeg the release workflow installs - the workspace links against it, and no te
 binary even starts without the DLLs on `PATH` - then runs
 `cargo fmt --all -- --check`, `cargo build --workspace --all-targets --locked`, and
 the two suites that need no adapter: `cargo test -p nexir --lib audio::effects`
-(118 tests) and `cargo test -p ui` (19 tests). It deliberately does not run the
-whole `nexir` lib suite, and the reason is measured rather than assumed: two full runs on a machine
-that has an RTX 3050, on 2026-12-24, each failed exactly one of 439 tests, a
-different test each time, both panicking inside wgpu 0.19.4 with
-`Error in Queue::submit: Validation Error / Caused by: Parent device is lost`, and
-each passed when re-run on its own. Until that flake is fixed,
-`cargo test -p nexir --lib` is an on-GPU local check and not a gate; the evidence
-is in the 2026-12-24 checkpoint of `docs/plans/00-project-status.md`.
+(118 tests) and `cargo test -p ui` (27 tests). It does not yet run the whole
+`nexir` lib suite, and the reason is no longer the one this paragraph used to
+give. The `Parent device is lost` flake that motivated it was a test-only
+prefetch-worker leak, fixed by PR #13; and a driver-less runner is not shut out
+either, because WARP gives the suite a device (see the bullet above). What is
+left is narrower and measured: 15 of the failures there are the H.264/H.265
+fixtures and exports demanding a hardware encoder that the runner does not have,
+and 1 is a timing assertion that cannot hold on a shared VM. Exclude exactly
+those and the same suite is 420 passed / 0 failed on that runner in 9.55 s, so a
+scoped lib gate is available; `cargo test -p nexir --lib` in full remains an
+on-GPU local check until someone decides the exclusion list is worth maintaining.
 
 `nvchk/` holds standalone C probes that back every "measured" or "verified"
 claim in `src/interop/`. They are deliberately outside the Cargo build and are

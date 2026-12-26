@@ -16,24 +16,35 @@
 #    bytes, so every run pays that download; caching is the first thing to add if
 #    that becomes the complaint.
 #
-# 2. It does not run the whole `nexir` lib suite. That suite needs a graphics
-#    adapter - `GpuDevice::new_headless` returns `DeviceError::NoAdapter` with no
-#    GPU, and README.md records that these tests "need a headless GPU adapter...
-#    on a machine without one these fail rather than skip" - and it is not stable
-#    even on a machine that has one. Two full runs on an RTX 3050 on 2026-12-24
-#    each failed exactly one of 439 tests, a different test each time
-#    (`tests::yuv_upload::yuv_upload::unaligned_width_uploads_correctly_via_the_general_path`
-#    and
-#    `tests::shared_buffer::shared_buffer::bytes_written_through_cuda_are_visible_through_wgpu`),
-#    both panicking inside wgpu 0.19.4 with `Error in Queue::submit: Validation
-#    Error / Caused by: Parent device is lost`, and each passed when re-run alone.
-#    The same suite had passed 439/439 earlier the same day, so this is
-#    intermittent, not broken. A gate that fails for reasons unrelated to the
-#    change is a gate that gets ignored, so CI runs the suites that are
-#    deterministic without hardware and the full lib suite stays an on-GPU local
-#    check. Fixing the flake is the precondition for widening this file; the
-#    evidence is repeated in the 2026-12-24 checkpoint of
-#    docs/plans/00-project-status.md.
+# 2. It does not run the whole `nexir` lib suite. Neither reason this comment used
+#    to give still holds, so what is recorded here is what was measured on a
+#    runner on 2026-12-26 rather than what was assumed.
+#
+#    - Adapters are not the obstacle. This runner has no GPU (its only video
+#      controller is `Microsoft Hyper-V Video`, driver 10.0.20348.1) and the suite
+#      still gets a device. Nothing on such a machine can serve the features these
+#      tests ask for except the software adapter, WARP, which ships as
+#      `System32\d3d10warp.dll` on the image. Measured by a throwaway workflow
+#      (PR #14, run 51994241218 at 266a2af), when the suite held 439 tests: the
+#      adapter-dependent canary module `render::resource` ran 8 passed / 0 failed,
+#      and the full suite ran 423 passed / 16 failed in 15.22 s, exit 101.
+#    - The flake is fixed. The `Parent device is lost` failures of 2026-12-24 were
+#      a test-only prefetch-worker leak; PR #13 fixed it and the 2026-12-26
+#      checkpoint of docs/plans/00-project-status.md has the 29-clean-run evidence.
+#
+#    What the 16 failures were: 15 tests that need a hardware video encoder
+#    (`HardwareEncoderRequired` - the H.264/H.265 fixtures and exports require
+#    NVENC, AMF or QSV, and a software encoder is declined on purpose) and 1
+#    timing assertion in `src/profiling.rs` that cannot hold on a shared VM. With
+#    `--skip export_validation --skip colour_plumbing --skip
+#    a_consistent_latency_series_is_not_flagged` the same suite reports 420
+#    passed / 0 failed, exit 0, in 9.55 s there. So a scoped lib gate is
+#    possible; it is not enabled because the exclusion list would be a second
+#    copy of which tests need what, maintained by hand, going stale without
+#    anything failing. Whether to take that on is an open decision, recorded in
+#    docs/plans/08-next-roadmap-draft.md. The workflow that produced these
+#    numbers was a throwaway and is on PR #14 only, so its run log is the
+#    surviving record.
 #
 # Nothing here is cached. The first runs compile wgpu, winit and egui from source
 # on a Windows runner, which is slow; if that becomes the complaint, add caching
