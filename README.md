@@ -72,6 +72,14 @@ Export takes one of two paths off `FINAL_COLOR`:
   VP9), or when the output's bit depth or range cannot be signalled by the direct
   interop session — 10-bit HDR10 exports go here for exactly that reason.
 
+An export owns its name only when it finishes. The container is created at
+`<stem>.incomplete<ext>` and renamed onto the path that was asked for only
+after the muxer trailer is written and the shared `GpuDevice` has been asked
+whether it is still alive - so a file at the chosen path means that export
+completed, and a failed, cancelled, crashed or killed one leaves its partial
+under the `.incomplete` name. A previous export at the requested path is never
+overwritten by one that did not finish.
+
 Effects (all WGSL compute): colour correction, gaussian blur, sharpen, vignette,
 chroma key, 3D LUT, tone map, 2D transform with corner pin and mattes, plus
 blend modes in the compositor.
