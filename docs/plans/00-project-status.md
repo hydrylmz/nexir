@@ -1434,12 +1434,15 @@ carried as resolved.
   `target\release` now holds a 32-line `nexir_log.txt` (last write 23:35:23) that is
   a clean session - start, stale-autosave delete, `[recovery] project restored from
   autosave`, playback, pause, `[autosave] worker thread exiting cleanly` - next to a
-  `nexir_log.txt.prev` whose name no code in this repository produces. Something
-  outside this investigation wrote that folder after the crash, so nothing about the
-  dying session is read from those files. What is kept is the crash report itself,
-  hash-checked as `9ACC2331…` in
-  `%LOCALAPPDATA%\Temp\opencode\nexir-crash-20261226-2334\`; a session's own log is
-  exactly the artefact that a relaunch destroys, hence the retention change below.
+  `nexir_log.txt.prev`. That name is not produced by the app. It is what
+  `acceptance_smoke.ps1:56` writes when it copies the log aside to keep one generation of
+  prior evidence - a line that has been in the script since 2026-12-14, and nothing else
+  in this repository makes that name - so "something outside this investigation wrote that
+  folder" never named a real mechanism. Its conclusion was right anyway: those files do
+  not describe the dying session. What is kept is the crash report itself, hash-checked as
+  `9ACC2331…` in `%LOCALAPPDATA%\Temp\opencode\nexir-crash-20261226-2334\`; a session's
+  own log is exactly the artefact that a relaunch destroys, hence the retention change
+  below.
 - **Root cause is an ordering in `wgpu-hal`, not a missing string.** The DXGI code
   does reach wgpu; it is dropped on the way out. `Device::create_texture` completes
   and returns (`wgpu_core.rs:1245-1252`), and inside it
@@ -1547,3 +1550,99 @@ carried as resolved.
   `%LOCALAPPDATA%\Temp\opencode\nexir-crash-20261226-2334\`. And the known race
   stands: a reset that has not settled can answer `S_OK`, and then the sink-routed
   shape panics anyway, exactly as it did before this change.
+
+## Checkpoint - 2026-12-27 (an export does not own its name until it finishes)
+
+- **PR #19, merged into `main` as `abae9b5`.** It replaces the mechanism this document
+  described for PR #15 commit 3, so read that bullet with this one: an export is no
+  longer written at the requested path and moved to `<stem>.incomplete<ext>` *if it
+  failed*. It is written at `<stem>.incomplete<ext>` in the first place and renamed
+  onto the requested path only by the dispatch thread, after `finalise_sync()` closed
+  the muxer. The old shape had two holes. The rename hung off the `Failed` branch, so a
+  cancelled export left its truncated file at exactly the name the user asked for; and
+  nothing at all ran if the process ended first, because the export coordinator was a
+  detached thread (`spawn(…).map_err(…)?;` discarded the `JoinHandle`) and `ui/src/main.rs`
+  contained 0 occurrences of `export` - neither exit path, `CloseRequested` nor the
+  fatal-frame path after `on_gpu_fatal`, cancelled or waited.
+- **The rule, now written into `README.md`:** the requested path is written only on
+  full success. Failure, cancellation, a crash or a kill leave `<stem>.incomplete<ext>`.
+  The commit is one `std::fs::rename`, which on Windows replaces an existing destination
+  (probed with a two-file program and pinned by
+  `commit_output_replaces_an_existing_file_in_one_step`), so a previous export at that
+  path is never unlinked before the new file is in place - a failed re-export leaves the
+  good file from last time readable. A rename that cannot happen is reported as a
+  failure naming both paths, never as `Done`.
+- **Why `Done` was reachable on a dead device.** Export renders on the preview's device
+  (see the correction bullet above), a sink-routed loss is recorded on `GpuDevice` and
+  the handler returns, and nothing on the export thread looked. So a submit that died on
+  a dead device could leave every frame already encoded and the job report success.
+  `terminal_phase` now asks `device.is_lost()` before reporting `Done` and puts
+  `loss_reason()` in the failure message. `is_device_lost_text` is not widened, for the
+  reason the previous checkpoint gives: wording is not evidence.
+- **Both exit paths now cancel and wait, with a budget.** `ExportDispatch` keeps the
+  handle on `ProgressReceiver` (so `start()`'s signature is unchanged and no caller
+  moved), and `NexirApp::stop_export_for_exit` polls `JoinHandle::is_finished()`: 15 s
+  for an ordinary window close, 3 s once the device is gone. **The 3 s is a judgement,
+  not a measurement** - no device loss has been forced during an export, so nothing about
+  that path's timing is known. A thread parked in a driver call is caught by the timeout
+  and logged as `the export thread was still running after …` rather than hanging exit.
+- **One export at a time, because the flag had to be honest first.** Guards on
+  `open_export_settings` (before the save dialog, so playback is no longer stopped for a
+  request that is dropped) and `start_export` (the panel can be open with a path chosen
+  when a first export starts); the refusal is an `rfd` dialog that says why, because the
+  Export window has no Close button while a job runs and its status line is overwritten
+  by the next progress update. That guard is only safe because `export_progress` is now
+  cleared on every terminal phase: it was cleared on `Done` and `Failed` but **not** on
+  `Cancelled`, which left the window spinning with no Close button forever and, once the
+  guard existed, would have refused every later export until Nexir restarted.
+  `export_in_progress(bool)` and `export_terminal_status(&ExportPhase)` take values
+  rather than `&self` so the policy is testable with no window, device or egui context -
+  the shape `frame_guard` uses. Standing gap, unchanged: the app still has **no cancel
+  control**; the only "Cancel" is `ui/src/layout/export_settings.rs:314`, which closes
+  the settings dialog before any job exists, so a cancel today comes only from an exit
+  path, from `bench.rs`, or from a test.
+- **Verification.** What was run here: `cargo fmt --all -- --check` exit 0;
+  `cargo check -p nexir --all-targets` exit 0 - which caught two `Muxer::open` callers
+  outside the engine, the `colour_plumbing` fixture writer and `examples/test2.rs`, that a
+  bare `cargo build --workspace` never compiles; `cargo build --workspace` exit 0 with
+  no new warnings;
+  `cargo test -p nexir --lib export::engine::tests` 13 passed; `export::progress` 3
+  passed; `cargo test -p ui` 37 passed (32 before, 5 new); and three export integration
+  tests - the cancel test, which now also asserts nothing is left at the requested path
+  and the partial is at the `.incomplete` name against a real muxer, the CPU export, and
+  the missing-audio-source failure. Of those the CPU export is the load-bearing one: it
+  opens the finished file **at the requested name** through a real muxer and demuxer, so
+  it fails if the commit step is wrong. CI `Format, build, GPU-free tests` succeeded on
+  head `3a6004f` (run 52116339386) and that was checked before merging.
+- **Run by the owner, reported as passing.** Five things, in the owner's own words:
+  `cargo test --workspace`, `cargo clippy`, a healthy export, a second export, and closing
+  the window. The last three are the manual steps PR #19 asked for under those headings -
+  a healthy export with unmodified settings, a second export requested while one is
+  running, and closing the window. Recorded as reported and nothing more: no counts,
+  per-test names, durations, log excerpts or timings were supplied for any of them, so none
+  are written down here. In particular nothing here says how long closing the window took
+  or what its log said.
+- **What is still not exercised.** A forced device loss **during an export** has never been
+  observed: the two dxcap runs PR #19 asked for - dialog left open, and OK clicked
+  immediately - were not reported, so the 3 s budget, the `Failed`-instead-of-`Done` report
+  on a lost device, and what the export thread does while a fatal dialog is open are all
+  reasoned from the code and its unit tests, not seen in a running app. **The 3 s remains a
+  judgement, not a measurement** - no timing for it has been reported. Also unobserved:
+  whether a window close during an export finishes inside the 15 s budget or has to log
+  `the export thread was still running after …`, since no log was supplied for the close
+  that was run; an export killed mid-write by `Stop-Process`; and the export path reaching
+  the loss probe at all, which the previous checkpoint lists as open.
+- **`acceptance_smoke.ps1` checked and left alone, no code change.** Its assertions are
+  startup and initialisation log substrings, it never starts an export, and its exit-code
+  contract is untouched, so nothing in it conflicts with the staging rule. Checking it
+  corrected one line of the previous checkpoint, which is fixed there rather than argued
+  here: `Copy-Item $log "$log.prev"`, in the script since 2026-12-14, is the only thing in
+  this repository that produces `nexir_log.txt.prev`, which that checkpoint had read as
+  foreign to it. Worth noting for the future: the script stops the app with
+  `Stop-Process -Force`, which makes it the natural harness if anyone ever wants to drive
+  the killed-mid-export case.
+- **Left as it is, on purpose.** `ExportPhase::Cancelled` still carries no message (owner
+  decision, 2026-12-27), so a cancellation names the staged file only in the log line
+  `[export] cancelled; the unfinished file stays at …`. Two exports are refused rather
+  than queued. And a container killed before its trailer was written is still not
+  playable - the rule is about where it lands, not about making it open.

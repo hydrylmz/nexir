@@ -43,7 +43,12 @@ Labels used in results: `measured`, `partially measured`,
    generated with the `ffmpeg` command below. The repository commits no
    playback fixture. A `test_export.mp4` found in the working tree is export
    **output** from `examples/test2.rs` or `examples/export_test.rs`, not an
-   input clip, and **must not be used** as an audible-playback fixture.
+   input clip, and **must not be used** as an audible-playback fixture. The
+   same applies to `test_export.incomplete.mp4`: since PR #19 an export is
+   written under that name and renamed onto its requested path only on full
+   success, so an `.incomplete` file is the partial of an export that did not
+   finish. It is an artefact of the same kind, never a fixture, and safe to
+   delete.
 4. **Deterministic input mechanism** — for Class C, one of:
    - a human operator following the scripted procedure below (minimum
      viable, what this harness documents), or
