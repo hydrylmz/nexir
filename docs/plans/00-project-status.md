@@ -1525,11 +1525,22 @@ carried as resolved.
   `0x887A0005` in the log is wgpu-hal's own fence-signal logging, not an answer from
   our probe. Still unverified therefore: the probe branch and the HRESULT it would
   print, which needs a loss that reaches the sink (a texture created after the reset,
-  the 2026-12-26 shape) rather than a submit; a loss during export, which has its own
-  device and its own error text; two instances sharing one log folder; and the
-  non-DX12 path, where the probe is `None` and behaviour is the unchanged panic.
-  `RemovalProbe::from_wgpu` itself does run on every windowed start, the repro
-  included, so construction is proven in place even though its answer is not.
+  the 2026-12-26 shape) rather than a submit; a loss during export; two instances
+  sharing one log folder; and the non-DX12 path, where the probe is `None` and
+  behaviour is the unchanged panic. `RemovalProbe::from_wgpu` itself does run on
+  every windowed start, the repro included, so construction is proven in place even
+  though its answer is not.
+- **Export shares the preview's device - correcting this checkpoint's first
+  wording.** There is one `GpuDevice` per app: `NexirApp.device: Arc<GpuDevice>`
+  (`ui/src/app.rs:154`) is `Arc::clone`d into `ExportEngine::new`
+  (`ui/src/app.rs:2094`) and into the export IO layer (`:2089`), and
+  `GpuDevice::new_headless` is called nowhere in `ui/src` or `src/export` (0
+  occurrences each; every call site in the repository is a test, example or bench).
+  So a reset mid-export is not a second device failing in isolation: it is the same
+  device the window draws with, dying underneath an encoder on the export's dispatch
+  thread, where `guard_frame` is not on the stack. That is why export stays on the
+  untested list rather than being covered by the repro above, which forced the
+  removal with the preview rendering and no export running.
 - **Two things to know about the retention.** It keeps exactly one previous session,
   so the start after the repro replaced the 2026-12-26 pair it had just archived with
   the repro's own - the originals of that evidence exist only in
