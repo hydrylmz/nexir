@@ -1613,27 +1613,34 @@ carried as resolved.
   the missing-audio-source failure. Of those the CPU export is the load-bearing one: it
   opens the finished file **at the requested name** through a real muxer and demuxer, so
   it fails if the commit step is wrong. CI `Format, build, GPU-free tests` succeeded on
-  head `3a6004f` (run 52116339386) and that was checked before merging. `cargo clippy`
-  and the full `cargo test --workspace` were run by the owner in a separate terminal, and
-  the owner reports the tests were run and everything was OK; no per-test output from
-  that run is recorded here.
-- **What is still not exercised.** No per-step record was captured for the manual steps
-  PR #19 asked for - closing the window mid-export, a forced dxcap removal mid-export
-  with the dialog left open and with OK clicked immediately, and asking for a second
-  export while one runs. A forced device loss **during an export** has therefore never
-  been observed: the 3 s budget, the `Failed`-instead-of-`Done` report, and the
-  `.incomplete` file surviving a kill are all reasoned from the code and its unit tests,
-  not seen in a running app. Also unobserved: the export path reaching the loss probe at
-  all, which the previous checkpoint lists as open.
+  head `3a6004f` (run 52116339386) and that was checked before merging.
+- **Run by the owner, reported as passing.** Five things, in the owner's own words:
+  `cargo test --workspace`, `cargo clippy`, a healthy export, a second export, and closing
+  the window. The last three are the manual steps PR #19 asked for under those headings -
+  a healthy export with unmodified settings, a second export requested while one is
+  running, and closing the window. Recorded as reported and nothing more: no counts,
+  per-test names, durations, log excerpts or timings were supplied for any of them, so none
+  are written down here. In particular nothing here says how long closing the window took
+  or what its log said.
+- **What is still not exercised.** A forced device loss **during an export** has never been
+  observed: the two dxcap runs PR #19 asked for - dialog left open, and OK clicked
+  immediately - were not reported, so the 3 s budget, the `Failed`-instead-of-`Done` report
+  on a lost device, and what the export thread does while a fatal dialog is open are all
+  reasoned from the code and its unit tests, not seen in a running app. **The 3 s remains a
+  judgement, not a measurement** - no timing for it has been reported. Also unobserved:
+  whether a window close during an export finishes inside the 15 s budget or has to log
+  `the export thread was still running after …`, since no log was supplied for the close
+  that was run; an export killed mid-write by `Stop-Process`; and the export path reaching
+  the loss probe at all, which the previous checkpoint lists as open.
 - **`acceptance_smoke.ps1` checked and left alone, no code change.** Its assertions are
   startup and initialisation log substrings, it never starts an export, and its exit-code
   contract is untouched, so nothing in it conflicts with the staging rule. Checking it
   corrected one line of the previous checkpoint, which is fixed there rather than argued
   here: `Copy-Item $log "$log.prev"`, in the script since 2026-12-14, is the only thing in
   this repository that produces `nexir_log.txt.prev`, which that checkpoint had read as
-  foreign to it. Worth noting for the
-  future: the script stops the app with `Stop-Process -Force`, which makes it the natural
-  harness if anyone ever wants to drive the killed-mid-export case.
+  foreign to it. Worth noting for the future: the script stops the app with
+  `Stop-Process -Force`, which makes it the natural harness if anyone ever wants to drive
+  the killed-mid-export case.
 - **Left as it is, on purpose.** `ExportPhase::Cancelled` still carries no message (owner
   decision, 2026-12-27), so a cancellation names the staged file only in the log line
   `[export] cancelled; the unfinished file stays at …`. Two exports are refused rather
