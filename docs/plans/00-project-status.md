@@ -1667,8 +1667,10 @@ ask for it.
   the renderer finishes the frame in flight and the encoder workers drain, all of them
   reporting - which reads as a Cancel that did nothing. The bar keeps moving on purpose: that
   is the export winding down, and the only sign left that nothing is stuck. Only a terminal
-  phase replaces the text. `ProgressReceiver::cancel` also sends a final update, so the latch
-  is load-bearing rather than defensive.
+  phase replaces the text. The updates in between are not hypothetical: `ProgressReceiver::cancel`
+  only sets the atomic flag (`progress.rs:237`), and a parked render loop reports `Paused`
+  every 50 ms (`renderer.rs:891-892`) while the encoder workers drain, so without the latch the
+  line would be overwritten inside one frame.
 - **`ExportPhase::Cancelled(String)`.** The phase now carries the staged path, so the status
   line reads `Export cancelled. The unfinished file is at C:\Videos\movie.incomplete.mp4`.
   The phase is all that crosses the channel and the staging name is derived inside the engine,
