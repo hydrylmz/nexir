@@ -304,15 +304,50 @@ impl GpuDevice {
         let loss = DeviceLoss::new();
         {
             let loss = loss.clone();
+            // Taken here, outside the handler, because the handler cannot take it:
+            // it runs inside wgpu's own error reporting, see [`RemovalProbe`].
+            let probe = RemovalProbe::from_wgpu(&device);
             device.on_uncaptured_error(Box::new(move |err| {
                 let text = err.to_string();
                 if is_device_lost_text(&text) {
                     loss.mark(text);
+                } else if let Some(hr) = probe.removed_reason() {
+                    // The wording is not a recognised loss, but that only means
+                    // wgpu did not name it. A DX12 resource creation that fails
+                    // because the device is gone never reaches the code that
+                    // would translate the HRESULT into "Device is lost":
+                    // `create_texture_resource` null-checks the resource it got
+                    // back (`wgpu-hal-0.19.5/src/dx12/suballocation.rs:168`)
+                    // before `into_device_result` can map it
+                    // (`wgpu-hal-0.19.5/src/dx12/device.rs:439`), so the first
+                    // texture after a reset arrives as
+                    // "Creation of a resource failed for a reason other than
+                    // running out of memory." D3D12 knows which of the two this
+                    // was, so ask it instead of reading the wording. Measured on
+                    // a live device: a healthy device answers `S_OK`, which is
+                    // why a bad descriptor still panics below.
+                    if is_device_removed_reason(hr) {
+                        log::error!(
+                            "[gpu] D3D12 reports the device as removed (HRESULT \
+                             0x{:08X}): {text}",
+                            hr as u32
+                        );
+                        loss.mark(format!(
+                            "{text} (device removed, HRESULT 0x{:08X})",
+                            hr as u32
+                        ));
+                    } else {
+                        // D3D12 says the device is fine, so this is ours.
+                        // Everything that is not a lost device keeps wgpu's own
+                        // semantics: panic, so the panic hook writes
+                        // nexir_crash.log. A bug in our render graph must stay
+                        // loud, not become a log line nobody reads.
+                        panic!("wgpu error: {text}");
+                    }
                 } else {
-                    // Everything that is not a lost device keeps wgpu's own
-                    // semantics: panic, so the panic hook writes nexir_crash.log.
-                    // A bug in our render graph must stay loud, not become a
-                    // log line nobody reads.
+                    // Not D3D12: there is no driver question left to ask, so the
+                    // wording is all there is and it stays a bug until proven
+                    // otherwise.
                     panic!("wgpu error: {text}");
                 }
             }));
@@ -489,6 +524,75 @@ impl DeviceLoss {
     }
 }
 
+/// Is this `ID3D12Device::GetDeviceRemovedReason` result a device that is gone?
+///
+/// D3D12 answers `S_OK` while the device is usable and a removal code
+/// (`DXGI_ERROR_DEVICE_REMOVED`, `_HUNG`, `_RESET`) once it is not. Anything else
+/// counts as gone as well: a driver that returns some other failure to "is your
+/// device still there?" is not in a state a frame can render in, and the code is
+/// logged either way, so an unexpected answer is visible instead of quietly
+/// reclassified. An answer of `S_OK` is what keeps a bad texture descriptor our
+/// fault, which is the entire value of asking.
+pub fn is_device_removed_reason(hr: i32) -> bool {
+    /// `S_OK`, spelled locally rather than pulled in for one constant.
+    const S_OK: i32 = 0;
+    hr != S_OK
+}
+
+/// An `AddRef`'d handle on the same `ID3D12Device` wgpu drives, kept so the
+/// uncaptured-error handler can ask D3D12 whether the device is gone.
+///
+/// Two measured constraints decide its shape:
+///
+/// - **It is taken at construction, never inside the handler.** The handler runs
+///   while wgpu holds its error-sink mutex: `handle_error` locks
+///   `Mutex<ErrorSinkRaw>` and only then calls the handler
+///   (`wgpu-0.19.4/src/backend/wgpu_core.rs:248`), so a handler that makes a
+///   second wgpu call that reports an error re-locks a non-reentrant mutex and
+///   blocks forever (measured: a nested `create_texture` had still not returned
+///   after 20 s). `as_hal` itself does not block — it only read-locks the
+///   backend's device registry, and the reporting call site has already released
+///   its own guard (`wgpu_core.rs:1245-1252`), which `tests/handler_as_hal_probe.rs`
+///   verifies. Taking the handle here anyway means the handler holds no wgpu lock on
+///   any call site, including the ones a probe could not cover.
+/// - **`wgpu::Device` is not `Clone` in 0.19.4**, so a handler that wanted to
+///   keep one would have to hold `Arc<wgpu::Device>` — owned by the error sink
+///   inside the very device it points at, a cycle that keeps the D3D12 device
+///   alive for the life of the process.
+pub struct RemovalProbe(Option<d3d12::Device>);
+
+// `d3d12`'s COM wrappers are `!Send`, but D3D12 objects are documented for
+// multithreaded use, which is why wgpu puts this same type behind `unsafe impl
+// Send` for its own `dx12::Device` (`wgpu-hal-0.19.5/src/dx12/mod.rs`). The
+// handle is used for one state query that takes no device lock.
+unsafe impl Send for RemovalProbe {}
+
+impl RemovalProbe {
+    /// The raw device behind `device`, or nothing on a backend that is not D3D12.
+    ///
+    /// This is wgpu's hal escape hatch, the same one
+    /// [`crate::interop::external_texture`] uses to create shared textures.
+    fn from_wgpu(device: &wgpu::Device) -> Self {
+        let raw = unsafe {
+            device
+                .as_hal::<wgpu_hal::api::Dx12, _, _>(|hal| hal.map(|hal| hal.raw_device().clone()))
+        };
+        RemovalProbe(raw.flatten())
+    }
+
+    /// The HRESULT from `GetDeviceRemovedReason`, or `None` when there is no
+    /// D3D12 device to ask.
+    ///
+    /// `GetDeviceRemovedReason` is a D3D12 state query: it reads the device's own
+    /// removal status and takes no wgpu lock and no device lock, which is what
+    /// makes it usable from inside the error handler.
+    pub fn removed_reason(&self) -> Option<i32> {
+        self.0
+            .as_ref()
+            .map(|device| unsafe { device.GetDeviceRemovedReason() })
+    }
+}
+
 /// Does this error text mean the graphics device is gone, as opposed to a bug in
 /// our own rendering code?
 ///
@@ -496,10 +600,15 @@ impl DeviceLoss {
 /// `wgpu-core-0.19.4/src/device/mod.rs:426` "Parent device is lost",
 /// `wgpu-hal-0.19.5/src/lib.rs:118` "Device is lost", and
 /// `wgpu-core-0.19.4/src/instance.rs:423` for a loss during initialisation.
-/// DXGI removal codes do not need matching: `wgpu-hal`'s `into_device_result`
-/// (`auxil/dxgi/result.rs:23-31`) turns every failure except `E_OUTOFMEMORY`
-/// into `DeviceError::Lost`, so `DXGI_ERROR_DEVICE_REMOVED` already arrives
-/// here as "Device is lost".
+///
+/// This is a wording match, so it only catches a loss that wgpu names. It does
+/// **not** cover a failed resource creation: `into_device_result`
+/// (`auxil/dxgi/result.rs:21-32`) would turn `DXGI_ERROR_DEVICE_REMOVED` into
+/// "Device is lost", but the DX12 resource paths check the null resource pointer
+/// first (`dx12/suballocation.rs:119`, `:168`, `:305`, `:343`) and return
+/// `DeviceError::ResourceCreationFailed`, so the removal code is dropped before
+/// it can reach this function. A loss that shows up as a failed texture or buffer
+/// is caught by [`RemovalProbe`] asking D3D12 directly, not here.
 pub fn is_device_lost_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("parent device is lost")
@@ -509,7 +618,9 @@ pub fn is_device_lost_text(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_device_lost_text, DeviceLoss};
+    use super::{
+        is_device_lost_text, is_device_removed_reason, DeviceLoss, GpuDevice, RemovalProbe,
+    };
 
     /// Verbatim shape of what actually happened when this flaked: the two lib
     /// tests that failed on 2026-12-24 (2026-12-24 checkpoint of
@@ -556,6 +667,73 @@ mod tests {
     #[test]
     fn a_lost_surface_is_not_a_lost_device() {
         assert!(!is_device_lost_text("Surface is lost"));
+    }
+
+    /// Verbatim shape of `target/release/nexir_crash.log` from 2026-12-26 23:34:47,
+    /// one frame after a driver reset (`nvlddmkm` event 153 at 23:34:45, LiveKernelEvent
+    /// 117 = VIDEO_TDR_FAILURE). It is a real lost device and no wording match can
+    /// tell us that, which is the whole reason [`RemovalProbe`] asks the driver.
+    /// Pinned here so nobody "fixes" this by adding its text to the matcher: the same
+    /// message is what a bad descriptor produces, and matching it would hide our own
+    /// render-graph bugs behind a device-loss message.
+    #[test]
+    fn a_reset_that_arrives_as_a_failed_texture_is_invisible_to_the_word_matcher() {
+        let observed = "Validation Error\n\nCaused by:\n    \
+                        In Device::create_texture\n      note: label = `transient_texture`\n    \
+                        Creation of a resource failed for a reason other than running out of \
+                        memory.\n";
+        assert!(!is_device_lost_text(observed));
+    }
+
+    #[test]
+    fn only_s_ok_means_the_device_is_still_usable() {
+        assert!(!is_device_removed_reason(0));
+    }
+
+    /// DXGI's removal codes plus anything else a driver might answer: none of them
+    /// describes a device a frame can be rendered on.
+    #[test]
+    fn every_other_removal_answer_is_a_lost_device() {
+        for hr in [
+            0x887A_0005u32 as i32, // DXGI_ERROR_DEVICE_REMOVED
+            0x887A_0007u32 as i32, // DXGI_ERROR_DEVICE_HUNG
+            0x887A_0008u32 as i32, // DXGI_ERROR_DEVICE_RESET
+            0x887A_0004u32 as i32, // DXGI_ERROR_INVALID_CALL
+            0x8000_4005u32 as i32, // E_FAIL
+        ] {
+            assert!(
+                is_device_removed_reason(hr),
+                "0x{:08X} must read as a lost device",
+                hr as u32
+            );
+        }
+    }
+
+    /// The probe has to earn the right to swallow a panic by being right about a
+    /// healthy device: if a working device answered "removed", every render-graph
+    /// bug would become a "your graphics driver reset" message. Measured against a
+    /// real device rather than assumed.
+    #[test]
+    fn a_working_device_answers_that_it_is_still_usable() {
+        let Ok(gpu) = pollster::block_on(GpuDevice::new_headless()) else {
+            return; // no graphics device on this machine
+        };
+        let probe = RemovalProbe::from_wgpu(&gpu.device);
+        match probe.removed_reason() {
+            Some(hr) => assert!(
+                !is_device_removed_reason(hr),
+                "a working device answered 0x{:08X}, which would hide every render-graph \
+                 bug behind a device-loss message",
+                hr as u32
+            ),
+            // No D3D12 device to ask, which the handler treats as "stay loud". On
+            // Windows the headless device is DX12 by construction, so its absence
+            // means the escape hatch stopped working.
+            None => assert!(
+                !cfg!(windows),
+                "a Windows build must reach the D3D12 device behind wgpu"
+            ),
+        }
     }
 
     #[test]
