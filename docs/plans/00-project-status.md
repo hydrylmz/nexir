@@ -1641,8 +1641,94 @@ carried as resolved.
   foreign to it. Worth noting for the future: the script stops the app with
   `Stop-Process -Force`, which makes it the natural harness if anyone ever wants to drive
   the killed-mid-export case.
-- **Left as it is, on purpose.** `ExportPhase::Cancelled` still carries no message (owner
-  decision, 2026-12-27), so a cancellation names the staged file only in the log line
-  `[export] cancelled; the unfinished file stays at …`. Two exports are refused rather
-  than queued. And a container killed before its trailer was written is still not
-  playable - the rule is about where it lands, not about making it open.
+- **Left as it is, on purpose.** Two exports are refused rather than queued. And a container
+  killed before its trailer was written is still not playable - the rule is about where it
+  lands, not about making it open. This bullet also recorded that `ExportPhase::Cancelled`
+  carries no message, an owner decision of 2026-12-27 that stopped being true the same day:
+  the next checkpoint gives the phase the staged path, so a cancellation names the file in
+  the status line and no longer only in the log line `[export] cancelled; the unfinished
+  file stays at …`.
+
+## Checkpoint - 2026-12-27 (the Export window grew a Cancel button, and an export that stops answering became visible)
+
+PR #21, `fix/export-cancel-and-abandoned-channel`. Both halves come from the standing gap
+the previous checkpoint named: the engine honoured cancellation, nothing in the app could
+ask for it.
+
+- **The Cancel button.** `ui/src/app.rs:1173-1182`, inside the progress branch, guarded by
+  `add_enabled_ui(!export_cancelling, …)`: the click calls `ProgressReceiver::cancel()` and
+  takes the button away, relabelled `Cancelling...`. `export_cancelling` is a latch, not a
+  request - set by one click, cleared by whatever ends the export - so a second click could
+  only ask twice, and the greyed button is what says so. `start_export` clears it, so a fresh
+  job is never born cancelling.
+- **The line survives the updates that arrive after the click.** `export_progress_line`
+  returns `None` while the latch is set and the caller leaves `export_status` alone rather
+  than replacing it. Without that the window flips back to a percentage on the next frame -
+  the renderer finishes the frame in flight and the encoder workers drain, all of them
+  reporting - which reads as a Cancel that did nothing. The bar keeps moving on purpose: that
+  is the export winding down, and the only sign left that nothing is stuck. Only a terminal
+  phase replaces the text. `ProgressReceiver::cancel` also sends a final update, so the latch
+  is load-bearing rather than defensive.
+- **`ExportPhase::Cancelled(String)`.** The phase now carries the staged path, so the status
+  line reads `Export cancelled. The unfinished file is at C:\Videos\movie.incomplete.mp4`.
+  The phase is all that crosses the channel and the staging name is derived inside the engine,
+  so without a payload the app could say only that the export was cancelled, not where its
+  partial is - the first thing anyone wants to know about a file they now have to find and
+  delete. Match sites updated: `engine::terminal_phase` and its test, `ui::export_terminal_status`
+  and its tests, three places in `src/tests/export_validation.rs`, and `src/bin/bench.rs`. The
+  existing cancel integration test now asserts the payload equals the path the file was
+  actually left at, so a payload that lied would fail.
+- **The quieter bug.** The dispatch thread reports a terminal phase on every path out of its
+  body, including through `catch_unwind`, but a death *outside* that region does not:
+  `queue.finish()`, `finalise_sync()`, the rename. `try_recv()` collapses "nothing yet" and
+  "nothing ever again" into the same `None`, so the app could not tell a running export from a
+  dead one; `export_progress` stayed set, the window spun, and the one-export rule then
+  refused every later export until Nexir restarted. `ProgressReceiver::poll`
+  (`src/export/progress.rs:221`) reads the update and the disconnection in the one call,
+  because the `TryRecvError` is what separates them and it consumes an update when there is
+  one - the first shape of this code read `try_recv()` and a disconnect check apart, and that
+  is the ordering trap. `Receiver::is_disconnected` is unstable on this toolchain, which is
+  the second reason for not doing it that way. `classify_export_poll` yields
+  `Update | Abandoned | Idle`; `Abandoned` logs and sets a failure line naming the
+  `.incomplete` rule, clearing `export_progress` and the latch. `mpsc` serves buffered values
+  before reporting the disconnection, so an export that completed is never read as one that
+  died quietly; that precedence is spelled out at `classify_export_poll` and pinned from both
+  sides.
+- **Cancelled while paused, and during audio encoding.** Read, then pinned. The render loop
+  re-checks cancel *inside* `while is_paused()` (`renderer.rs:887-890` CPU, `:1045-1048` GPU),
+  which sleeps 50 ms, so a cancel issued while parked lands at the next tick instead of waiting
+  for a resume that may never come;
+  `cancelling_a_paused_export_reports_cancelled_and_names_the_staged_file` parks a real export,
+  waits to see `Paused` on the channel, then cancels it **without ever resuming**, so the pause
+  loop is the only way it can pass. Audio checks the flag in the encode callback
+  (`engine.rs:962`) and returns before the tail frame and encoder flush (`:994`), with the
+  coordinator joining the audio thread (`:366`) before `finalise_sync()` (`:381`). Granularity
+  is unchanged: one frame, one audio chunk. A thread parked inside `nvenc_reclaim_slot` or a
+  driver call is not cancellable at all, which is what the bounded exit wait is for.
+- **Verification.** `cargo fmt --all -- --check` exit 0. `cargo check --workspace --all-targets`
+  exit 0, one pre-existing warning in `examples/audio_stop_probe.rs`. `cargo test --workspace`:
+  **515 passed, 0 failed** (lib 467, `ui` 40, two bench binaries 3 and 4, `handler_as_hal_probe`
+  1). Narrower: `export::progress` 5, `export::engine::tests` 13, `ui` 40, and the two cancel
+  integration tests with `--test-threads=1`. New and GPU-free: 3 in `ui`, 2 in `progress`, 1 in
+  `export_validation`, plus extended assertions in `engine::tests` and the cancel test.
+- **`cargo clippy --workspace --all-targets` fails on this tree, and did before it: 2
+  deny-by-default errors, both outside the diff.** `clippy::never_loop` at
+  `src/export/engine.rs:887`, in a function this PR does not touch - the file's only hunks are
+  at 1221-1229 and 1403, and the loop is byte-identical on `main` - and
+  `clippy::not_unsafe_ptr_arg_deref` at `src/io/ffi/hw_accel.rs:150`, a file with 0 diff lines
+  here. Clippy 1.98 also lists pre-existing style warnings across the audio and export modules.
+  Left alone: fixing an audio decode loop and an FFI signature is unrelated work, and CI
+  (`Format, build, GPU-free tests`) does not run clippy.
+- **Tooling note, from a mistake made while writing this.** `Add-Content` on Windows PowerShell
+  appended this checkpoint as bytes that left the file invalid UTF-8, so it was restored from
+  `HEAD` and written with the editor tool instead. Worth remembering for any future log append
+  in this repository: append documentation through an editor, not `Add-Content` or `>>`.
+- **Not observed, owed by the owner.** All of it: Cancel mid-export (expect `Cancelling...`
+  held against a moving bar, then the staged path and a Close button, and nothing at the
+  requested path); a second export started after a cancel, where the refusal must not fire; a
+  cancel that arrives after the rename has committed, where the honest answer is
+  `Export complete!` because the export really did finish first; and closing the window just
+  after a cancel. The abandoned-channel branch has **no manual trigger** - it needs a dispatch
+  thread to die outside `catch_unwind` - so it is reasoned from the code and its unit tests and
+  nothing more. If a real run ever shows that line, the branch fired and the log around it is
+  worth keeping.
