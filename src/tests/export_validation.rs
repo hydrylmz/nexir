@@ -1082,7 +1082,7 @@ mod export_validation {
                 Some(update) => {
                     last = update.phase.clone();
                     match update.phase {
-                        ExportPhase::Done | ExportPhase::Cancelled | ExportPhase::Failed(_) => {
+                        ExportPhase::Done | ExportPhase::Cancelled(_) | ExportPhase::Failed(_) => {
                             return (last, backend_is_nvenc);
                         }
                         _ => {}
@@ -1125,7 +1125,7 @@ mod export_validation {
             if let Some(update) = rx.try_recv() {
                 if matches!(
                     update.phase,
-                    ExportPhase::Done | ExportPhase::Cancelled | ExportPhase::Failed(_)
+                    ExportPhase::Done | ExportPhase::Cancelled(_) | ExportPhase::Failed(_)
                 ) {
                     terminal.push(update.phase);
                     terminal_seen_at.get_or_insert_with(std::time::Instant::now);
@@ -1140,6 +1140,33 @@ mod export_validation {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("export did not complete within {timeout:?}; terminal updates: {terminal:?}");
+    }
+
+    /// Drains updates until one reports `Paused`, so a test knows the render loop really is
+    /// parked before it asks for anything else. `false` means something else happened first -
+    /// the export finished, or it never saw the pause - either of which would leave the test
+    /// proving nothing, so callers assert on it.
+    fn wait_for_pause(
+        rx: &crate::export::progress::ProgressReceiver,
+        timeout: std::time::Duration,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if let Some(update) = rx.try_recv() {
+                if update.phase == ExportPhase::Paused {
+                    return true;
+                }
+                if matches!(
+                    update.phase,
+                    ExportPhase::Done | ExportPhase::Cancelled(_) | ExportPhase::Failed(_)
+                ) {
+                    return false;
+                }
+                continue;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
     }
 
     /// Assert that the exported container describes the colour the job asked for.
@@ -1535,17 +1562,21 @@ mod export_validation {
         let rx = start_cpu_export(&harness, make_job(mp4.clone(), duration_pts));
         rx.cancel();
         let terminal = terminal_updates(&rx, std::time::Duration::from_secs(120));
-        assert_eq!(
-            terminal,
-            vec![ExportPhase::Cancelled],
-            "cancellation must emit exactly one truthful terminal phase"
-        );
+        let [ExportPhase::Cancelled(staged)] = terminal.as_slice() else {
+            panic!("cancellation must emit exactly one `Cancelled`, got {terminal:?}");
+        };
 
         // And what cancellation does on disk. The container was opened at the staging
         // name and only a success renames it, so the partial stays there: the path the
         // user asked for is left alone, which used to be true only of a failed export.
         let stem = mp4.file_stem().unwrap().to_string_lossy().into_owned();
         let partial = mp4.with_file_name(format!("{stem}.incomplete.mp4"));
+        assert_eq!(
+            staged,
+            &partial.display().to_string(),
+            "the phase must name the file it actually left, which is the only way a \
+             caller can tell the user where it is"
+        );
         assert!(
             !mp4.exists(),
             "a cancelled export left a file at the requested path: {mp4:?}"
@@ -1553,6 +1584,64 @@ mod export_validation {
         assert!(
             partial.is_file(),
             "the unfinished file of a cancelled export belongs at {partial:?}"
+        );
+
+        let _ = std::fs::remove_file(&png);
+        let _ = std::fs::remove_file(&wav);
+        let _ = std::fs::remove_file(&mp4);
+        let _ = std::fs::remove_file(&partial);
+    }
+
+    /// The render loop parks on a pause and re-checks cancel inside the park, so a cancel
+    /// asked for while the bar is frozen is not lost waiting for a resume that may never
+    /// come. Nothing in the app could pause an export before this ran, so this is the only
+    /// proof the pause loop answers a cancel at all - and it is the shape the Cancel button
+    /// takes when the export happens to be parked.
+    ///
+    /// The export is never resumed, so the only way the cancel can be observed is through
+    /// the pause loop itself.
+    #[test]
+    fn cancelling_a_paused_export_reports_cancelled_and_names_the_staged_file() {
+        init_logging();
+        let _guard = export_lock();
+        let png = scratch("pause_cancel").with_extension("png");
+        let wav = scratch("pause_cancel").with_extension("wav");
+        let mp4 = scratch("pause_cancel").with_extension("mp4");
+        write_test_pattern(&png);
+
+        // Long enough that the export cannot finish before the pause takes hold. The loop
+        // checks the flags at every frame boundary, so it parks at the first one it reaches.
+        let duration_pts = 240 * (TB.den / FPS.num);
+        write_test_tone(&wav, duration_pts, 440.0);
+        let harness = build_harness(&png, duration_pts);
+        add_audio_clip(&harness, &wav, 0, duration_pts);
+
+        let rx = start_cpu_export(&harness, make_job(mp4.clone(), duration_pts));
+        rx.pause();
+        assert!(
+            wait_for_pause(&rx, std::time::Duration::from_secs(60)),
+            "the export never reported `Paused`, so this would have tested nothing"
+        );
+
+        rx.cancel();
+        let terminal = terminal_updates(&rx, std::time::Duration::from_secs(120));
+        let [ExportPhase::Cancelled(staged)] = terminal.as_slice() else {
+            panic!(
+                "a cancel asked for while paused must end the export with `Cancelled`, \
+                 got {terminal:?}"
+            );
+        };
+
+        let stem = mp4.file_stem().unwrap().to_string_lossy().into_owned();
+        let partial = mp4.with_file_name(format!("{stem}.incomplete.mp4"));
+        assert_eq!(staged, &partial.display().to_string());
+        assert!(
+            !mp4.exists(),
+            "a cancelled export left a file at the requested path: {mp4:?}"
+        );
+        assert!(
+            partial.is_file(),
+            "a pause that is cancelled still leaves its partial, at {partial:?}"
         );
 
         let _ = std::fs::remove_file(&png);

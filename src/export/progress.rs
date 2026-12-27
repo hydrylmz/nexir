@@ -54,7 +54,7 @@ impl ExportDispatch {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProgressUpdate {
     pub frames_done: usize,
     pub total_frames: usize,
@@ -70,7 +70,14 @@ pub enum ExportPhase {
     Encoding,
     Muxing,
     Paused,
-    Cancelled,
+    /// Stopped by the user, carrying the path the unfinished file is staged at.
+    ///
+    /// The phase has to carry it because the phase is all that crosses this channel: the
+    /// staging name is derived inside the engine, and without it a caller can say only
+    /// that the export was cancelled, not where its partial is. It is also the difference
+    /// between "nothing was written" and "nothing was written *at the name you asked
+    /// for*" - the staged file is real, and the user is the one who has to delete it.
+    Cancelled(String),
     Done,
     Failed(String),
 }
@@ -194,6 +201,31 @@ impl ProgressReceiver {
         self.rx.try_recv().ok()
     }
 
+    /// One non-blocking read, and whether anything can ever arrive on this channel again.
+    ///
+    /// `try_recv` alone cannot answer the question the app has to ask: it collapses "nothing
+    /// yet" and "nothing ever again" into the same `None`, and the only thing that tells
+    /// them apart is the `TryRecvError` - which consumes an update when there is one. So
+    /// both are read here, in the one call, and cannot disagree.
+    ///
+    /// The second value turning true means no terminal phase is coming. Every sender lives
+    /// in an export thread - the coordinator owns one and clones it for the video and audio
+    /// workers - and the dispatch thread reports a terminal phase on every path out of its
+    /// body, including a caught panic. A channel that is empty *and* has lost every sender
+    /// died on a path it was not prepared for: in `queue.finish()`, in `finalise_sync()`, in
+    /// the rename. A UI watching only for a terminal phase would wait for it forever.
+    ///
+    /// An update sent before the death is delivered first: `mpsc` serves buffered values
+    /// before reporting the disconnection, so a completed export is never read as an
+    /// abandoned one.
+    pub fn poll(&self) -> (Option<ProgressUpdate>, bool) {
+        match self.rx.try_recv() {
+            Ok(update) => (Some(update), false),
+            Err(mpsc::TryRecvError::Empty) => (None, false),
+            Err(mpsc::TryRecvError::Disconnected) => (None, true),
+        }
+    }
+
     pub fn recv(&self) -> Option<ProgressUpdate> {
         self.rx.recv().ok()
     }
@@ -251,6 +283,72 @@ mod tests {
 
         control.cancel();
         assert!(control.is_cancelled());
+    }
+
+    /// The app clears a running export when a terminal phase arrives, and since the
+    /// one-export rule a leftover flag refuses every later export until Nexir restarts. So
+    /// "still running" has to be tellable apart from "no report is ever coming": the
+    /// dispatch thread reports a terminal phase on every path it planned for, including a
+    /// caught panic, and a channel that is empty *and* has lost every sender died on one it
+    /// did not plan for.
+    #[test]
+    fn a_channel_tells_an_export_in_flight_apart_from_one_that_is_not_coming_back() {
+        let (tx, rx) = progress_channel(10);
+        let worker = tx.clone();
+
+        let (update, gone) = rx.poll();
+        assert!(update.is_none(), "nothing has been reported yet");
+        assert!(
+            !gone,
+            "an export whose producers are alive must not look abandoned"
+        );
+
+        tx.report(4, ExportPhase::Encoding);
+        let (update, gone) = rx.poll();
+        assert_eq!(
+            update.map(|update| update.phase),
+            Some(ExportPhase::Encoding)
+        );
+        assert!(
+            !gone,
+            "a read that returns an update is never an abandonment"
+        );
+
+        drop(worker);
+        let (update, gone) = rx.poll();
+        assert!(
+            update.is_none() && !gone,
+            "the coordinator still holds a sender, so the export is alive"
+        );
+        drop(tx);
+        let (update, gone) = rx.poll();
+        assert!(update.is_none(), "there is nothing left to deliver");
+        assert!(
+            gone,
+            "with every sender gone nothing can ever arrive, and only this says so"
+        );
+    }
+
+    /// The ordering that keeps the last test honest: an ending sent before the thread went
+    /// is served first, so an export that completed is never reported as one that died
+    /// quietly. Only once the buffered value is taken does the channel read as abandoned.
+    #[test]
+    fn an_ending_sent_before_the_thread_went_is_still_delivered() {
+        let (tx, rx) = progress_channel(10);
+        tx.report(10, ExportPhase::Done);
+        drop(tx);
+
+        let (update, gone) = rx.poll();
+        assert_eq!(
+            update.map(|update| update.phase),
+            Some(ExportPhase::Done),
+            "the buffered ending must reach the caller"
+        );
+        assert!(!gone, "and must not be reported as an abandoned export");
+
+        let (update, gone) = rx.poll();
+        assert!(update.is_none());
+        assert!(gone, "and only now is the channel read as finished with");
     }
 
     /// Both exit paths in the app now wait for a running export, and they promise

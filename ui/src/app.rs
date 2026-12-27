@@ -157,6 +157,14 @@ pub struct NexirApp {
     export_progress: Option<ProgressReceiver>,
     export_status: Option<String>,
     export_progress_pct: f32,
+    /// The user has asked to cancel and the export has not reported an ending yet.
+    ///
+    /// A latch, not a request: set by one click on Cancel, cleared when a terminal phase
+    /// arrives. While it is set the window keeps saying `Cancelling...` and takes the
+    /// button away, because the per-frame updates that go on arriving while the workers
+    /// drain would otherwise turn the line back into a percentage and read as a cancel
+    /// that did nothing.
+    export_cancelling: bool,
     export_settings_open: bool,
     export_pending_path: Option<PathBuf>,
     export_settings: ExportSettings,
@@ -447,6 +455,7 @@ impl NexirApp {
             export_progress: None,
             export_status: None,
             export_progress_pct: 0.0,
+            export_cancelling: false,
             export_settings_open: false,
             export_pending_path: None,
             export_settings: ExportSettings::default(),
@@ -1100,35 +1109,56 @@ impl NexirApp {
         }
 
         // ── Export progress polling ──────────────────────────────────────────
-        if let Some(ref progress_rx) = self.export_progress
-            && let Some(update) = progress_rx.try_recv()
-        {
-            let pct = if update.total_frames > 0 {
-                update.frames_done as f64 / update.total_frames as f64 * 100.0
-            } else {
-                0.0
-            };
-            self.export_progress_pct = (pct / 100.0) as f32;
-            self.export_status = Some(format!(
-                "Export: {:.0}% ({} / {} frames, {:.1} fps)",
-                pct, update.frames_done, update.total_frames, update.fps
-            ));
-            if let Some((terminal, message)) = export_terminal_status(&update.phase) {
-                // Every terminal phase ends the running export. Leaving the receiver
-                // set on any of them would keep the progress window spinning with no
-                // Close button, and would make `export_in_progress` refuse every
-                // export after it until Nexir was restarted.
-                self.export_progress = None;
-                if terminal == ExportTerminal::Done {
-                    self.export_progress_pct = 1.0;
+        let poll = self
+            .export_progress
+            .as_ref()
+            .map_or(ExportPoll::Idle, |progress_rx| {
+                let (update, gone) = progress_rx.poll();
+                classify_export_poll(update, gone)
+            });
+        match poll {
+            ExportPoll::Update(update) => {
+                let pct = if update.total_frames > 0 {
+                    update.frames_done as f64 / update.total_frames as f64 * 100.0
+                } else {
+                    0.0
+                };
+                self.export_progress_pct = (pct / 100.0) as f32;
+                if let Some((terminal, message)) = export_terminal_status(&update.phase) {
+                    // Every terminal phase ends the running export. Leaving the receiver
+                    // set on any of them would keep the progress window spinning with no
+                    // Close button, and would make `export_in_progress` refuse every
+                    // export after it until Nexir was restarted.
+                    self.export_progress = None;
+                    self.export_cancelling = false;
+                    if terminal == ExportTerminal::Done {
+                        self.export_progress_pct = 1.0;
+                    }
+                    self.export_status = Some(message);
+                } else if let Some(line) =
+                    export_progress_line(self.export_cancelling, pct, &update)
+                {
+                    self.export_status = Some(line);
                 }
+            }
+            // The thread that produced these updates is gone and never said how the export
+            // ended. Nothing else will ever clear `export_progress`, so this is the only
+            // place that can.
+            ExportPoll::Abandoned => {
+                let message = export_abandoned_message();
+                log::error!("[export] {message}");
+                self.export_progress = None;
+                self.export_cancelling = false;
                 self.export_status = Some(message);
             }
+            ExportPoll::Idle => {}
         }
 
         // ── Export progress UI ───────────────────────────────────────────────
         if let Some(ref status) = self.export_status.clone() {
             let is_active = self.export_progress.is_some();
+            let cancelling = self.export_cancelling;
+            let mut cancel_requested = false;
             egui::Window::new("Export")
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .collapsible(false)
@@ -1137,10 +1167,31 @@ impl NexirApp {
                     ui.label(status);
                     if is_active {
                         ui.add(egui::ProgressBar::new(self.export_progress_pct).show_percentage());
+                        // One click is the whole request: the flag is cleared by the export
+                        // reporting an ending, so a second click would only ask twice and
+                        // the greyed button is what says so.
+                        ui.add_enabled_ui(!cancelling, |ui| {
+                            let label = if cancelling {
+                                "Cancelling..."
+                            } else {
+                                "Cancel"
+                            };
+                            if ui.button(label).clicked() {
+                                cancel_requested = true;
+                            }
+                        });
                     } else if ui.button("Close").clicked() {
                         self.export_status = None;
                     }
                 });
+            if cancel_requested {
+                if let Some(progress) = self.export_progress.as_ref() {
+                    progress.cancel();
+                }
+                self.export_cancelling = true;
+                self.export_status = Some(export_cancelling_message());
+                log::info!("[export] the user asked to cancel; waiting for the terminal phase");
+            }
         }
         // ── Export settings panel ────────────────────────────────────────────
         if self.export_settings_open
@@ -2126,6 +2177,8 @@ impl NexirApp {
         match engine.start(Arc::clone(&self.shaders), Arc::clone(&self.compute_cache)) {
             Ok(rx) => {
                 self.export_progress = Some(rx);
+                // A fresh job is not a job someone has stopped.
+                self.export_cancelling = false;
                 self.export_status = Some("Export started...".to_string());
             }
             Err(e) => {
@@ -2542,9 +2595,12 @@ enum ExportTerminal {
 fn export_terminal_status(phase: &ExportPhase) -> Option<(ExportTerminal, String)> {
     match phase {
         ExportPhase::Done => Some((ExportTerminal::Done, "Export complete!".to_string())),
-        ExportPhase::Cancelled => Some((
+        ExportPhase::Cancelled(staged) => Some((
             ExportTerminal::Cancelled,
-            "Export cancelled. The unfinished file stays under the .incomplete name.".to_string(),
+            // The engine hands the staged path over for exactly this line: the file is
+            // real, it is not at the name the user chose, and they are the ones who will
+            // want to find it.
+            format!("Export cancelled. The unfinished file is at {staged}."),
         )),
         ExportPhase::Failed(error) => {
             Some((ExportTerminal::Failed, format!("Export failed: {error}")))
@@ -2553,10 +2609,100 @@ fn export_terminal_status(phase: &ExportPhase) -> Option<(ExportTerminal, String
     }
 }
 
+/// The line while a cancel is on its way, and the only thing allowed to replace it is the
+/// terminal phase that ends the export.
+fn export_cancelling_message() -> String {
+    "Cancelling... The export is finishing the frame it is on.".to_string()
+}
+
+/// The line for an export whose thread vanished without reporting an ending.
+///
+/// The dispatch thread reports a terminal phase on every path it planned for, including a
+/// caught panic, so this is the unplanned remainder: a death in `queue.finish()`, in
+/// `finalise_sync()`, in the rename. It reads as a failure because that is what it is, and
+/// it names the staging rule because the user's next question is where the file is.
+fn export_abandoned_message() -> String {
+    "Export failed: the export thread stopped without reporting an ending. The file you \
+     asked for was not written; an unfinished file may remain under the .incomplete name \
+     next to it."
+        .to_string()
+}
+
+/// What one poll of the export channel means.
+#[derive(Debug, PartialEq)]
+enum ExportPoll {
+    /// An update, terminal or not.
+    Update(nexir::export::progress::ProgressUpdate),
+    /// No update, and no producer left to send one.
+    Abandoned,
+    /// Nothing this frame; the export is still running.
+    Idle,
+}
+
+/// The one ordering rule here: an update in hand outranks the channel going away.
+///
+/// [`ProgressReceiver::poll`] reads both in the one call and never returns them together -
+/// a buffered ending is served before the disconnection is reported - so this precedence is
+/// not reachable through it. It stays spelled out because reading them apart (`try_recv`
+/// plus a disconnect check, the first shape of this code) is what invites a future edit,
+/// and the answer must be the same either way: an export that finished is `Done`, not a
+/// thread that died quietly.
+fn classify_export_poll(
+    received: Option<nexir::export::progress::ProgressUpdate>,
+    producer_gone: bool,
+) -> ExportPoll {
+    match received {
+        Some(update) => ExportPoll::Update(update),
+        None if producer_gone => ExportPoll::Abandoned,
+        None => ExportPoll::Idle,
+    }
+}
+
+/// The progress line for a non-terminal update, or `None` to leave the window's line alone.
+///
+/// The `None` is the point: after a click the window says `Cancelling...`, and the updates
+/// that keep arriving while the renderer finishes its frame and the encoder workers drain
+/// must not turn that back into a percentage. The bar still moves - that is the export
+/// winding down, and it is the only sign left that the process is not stuck.
+fn export_progress_line(
+    cancelling: bool,
+    pct: f64,
+    update: &nexir::export::progress::ProgressUpdate,
+) -> Option<String> {
+    (!cancelling).then(|| {
+        format!(
+            "Export: {:.0}% ({} / {} frames, {:.1} fps)",
+            pct, update.frames_done, update.total_frames, update.fps
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ExportTerminal, export_in_progress, export_terminal_status};
+    use super::{
+        ExportPoll, ExportTerminal, classify_export_poll, export_abandoned_message,
+        export_cancelling_message, export_in_progress, export_progress_line,
+        export_terminal_status,
+    };
     use nexir::export::progress::ExportPhase;
+
+    /// A frame the way the channel delivers one, so the line-building rules can be tested
+    /// with no window, no device and no export thread.
+    fn progress_update(
+        frames_done: usize,
+        total_frames: usize,
+        fps: f64,
+        phase: ExportPhase,
+    ) -> nexir::export::progress::ProgressUpdate {
+        nexir::export::progress::ProgressUpdate {
+            frames_done,
+            total_frames,
+            elapsed: std::time::Duration::from_secs(2),
+            eta: None,
+            fps,
+            phase,
+        }
+    }
 
     /// Refusing is only half of it; the user has to be told which of the two happened.
     #[test]
@@ -2579,7 +2725,7 @@ mod tests {
     fn every_terminal_phase_ends_the_running_export() {
         for phase in [
             ExportPhase::Done,
-            ExportPhase::Cancelled,
+            ExportPhase::Cancelled("C:\\Videos\\movie.incomplete.mp4".to_string()),
             ExportPhase::Failed("muxer finalise failed".to_string()),
         ] {
             let (terminal, message) = export_terminal_status(&phase)
@@ -2601,7 +2747,9 @@ mod tests {
     /// not at the requested path.
     #[test]
     fn a_cancelled_export_is_not_reported_as_a_complete_one() {
-        let (terminal, message) = export_terminal_status(&ExportPhase::Cancelled).unwrap();
+        let staged = "C:\\Videos\\movie.incomplete.mp4";
+        let (terminal, message) =
+            export_terminal_status(&ExportPhase::Cancelled(staged.to_string())).unwrap();
         assert_eq!(terminal, ExportTerminal::Cancelled);
         assert!(message.to_lowercase().contains("cancelled"), "{message}");
         assert!(
@@ -2609,8 +2757,12 @@ mod tests {
             "only a committed file may use the Done line: {message}"
         );
         assert!(
-            message.contains(".incomplete"),
-            "and it should say where the partial is: {message}"
+            message.contains(staged),
+            "the line has to name the file the user now has to find: {message}"
+        );
+        assert!(
+            !message.contains("movie.mp4"),
+            "and must not imply anything was written at the requested name: {message}"
         );
     }
 
@@ -2641,5 +2793,82 @@ mod tests {
                 "{phase:?} must not end the export"
             );
         }
+    }
+
+    /// A cancel is something the user can only believe if the window goes on saying it.
+    /// The export keeps reporting frames while the renderer finishes the one in flight and
+    /// the encoder workers drain, and any of those turning the line back into a percentage
+    /// reads as a Cancel that did nothing.
+    #[test]
+    fn a_cancel_in_flight_is_not_overwritten_by_the_updates_that_keep_arriving() {
+        let update = progress_update(60, 120, 24.0, ExportPhase::Encoding);
+        let idle_line = export_progress_line(false, 50.0, &update)
+            .expect("with nothing being cancelled, an update owns the line");
+        assert!(idle_line.contains("50%"), "{idle_line}");
+        assert!(idle_line.contains("24.0 fps"), "{idle_line}");
+
+        assert_eq!(
+            export_progress_line(true, 55.0, &update),
+            None,
+            "once Cancel is clicked the line belongs to the cancel, not to the frame count"
+        );
+        assert!(
+            export_cancelling_message()
+                .to_lowercase()
+                .starts_with("cancelling"),
+            "and the line it holds must say so"
+        );
+    }
+
+    /// The other way an export can end without saying so: its thread dies somewhere it was
+    /// not prepared for - outside its own `catch_unwind`, in the muxer close or the rename -
+    /// and no terminal phase is ever sent. Nobody else would ever clear `export_progress`,
+    /// which since the one-export rule means every later export is refused until Nexir is
+    /// restarted.
+    #[test]
+    fn an_export_that_stops_reporting_is_read_as_a_failure_not_as_still_running() {
+        assert_eq!(
+            classify_export_poll(None, false),
+            ExportPoll::Idle,
+            "an empty channel with producers alive is an export that is still working"
+        );
+        assert_eq!(
+            classify_export_poll(None, true),
+            ExportPoll::Abandoned,
+            "an empty channel with no producer left can never receive an ending"
+        );
+
+        let message = export_abandoned_message();
+        assert!(
+            message.starts_with("Export failed"),
+            "it has to read as a failure, not as a stall: {message}"
+        );
+        assert!(
+            message.contains(".incomplete"),
+            "and say where an unfinished file would be: {message}"
+        );
+        assert!(
+            !message.contains("Export complete"),
+            "whatever else it says: {message}"
+        );
+    }
+
+    /// An export that finished must be read as finished, not as a thread that died quietly.
+    /// `ProgressReceiver::poll` would not hand back an update *and* a disconnection - it
+    /// serves the buffered ending first - but that precedence is the contract, and it is
+    /// what a future edit splitting the two reads would have to keep.
+    #[test]
+    fn an_ending_that_was_already_sent_outranks_the_channel_going_away() {
+        let done = progress_update(120, 120, 30.0, ExportPhase::Done);
+        let poll = classify_export_poll(Some(done.clone()), true);
+        assert_eq!(poll, ExportPoll::Update(done));
+        let ExportPoll::Update(update) = poll else {
+            panic!("an ending that was sent is an update, whatever the channel looks like now");
+        };
+        assert_eq!(
+            export_terminal_status(&update.phase).map(|(terminal, _)| terminal),
+            Some(ExportTerminal::Done),
+            "and it still ends the export the normal way"
+        );
     }
 }
