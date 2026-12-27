@@ -124,7 +124,17 @@ unsafe extern "C" {
 /// software while the caller believes hardware is active; `emit_frame` then
 /// calls `av_hwframe_transfer_data` on a system-memory frame, gets EINVAL and
 /// drops every frame.
-pub fn probe_hardware_device(
+///
+/// # Safety
+///
+/// `codec` must point at a live, initialised `AVCodec` - the kind `avcodec_find_decoder`
+/// returns - for as long as the call runs. The first step below hands it to
+/// `avcodec_supports_hw_device`, which walks the codec's `hw_config` list, so a null or
+/// dangling pointer is undefined behaviour before this function can decide anything about
+/// it. Being `unsafe fn` is what makes that a stated precondition instead of a hope: as a
+/// safe function it would have been callable with `std::ptr::null()`, a value any caller can
+/// produce, and no check inside could have caught a dangling pointer.
+pub unsafe fn probe_hardware_device(
     codec: *const super::avcodec::AVCodec,
 ) -> Result<Option<(HwDeviceType, *mut AVBufferRef)>, HwAccelError> {
     use super::avcodec::avcodec_supports_hw_device;
