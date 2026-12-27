@@ -150,7 +150,9 @@ impl Decoder {
         // Step 4 — Probe and attach hardware device (best-effort; falls back to SW)
         // Skip for audio decoders — hardware video acceleration doesn't apply to audio.
         let hw_type = if enable_hw {
-            match probe_hardware_device(codec) {
+            // SAFETY: `codec` is the result of `avcodec_find_decoder`, checked non-null
+            // above, and stays alive for the whole of this function.
+            match unsafe { probe_hardware_device(codec) } {
                 Ok(Some((hw_type, hw_ctx))) => {
                     unsafe {
                         avcodec_set_hw_device_ctx(ctx, hw_ctx);

@@ -53,9 +53,10 @@ mod hw_decode_negotiation {
                 );
                 continue;
             }
-            if let Some((hw, mut ctx)) =
-                probe_hardware_device(decoder).expect("probe_hardware_device must not fail")
-            {
+            // SAFETY: `decoder` comes from `avcodec_find_decoder` and the null case skipped
+            // the iteration above, so it is a live `AVCodec`.
+            let probed = unsafe { probe_hardware_device(decoder) };
+            if let Some((hw, mut ctx)) = probed.expect("probe_hardware_device must not fail") {
                 assert_ne!(
                     hw,
                     HwDeviceType::None,

@@ -884,11 +884,12 @@ impl ExportEngine {
                         path.display()
                     ));
                 }
-                loop {
-                    match receive_frames(&mut samples_decoded)? {
-                        ReceiveState::NeedInput | ReceiveState::Eof | ReceiveState::Full => break,
-                    }
-                }
+                // One call, not a loop. `receive_frames` already drains the decoder
+                // internally until it wants input, and every `ReceiveState` variant ends
+                // this drain step - `NeedInput` included, because after the flush packet
+                // there is no more input to give. The `loop` that used to wrap this ran
+                // exactly one iteration; the call and its `?` are what matter.
+                receive_frames(&mut samples_decoded)?;
             }
 
             drop(receive_frames);
