@@ -4304,7 +4304,7 @@ fn run_export_class(
                 }
                 match update.phase {
                     ExportPhase::Done => break ExportPhase::Done,
-                    ExportPhase::Cancelled | ExportPhase::Failed(_) => break last.clone(),
+                    ExportPhase::Cancelled(_) | ExportPhase::Failed(_) => break last.clone(),
                     _ => {}
                 }
             }

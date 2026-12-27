@@ -1218,10 +1218,15 @@ fn terminal_phase(
         );
     }
     if cancelled {
-        // `Cancelled` carries no message, so the log is the only place the staging
-        // name can be named.
+        // The staged path travels with the phase: the staging name is derived here, so a
+        // caller that only holds the phase could not otherwise say where the partial is.
+        // It is not deleted - the same rule a failure follows - because the frames that
+        // were encoded are the user's work until they say otherwise.
         log::warn!("[export] cancelled; the unfinished file stays at {staging:?}");
-        return (frames_done, ExportPhase::Cancelled);
+        return (
+            frames_done,
+            ExportPhase::Cancelled(staging.display().to_string()),
+        );
     }
     if let Some(reason) = device_loss {
         let message = format!(
@@ -1395,7 +1400,18 @@ mod tests {
 
         let (frames, phase) = terminal_phase(None, true, None, 33, 120, &staging, &output);
 
-        assert_eq!(phase, ExportPhase::Cancelled);
+        let ExportPhase::Cancelled(staged) = &phase else {
+            panic!("a cancelled export must report `Cancelled`, not {phase:?}");
+        };
+        assert_eq!(
+            staged,
+            &staging.display().to_string(),
+            "`Cancelled` is the only place the staging name reaches a caller"
+        );
+        assert!(
+            staged.contains(".incomplete"),
+            "the path it carries must be the staged one, not the requested one: {staged}"
+        );
         assert_eq!(frames, 33, "a cancel reports the frames actually rendered");
         assert!(
             !output.exists(),
