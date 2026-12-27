@@ -17,6 +17,7 @@ pub mod layout;
 #[cfg(test)]
 mod media_pool_tests;
 mod self_update;
+mod session_log;
 mod waveform;
 
 struct SimpleFileLogger {
@@ -62,22 +63,30 @@ impl log::Log for SimpleFileLogger {
 }
 
 fn main() {
+    // Both log files are moved aside before this launch can write over them, so the
+    // session before this one is still readable afterwards. Order matters: preserve,
+    // then open with truncate. Why: ui/src/session_log.rs.
+    let log_dir = session_log::log_dir();
+    let preserved: Vec<session_log::Preserved> = match &log_dir {
+        Some(dir) => [session_log::LOG_NAME, session_log::CRASH_LOG_NAME]
+            .iter()
+            .map(|name| session_log::preserve(&dir.join(name)))
+            .collect(),
+        None => Vec::new(),
+    };
+
     // Setup crash logging and standard logging to a file
-    let log_file = if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(dir) = exe_path.parent() {
-            let log_path = dir.join("nexir_log.txt");
+    let log_file = log_dir
+        .as_ref()
+        .map(|dir| dir.join(session_log::LOG_NAME))
+        .and_then(|log_path| {
             std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .open(log_path)
                 .ok()
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+        });
 
     // Initialize the logger
     let logger = SimpleFileLogger {
@@ -117,15 +126,18 @@ fn main() {
 
         eprint!("{}", log_content);
 
-        if let Ok(exe_path) = std::env::current_exe()
-            && let Some(dir) = exe_path.parent()
-        {
-            let log_path = dir.join("nexir_crash.log");
+        if let Some(dir) = session_log::log_dir() {
+            let log_path = dir.join(session_log::CRASH_LOG_NAME);
             let _ = std::fs::write(log_path, log_content);
         }
     }));
 
     info!("Starting Nexir UI");
+
+    // Where the previous session went, said in the only log this session writes to.
+    for line in preserved.iter().filter_map(session_log::Preserved::line) {
+        info!("{line}");
+    }
 
     let event_loop = EventLoop::new().unwrap();
     let window = Arc::new(
