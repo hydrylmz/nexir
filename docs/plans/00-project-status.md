@@ -1622,6 +1622,20 @@ carried as resolved.
   per-test names, durations, log excerpts or timings were supplied for any of them, so none
   are written down here. In particular nothing here says how long closing the window took
   or what its log said.
+- **Correction to the entry above, recorded 2026-12-27.** `cargo clippy` appears there as
+  reported passing, and it cannot have been passing: `cargo clippy --workspace --all-targets`
+  exits non-zero on the very tree that entry describes, with two deny-by-default errors -
+  `clippy::never_loop` in `src/export/engine.rs` (849 when the v0.1.4 checkpoint named it, 887
+  by then) and `clippy::not_unsafe_ptr_arg_deref` at `src/io/ffi/hw_accel.rs:150`. Those two
+  lints are the same two that checkpoint listed as pre-existing, so this file held both "clippy
+  still fails on these two" and "clippy passed" about one command. Only one of them describes
+  `cargo clippy --workspace --all-targets`. Which invocation produced the report is not
+  recoverable from what was supplied - a narrower target, or a warning list read as a clean
+  exit, would both explain it - so nothing is asserted about it here. The reported line is left
+  exactly as reported; the conflict is answered by this note rather than by editing the report.
+  Consequence going forward: both errors are fixed in the final checkpoint of this file, and a
+  clippy pass may only be recorded as "`cargo clippy --workspace --all-targets` exit 0", the
+  form used there.
 - **What is still not exercised.** A forced device loss **during an export** has never been
   observed: the two dxcap runs PR #19 asked for - dialog left open, and OK clicked
   immediately - were not reported, so the 3 s budget, the `Failed`-instead-of-`Done` report
@@ -1734,3 +1748,62 @@ ask for it.
   thread to die outside `catch_unwind` - so it is reasoned from the code and its unit tests and
   nothing more. If a real run ever shows that line, the branch fired and the log around it is
   worth keeping.
+
+## Checkpoint - 2026-12-27 (`cargo clippy --workspace --all-targets` exits 0, which as far as this file records has never been true)
+
+PR #22, `fix/clippy-deny-level-errors`. Two deny-by-default lints had been carried since before
+v0.1.4, named in this file twice and fixed nowhere. Until they were fixed, `cargo clippy` was not
+a command whose result meant anything, which is what let one entry record it as passing (see the
+correction above).
+
+- **`clippy::never_loop`, `src/export/engine.rs:887`.** The audio decoder drain that runs after
+  the flush packet wrapped `receive_frames` in a `loop`, and every `ReceiveState` variant broke
+  out of it on the first pass, so the loop had never run twice. The closure it calls already
+  loops internally (`engine.rs:751`) until the codec returns `AVERROR_EAGAIN` or `AVERROR_EOF` or
+  the clip's sample budget is met, so a second iteration could not have drained anything further
+  even in principle. Replaced by the single call with its `?`, which is the same execution: one
+  call, error propagated, state discarded. No `#[allow]` - the lint was describing dead
+  structure, so the structure is what went.
+- **`clippy::not_unsafe_ptr_arg_deref`, `src/io/ffi/hw_accel.rs:150`.** `probe_hardware_device`
+  took `*const AVCodec` and was a **safe** function, and its first step hands that pointer to
+  `avcodec_supports_hw_device`, whose shim body calls `avcodec_get_hw_config(codec, i)` in a loop
+  (`src/shim.c:54`). So `probe_hardware_device(std::ptr::null())` was callable from safe code and
+  was undefined behaviour inside FFmpeg - exactly the shape this lint exists for, and the reason
+  silencing it was not an option: an `#[allow]` keeps the hole and hides the report. It is now
+  `pub unsafe fn` with the precondition in a `# Safety` section (a live, initialised `AVCodec`,
+  the kind `avcodec_find_decoder` returns, alive for the duration), and the two callers carry
+  `// SAFETY:` notes naming what proves them: `src/io/decoder.rs:153`, where the same function
+  null-checked the pointer at its top, and `src/tests/hw_decode_negotiation.rs`, where the null
+  case skips the iteration. The inner `unsafe` blocks were kept and are not flagged on this
+  toolchain (edition 2021); the function body below the doc comment is otherwise unchanged.
+- **Before and after, same machine, same command.** Parent head `c4b0aa5`: **exit 101**, 2 errors,
+  `nexir (lib)` 19 warnings, `nexir (lib test)` 41. This head: **exit 0**, 0 errors, the same 19
+  and 41. No warning appeared or changed count, including no `unused_unsafe` from the new
+  `unsafe fn`.
+- **Warnings that become visible are not warnings that were added.** The lib failed to compile
+  under clippy, the run aborted (`build failed, waiting for other jobs to finish...`), and the
+  measured parent run produced no warning line for `ui`, the examples or `bench` at all: this
+  command had not reached them. It reaches them now, and they report: `ui` 5 distinct warnings
+  (`collapsible_if` at `app.rs:1514`, `inspector.rs:1856`, `media_pool.rs:369`, `timeline.rs:691`,
+  and `items_after_test_module` in `inspector.rs`), `examples/audio_stop_probe.rs` 2,
+  `examples/g3_drain_probe.rs` 2, `src/bin/bench.rs` 1 (`too_many_arguments` at 5823). Left
+  alone: they are warn-level, they are not this PR's subject, and folding eight style fixes in
+  would hide a change that is two lines of contract.
+- **Verification.** `cargo fmt --all -- --check` exit 0; `cargo clippy --workspace --all-targets`
+  exit 0; `cargo test --workspace` **515 passed, 0 failed** (lib 467, `ui` 40, bench binaries 3
+  and 4, `handler_as_hal_probe` 1). Named, because they are what cover the drain line: the 15
+  `export_validation` tests with `--test-threads=1`, among them
+  `ffmpeg_audio_export_matches_direct_master_chain`,
+  `external_audio_is_muxed_at_its_timeline_duration` and
+  `overlapping_audio_clips_share_one_timeline_program`, which compare PCM and would fail if the
+  drain stopped producing samples; and `probed_device_is_always_one_the_codec_advertises`, which
+  covers the changed signature without a GPU.
+- **Hardware correction to what this file keeps saying.** On the machine these runs were made on,
+  the NVENC tests do **not** skip: `nvenc_export_matches_pattern` printed `gpu export: 10
+  packet(s)` and `worst channel delta 1/255`, and the test asserts `was_nvenc` before its pixel
+  checks, so a silent FFmpeg fallback fails it. CUDA interop and NVENC are live here, and the
+  zero-copy path was part of the 515. Earlier checkpoints that said the GPU path was not
+  exercised describe their own machines and runs; this one is not making that statement.
+- **Not run.** Nothing in the behaviour-claim rests on an unrun test: both changed lines are hit
+  by the suite above. What remains unobserved is the same list PR #21 owed - the manual Export
+  window steps - which this PR does not touch.
