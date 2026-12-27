@@ -1541,9 +1541,24 @@ mod export_validation {
             "cancellation must emit exactly one truthful terminal phase"
         );
 
+        // And what cancellation does on disk. The container was opened at the staging
+        // name and only a success renames it, so the partial stays there: the path the
+        // user asked for is left alone, which used to be true only of a failed export.
+        let stem = mp4.file_stem().unwrap().to_string_lossy().into_owned();
+        let partial = mp4.with_file_name(format!("{stem}.incomplete.mp4"));
+        assert!(
+            !mp4.exists(),
+            "a cancelled export left a file at the requested path: {mp4:?}"
+        );
+        assert!(
+            partial.is_file(),
+            "the unfinished file of a cancelled export belongs at {partial:?}"
+        );
+
         let _ = std::fs::remove_file(&png);
         let _ = std::fs::remove_file(&wav);
         let _ = std::fs::remove_file(&mp4);
+        let _ = std::fs::remove_file(&partial);
     }
 
     #[test]
@@ -1577,9 +1592,9 @@ mod export_validation {
         }
 
         // The muxer is finalised even for a failed export, so the only reason this
-        // is safe to assert is that a FAILED export is moved to
-        // `<name>.incomplete.mp4` instead of staying at the path the user asked for.
-        // A truncated H.264 file plays, so by eye it looks like it worked.
+        // is safe to assert is that an export is written at `<name>.incomplete.mp4`
+        // in the first place and renamed onto the requested path only on success. A
+        // truncated H.264 file plays, so by eye it looks like it worked.
         let stem = mp4
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())

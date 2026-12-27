@@ -4,6 +4,7 @@ use crate::export::video_encoder::VideoEncoderBackend;
 use crate::io::ffi::avformat::{avformat_get_stream, avstream_get_time_base, AVFormatContext};
 use crate::io::ffi::avutil::{av_packet_set_stream_index, AVPacket, AVRational};
 use std::ffi::CString;
+use std::path::Path;
 use std::sync::Mutex;
 
 pub struct Muxer {
@@ -25,8 +26,17 @@ unsafe impl Send for Muxer {}
 unsafe impl Sync for Muxer {}
 
 impl Muxer {
+    /// Open the container for writing at `output`.
+    ///
+    /// The path is a parameter rather than `job.output_path` because an export is
+    /// not written where the user asked for it until it is finished: the engine
+    /// stages it at `<stem>.incomplete<ext>` and renames it only after the trailer
+    /// was written, so a killed, crashed or device-lost process never leaves a new
+    /// file at the requested path. See
+    /// [`crate::export::engine::ExportEngine::start`].
     pub fn open(
         job: &ExportJob,
+        output: &Path,
         video_encoder: &VideoEncoderBackend,
         audio_encoder: &crate::export::audio_encoder::AudioMuxEncoder,
         video_tb: AVRational,
@@ -35,7 +45,7 @@ impl Muxer {
         unsafe {
             let mut ctx: *mut AVFormatContext = std::ptr::null_mut();
             let format_name = CString::new(job.container.format_name()).unwrap();
-            let output_path = CString::new(job.output_path.to_str().unwrap()).unwrap();
+            let output_path = CString::new(output.to_str().unwrap()).unwrap();
 
             let ret = avformat_alloc_output_context2(
                 &mut ctx,

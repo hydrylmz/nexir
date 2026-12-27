@@ -2166,6 +2166,35 @@ impl NexirApp {
         }
     }
 
+    /// Ask a running export to stop, and give its dispatch thread bounded time to
+    /// finish, on the way out of the process.
+    ///
+    /// Both exit paths end the event loop immediately, and the export thread is the
+    /// only thing that closes the container and moves the staged file onto the name
+    /// the user asked for. Without this the process can end in the middle of that:
+    /// a truncated file left under the staging name, or no report at all.
+    ///
+    /// The wait is bounded because a driver wedged mid-submission must not be able
+    /// to hang closing the window; a timeout is logged and the exit continues.
+    /// Cancelling is what makes the wait short in the normal case - the renderer
+    /// checks the flag every frame and again inside the pause loop, and the encoder
+    /// worker is released by `queue.finish()` whatever the render loop returned.
+    pub fn stop_export_for_exit(&mut self, limit: std::time::Duration) {
+        let Some(progress) = self.export_progress.as_mut() else {
+            return;
+        };
+        log::info!("[export] the session is ending during an export: cancelling and waiting");
+        progress.cancel();
+        if progress.wait_for_dispatch(limit) {
+            log::info!("[export] the export thread finished before the process exited");
+        } else {
+            log::error!(
+                "[export] the export thread was still running after {:?}; exiting anyway",
+                limit
+            );
+        }
+    }
+
     pub fn render(
         &mut self,
         device: &GpuDevice,

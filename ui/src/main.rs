@@ -1,9 +1,31 @@
 use log::info;
 use nexir::render::device::GpuDevice;
 use std::sync::Arc;
+use std::time::Duration;
 use winit::event::{Event, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
 use winit::window::WindowBuilder;
+
+/// How long the ordinary exit path waits for a running export to close its file.
+///
+/// Long enough for a healthy export to reach its next frame boundary, stop, drain
+/// the encoder and rename the staged file. Bounded because the point of waiting is
+/// not to hang the app: a driver wedged mid-submission can leave a thread that
+/// never returns, and that must not be able to prevent closing the window.
+const EXPORT_EXIT_WAIT: Duration = Duration::from_secs(15);
+
+/// The same wait after the graphics device has already gone.
+///
+/// Shorter on purpose. With a live device fifteen seconds costs nothing, because a
+/// cancelled export answers at its next frame boundary; with a dead one the export
+/// thread may be parked in a driver call that only completes when the process dies,
+/// and fifteen seconds is then fifteen seconds of a frozen window the user cannot
+/// close. A render loop that is not parked in the driver panics on its next
+/// submission within a frame, so a few seconds covers the cases worth waiting for -
+/// and a thread that is parked will not answer fifteen seconds either. This budget
+/// is a judgement, not a measurement; no device loss has been forced during an
+/// export yet.
+const EXPORT_LOSS_EXIT_WAIT: Duration = Duration::from_secs(3);
 
 mod app;
 mod audio_mixer;
@@ -174,7 +196,12 @@ fn main() {
                     }
 
                     match event {
-                        WindowEvent::CloseRequested => elwt.exit(),
+                        WindowEvent::CloseRequested => {
+                            // An export that is still running owns the file it is
+                            // writing, so it gets asked to stop before the loop ends.
+                            app_state.stop_export_for_exit(EXPORT_EXIT_WAIT);
+                            elwt.exit();
+                        }
                         WindowEvent::Resized(physical_size) => {
                             if physical_size.width > 0 && physical_size.height > 0 {
                                 device.configure_surface(
@@ -198,6 +225,10 @@ fn main() {
                             );
                             if outcome.is_fatal() {
                                 app_state.on_gpu_fatal(&outcome);
+                                // The export shares this device, so it is dying too.
+                                // Give it a short, bounded chance to close its file
+                                // before the process goes; see EXPORT_LOSS_EXIT_WAIT.
+                                app_state.stop_export_for_exit(EXPORT_LOSS_EXIT_WAIT);
                                 elwt.exit();
                             }
                         }

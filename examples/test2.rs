@@ -33,7 +33,14 @@ fn main() {
     let enc_audio_tb = AVRational { num: 1, den: 48000 };
 
     println!("Opening muxer...");
-    match Muxer::open(&job, &video_enc, &audio_enc, enc_video_tb, enc_audio_tb) {
+    match Muxer::open(
+        &job,
+        &job.output_path,
+        &video_enc,
+        &audio_enc,
+        enc_video_tb,
+        enc_audio_tb,
+    ) {
         Ok(_) => println!("Muxer opened successfully"),
         Err(e) => println!("Muxer open failed: {:?}", e),
     }

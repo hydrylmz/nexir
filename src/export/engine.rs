@@ -4,7 +4,9 @@ use crate::export::audio_encoder::AudioMuxEncoder;
 use crate::export::job::ExportJob;
 use crate::export::muxer::Muxer;
 use crate::export::partitioner::SegmentPartitioner;
-use crate::export::progress::{progress_channel, ExportPhase, ProgressReceiver, ProgressSender};
+use crate::export::progress::{
+    progress_channel, ExportDispatch, ExportPhase, ProgressReceiver, ProgressSender,
+};
 use crate::export::queue::{EncoderQueue, QueueItem};
 use crate::export::renderer::ExportRenderer;
 use crate::export::video_encoder::{VideoEncoder, VideoEncoderBackend};
@@ -103,7 +105,7 @@ impl ExportEngine {
     ) -> Result<ProgressReceiver, ExportError> {
         self.job.validate().map_err(ExportError::JobInvalid)?;
 
-        let (prog_tx, prog_rx) = progress_channel(self.job.total_frames());
+        let (prog_tx, mut prog_rx) = progress_channel(self.job.total_frames());
 
         // Select the encoder backend: zero-copy NVENC, or libavcodec resolving
         // h264_nvenc/hevc_nvenc/AMF/QSV. H.264 and HEVC have no software
@@ -143,9 +145,18 @@ impl ExportEngine {
         };
         let enc_audio_tb = AVRational { num: 1, den: 48000 };
 
+        // The container is created at `<stem>.incomplete<ext>` and renamed onto
+        // `job.output_path` only by the dispatch thread, after the trailer is
+        // written. A process that dies during an export - killed, crashed, or
+        // exiting through a device loss - therefore never leaves a new file at the
+        // path the user asked for, and never touches one that is already there.
+        // See `incomplete_path`.
+        let staging_path = incomplete_path(&self.job.output_path);
+
         let muxer = Arc::new(
             Muxer::open(
                 &self.job,
+                &staging_path,
                 &video_enc,
                 &audio_enc,
                 enc_video_tb,
@@ -246,9 +257,11 @@ impl ExportEngine {
         let muxer_for_dispatch = Arc::clone(&muxer);
         let prog_tx_dispatch = prog_tx.clone();
         let total_frames_count = self.job.total_frames();
-        // Needed on the dispatch thread to move a truncated file out of the way.
+        // Needed on the dispatch thread to commit or abandon the staged file, and to
+        // ask the shared device whether it is still alive.
         let output_path = self.job.output_path.clone();
-        std::thread::Builder::new()
+        let device_for_check = Arc::clone(&self.device);
+        let dispatch = std::thread::Builder::new()
             .name("ve-export-dispatch".into())
             .spawn(move || {
                 log::info!(
@@ -369,26 +382,39 @@ impl ExportEngine {
                     first_error.get_or_insert_with(|| format!("muxer finalise failed: {e:?}"));
                 }
 
-                if let Some(error) = first_error {
-                    let error = describe_failure(error);
-                    // `finalise_sync` above already closed the muxer, so anything
-                    // that got this far is a playable file at the requested path.
-                    let error = match quarantine_partial_output(&output_path) {
-                        Some(partial) => {
-                            format!("{error} The unfinished file was moved to {partial:?}.")
-                        }
-                        None => error,
-                    };
+                // A loss recorded on the shared `GpuDevice` is invisible to this
+                // thread: the uncaptured-error handler notes it and returns, and a
+                // later submission then panics inside `catch_unwind` above. But a
+                // submit that died on a dead device can leave every frame already
+                // encoded, so reaching here with no error is not proof the file is
+                // trustworthy. Ask before reporting success.
+                let device_loss = device_for_check.is_lost().then(|| {
+                    device_for_check
+                        .loss_reason()
+                        .unwrap_or_else(|| "no reason was recorded".to_string())
+                });
+
+                let frames_done = renderer.as_ref().map_or(0, |r| r.frames_done);
+                let (frames, phase) = terminal_phase(
+                    first_error,
+                    prog_tx_dispatch.control().is_cancelled(),
+                    device_loss,
+                    frames_done,
+                    total_frames_count,
+                    &staging_path,
+                    &output_path,
+                );
+                if let ExportPhase::Failed(ref error) = phase {
                     log::error!("[export] dispatch thread error: {error}");
-                    prog_tx_dispatch.report(0, ExportPhase::Failed(error));
-                } else if prog_tx_dispatch.control().is_cancelled() {
-                    let frames_done = renderer.as_ref().map_or(0, |r| r.frames_done);
-                    prog_tx_dispatch.report(frames_done, ExportPhase::Cancelled);
-                } else {
-                    prog_tx_dispatch.report(total_frames_count, ExportPhase::Done);
                 }
+                prog_tx_dispatch.report(frames, phase);
             })
+            .map(ExportDispatch::new)
             .map_err(ExportError::ThreadSpawn)?;
+
+        // Keeping the handle is the only way the app can tell, on the way out, that
+        // this thread has finished with the container. See `ExportDispatch`.
+        prog_rx.attach_dispatch(dispatch);
 
         Ok(prog_rx)
     }
@@ -1100,49 +1126,149 @@ fn describe_failure(error: String) -> String {
     }
 }
 
-/// Move a failed export aside so it cannot be mistaken for the finished file.
+/// The name an export is written to until it is known to be complete.
 ///
-/// `finalise_sync` runs unconditionally, because the muxer must be closed even when
-/// the renderer panicked. So a failed export leaves a playable, truncated file at
-/// exactly the path the user asked for, and "playable but short" is how a truncated
-/// H.264 file looks when it is inspected by eye. Renaming keeps the evidence and
-/// removes the ambiguity.
+/// FFmpeg creates the container the moment the muxer opens, long before the
+/// trailer, so whatever happens next - a driver reset, a panic in a worker, the
+/// window being closed, the process being killed - leaves a partial file behind.
+/// Truncated H.264 inside an `.mp4` plays, so by eye it looks like it worked.
+/// Writing at `<stem>.incomplete<ext>` and renaming only on success is what makes
+/// "a file exists at the path I asked for" mean "that export finished".
 ///
-/// Returns the new path, or `None` when there was nothing to move: the muxer never
-/// got as far as creating the file, or the rename itself failed (in which case the
-/// original is left where it is rather than risked).
-fn quarantine_partial_output(output: &Path) -> Option<PathBuf> {
-    if !output.is_file() {
-        return None;
-    }
+/// A path with no file name has nowhere to be staged and is returned unchanged.
+fn incomplete_path(output: &Path) -> PathBuf {
+    let Some(file_name) = output
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+    else {
+        return output.to_path_buf();
+    };
 
-    let file_name = output.file_name()?.to_string_lossy().into_owned();
     let split = file_name.rfind('.');
-    let partial = match split {
+    match split {
         Some(index) if index > 0 => {
             let (stem, extension) = file_name.split_at(index);
             output.with_file_name(format!("{stem}.incomplete{extension}"))
         }
         _ => output.with_file_name(format!("{file_name}.incomplete")),
-    };
+    }
+}
 
-    match std::fs::rename(output, &partial) {
+/// Move a finished export from its staging name onto the path the user asked for.
+///
+/// One `rename`, which on Windows replaces an existing file (measured: renaming
+/// onto an existing destination succeeds and the destination ends up holding the
+/// source's bytes). That single step is the point - a previous export is never
+/// unlinked before the new one is in place, so a rename that fails leaves the old
+/// file readable and the new one at the staging name.
+fn commit_output(staging: &Path, output: &Path) -> Result<(), String> {
+    if !staging.is_file() {
+        return Err(format!(
+            "the export reached the end without an error, but no file was written at \
+             {staging:?}; nothing to move to {output:?}"
+        ));
+    }
+
+    match std::fs::rename(staging, output) {
         Ok(()) => {
-            log::warn!("[export] unfinished export moved to {partial:?}");
-            Some(partial)
+            log::info!("[export] {staging:?} -> {output:?}");
+            Ok(())
         }
-        Err(e) => {
-            log::error!("[export] could not move the unfinished file {output:?} aside: {e}");
-            None
-        }
+        Err(e) => Err(format!(
+            "Every frame was encoded, but the finished file could not be moved to {output:?}: \
+             {e}. It is at {staging:?}; close whatever is holding that file open and export \
+             again."
+        )),
+    }
+}
+
+/// Append where the unfinished file is, when one exists.
+fn staged_note(mut message: String, staging: &Path) -> String {
+    if staging.is_file() {
+        message.push_str(&format!(" The unfinished file is at {staging:?}."));
+    }
+    message
+}
+
+/// Decide what a finished export reports, and commit the file if it earned the name.
+///
+/// Four terminal cases, and only the last may leave a file at `output`: an error
+/// from the renderer, a worker, the encoder flush or the muxer; a cancellation; a
+/// device loss this thread could not see (see the note at the call site); or
+/// success, which renames `staging` onto `output`. A failed rename is reported as
+/// a failure, never as `Done`.
+///
+/// Split out from the dispatch thread so all four are testable without a GPU, an
+/// encoder, or a driver. Returns the frame count and the phase to report.
+fn terminal_phase(
+    error: Option<String>,
+    cancelled: bool,
+    device_loss: Option<String>,
+    frames_done: usize,
+    total_frames: usize,
+    staging: &Path,
+    output: &Path,
+) -> (usize, ExportPhase) {
+    if let Some(error) = error {
+        // `finalise_sync` has already closed the muxer, so the staged file plays -
+        // which is precisely why it must not sit at the requested path.
+        return (
+            0,
+            ExportPhase::Failed(staged_note(describe_failure(error), staging)),
+        );
+    }
+    if cancelled {
+        // `Cancelled` carries no message, so the log is the only place the staging
+        // name can be named.
+        log::warn!("[export] cancelled; the unfinished file stays at {staging:?}");
+        return (frames_done, ExportPhase::Cancelled);
+    }
+    if let Some(reason) = device_loss {
+        let message = format!(
+            "The graphics device was lost during the export ({reason}). This is not a problem \
+             with the project or these settings; wait for the driver to come back and start the \
+             export again."
+        );
+        return (0, ExportPhase::Failed(staged_note(message, staging)));
+    }
+    match commit_output(staging, output) {
+        Ok(()) => (total_frames, ExportPhase::Done),
+        Err(error) => (0, ExportPhase::Failed(error)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::process_master_audio_effects;
-    use super::{describe_failure, quarantine_partial_output};
+    use super::{commit_output, describe_failure, incomplete_path, terminal_phase, ExportPhase};
     use crate::audio::effects::{AudioEffectChain, AudioEffectChainConfig, ProcessSpec};
+
+    /// A scratch directory with a test-specific name, so the export tests that run
+    /// in parallel in one process cannot collide over one file.
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nexir_export_{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Keeps `commit_output` reachable without a thread: the phases above are the
+    /// only callers, and a helper nobody calls is a helper that rots.
+    #[test]
+    fn commit_output_replaces_an_existing_file_in_one_step() {
+        let dir = scratch_dir("commit_replaces");
+        let output = dir.join("movie.mp4");
+        let staging = dir.join("movie.incomplete.mp4");
+        std::fs::write(&output, b"old").unwrap();
+        std::fs::write(&staging, b"new").unwrap();
+
+        commit_output(&staging, &output).expect("the move should succeed");
+
+        assert_eq!(std::fs::read(&output).unwrap(), b"new");
+        assert!(!staging.exists());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// What the user sees today when the driver resets mid-export reads like a bug
     /// in their project.
@@ -1167,50 +1293,228 @@ mod tests {
         assert_eq!(describe_failure(text.clone()), text);
     }
 
-    /// The file a failed export leaves behind plays, so by eye it looks finished.
+    /// The staging name has to keep the extension: a container's demuxer is chosen
+    /// from it, and `movie.incomplete.mp4` still opens while `movie.mp4.incomplete`
+    /// would not. Same rule the old post-hoc quarantine used.
     #[test]
-    fn a_failed_export_is_moved_out_of_the_way_rather_than_deleted() {
-        let dir = std::env::temp_dir().join("nexir_export_quarantine");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let output = dir.join("movie.mp4");
-        std::fs::write(&output, b"truncated but playable").unwrap();
-
-        let partial = quarantine_partial_output(&output).expect("the partial file should move");
-
-        assert_eq!(partial.file_name().unwrap(), "movie.incomplete.mp4");
-        assert!(
-            !output.exists(),
-            "the truncated file must not stay at the path the user asked for"
+    fn the_staging_name_keeps_the_extension() {
+        let dir = std::path::Path::new("/tmp");
+        assert_eq!(
+            incomplete_path(&dir.join("movie.mp4")),
+            dir.join("movie.incomplete.mp4")
         );
         assert_eq!(
-            std::fs::read(&partial).unwrap(),
-            b"truncated but playable",
-            "moving a file must not change its bytes"
+            incomplete_path(&dir.join("my.movie.mkv")),
+            dir.join("my.movie.incomplete.mkv")
+        );
+        assert_eq!(
+            incomplete_path(&dir.join("movie")),
+            dir.join("movie.incomplete")
+        );
+    }
+
+    /// The one case that is allowed to put a file at the requested path.
+    #[test]
+    fn a_successful_export_is_the_only_phase_that_reaches_the_requested_path() {
+        let dir = scratch_dir("commit");
+        let output = dir.join("movie.mp4");
+        let staging = incomplete_path(&output);
+        std::fs::write(&staging, b"complete export").unwrap();
+
+        let (frames, phase) = terminal_phase(None, false, None, 7, 120, &staging, &output);
+
+        assert_eq!(
+            frames, 120,
+            "Done reports the whole job, not the last frame"
+        );
+        assert_eq!(phase, ExportPhase::Done);
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            b"complete export",
+            "the finished file must arrive byte for byte"
+        );
+        assert!(
+            !staging.exists(),
+            "a rename moves the file, it does not copy it and leave the staging name behind"
         );
 
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A failure before the muxer opened has no file, and must not claim one.
+    /// A re-export that fails must not damage the good file from last time. This is
+    /// the case the old quarantine could not express: it renamed onto the requested
+    /// path's neighbour only after the muxer had already overwritten the user's file.
     #[test]
-    fn an_export_that_never_wrote_a_file_has_nothing_to_move() {
-        let missing = std::env::temp_dir()
-            .join("nexir_export_quarantine_absent")
-            .join("movie.mp4");
-        assert_eq!(quarantine_partial_output(&missing), None);
+    fn a_failed_export_leaves_a_previous_file_at_the_requested_path_untouched() {
+        let dir = scratch_dir("failure_keeps_previous");
+        let output = dir.join("movie.mp4");
+        let staging = incomplete_path(&output);
+        std::fs::write(&output, b"yesterday's good export").unwrap();
+        std::fs::write(&staging, b"truncated today").unwrap();
+
+        let (frames, phase) = terminal_phase(
+            Some("dispatch thread panicked: Error in Queue::submit: Parent device is lost".into()),
+            false,
+            None,
+            41,
+            120,
+            &staging,
+            &output,
+        );
+
+        assert_eq!(frames, 0);
+        let ExportPhase::Failed(message) = phase else {
+            panic!("an error must fail the export, got {phase:?}");
+        };
+        assert!(
+            message.contains("graphics device was lost"),
+            "the failure should still name the cause: {message}"
+        );
+        assert!(
+            message.contains(&format!("{staging:?}")),
+            "the failure must say where the unfinished file is: {message}"
+        );
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            b"yesterday's good export",
+            "a failed export must not damage the file already at the requested path"
+        );
+        assert_eq!(std::fs::read(&staging).unwrap(), b"truncated today");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Cancellation used to leave the partial file at the requested path, because
+    /// only the failed branch moved it.
     #[test]
-    fn a_partial_file_without_an_extension_is_still_moved_aside() {
-        let dir = std::env::temp_dir().join("nexir_export_quarantine_noext");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let output = dir.join("movie");
-        std::fs::write(&output, b"x").unwrap();
+    fn a_cancelled_export_keeps_the_partial_off_the_requested_path() {
+        let dir = scratch_dir("cancel");
+        let output = dir.join("movie.mp4");
+        let staging = incomplete_path(&output);
+        std::fs::write(&staging, b"stopped halfway").unwrap();
 
-        let partial = quarantine_partial_output(&output).expect("moved");
-        assert_eq!(partial.file_name().unwrap(), "movie.incomplete");
+        let (frames, phase) = terminal_phase(None, true, None, 33, 120, &staging, &output);
+
+        assert_eq!(phase, ExportPhase::Cancelled);
+        assert_eq!(frames, 33, "a cancel reports the frames actually rendered");
+        assert!(
+            !output.exists(),
+            "a cancelled export must not leave a file at the requested path"
+        );
+        assert!(
+            staging.is_file(),
+            "the partial is still evidence, and it is already at the staging name"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A device loss is recorded on the shared `GpuDevice` by the uncaptured-error
+    /// handler and nothing on the export thread sees it, so the encoder can be
+    /// through every frame while the device underneath it is dead. Reporting `Done`
+    /// there would send the user to a file that stops short.
+    #[test]
+    fn a_device_loss_is_a_failure_even_after_every_frame_encoded() {
+        let dir = scratch_dir("loss");
+        let output = dir.join("movie.mp4");
+        let staging = incomplete_path(&output);
+        std::fs::write(&staging, b"most of it").unwrap();
+
+        let (frames, phase) = terminal_phase(
+            None,
+            false,
+            Some("wgpu error: Validation Error\nCaused by: Parent device is lost".into()),
+            120,
+            120,
+            &staging,
+            &output,
+        );
+
+        let ExportPhase::Failed(message) = phase else {
+            panic!("a lost device must not report Done, got {phase:?}");
+        };
+        assert_eq!(frames, 0);
+        assert!(
+            message.contains("Parent device is lost"),
+            "the recorded reason is the only record of what died: {message}"
+        );
+        assert!(
+            message.contains("graphics device was lost"),
+            "and it must read as a driver problem, not a project one: {message}"
+        );
+        assert!(
+            !output.exists(),
+            "a lost export must not be committed to the requested path"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// "It said Done and there is no file" is worse than an honest failure, so a
+    /// rename that fails has to be the failure it looks like. The destination being
+    /// a directory is a stand-in for anything that makes the move impossible.
+    #[test]
+    fn a_finished_export_that_cannot_be_moved_is_reported_as_a_failure() {
+        let dir = scratch_dir("rename_fails");
+        let output = dir.join("movie.mp4");
+        std::fs::create_dir(dir.join("movie.mp4")).unwrap();
+        let staging = incomplete_path(&output);
+        std::fs::write(&staging, b"complete but stuck").unwrap();
+
+        let (frames, phase) = terminal_phase(None, false, None, 120, 120, &staging, &output);
+
+        let ExportPhase::Failed(message) = phase else {
+            panic!("a failed rename must not report Done, got {phase:?}");
+        };
+        assert_eq!(frames, 0);
+        assert!(
+            message.contains("could not be moved"),
+            "the message must say what failed: {message}"
+        );
+        assert!(
+            staging.is_file(),
+            "the encoded file survives a failed rename; say where it is"
+        );
+        assert!(message.contains(&format!("{staging:?}")));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Reaching the end with no file at all is a failure too, and must not point at
+    /// a partial file that does not exist.
+    #[test]
+    fn an_export_that_wrote_no_file_does_not_claim_one() {
+        let dir = scratch_dir("no_file");
+        let output = dir.join("movie.mp4");
+        let staging = incomplete_path(&output);
+
+        let (frames, phase) = terminal_phase(None, false, None, 120, 120, &staging, &output);
+
+        let ExportPhase::Failed(message) = phase else {
+            panic!("no output file must not report Done, got {phase:?}");
+        };
+        assert_eq!(frames, 0);
+        assert!(
+            !message.contains("The unfinished file is at"),
+            "nothing was written, so nothing may be pointed at: {message}"
+        );
+
+        let (_, phase) = terminal_phase(
+            Some("encoder died".into()),
+            false,
+            None,
+            3,
+            9,
+            &staging,
+            &output,
+        );
+        let ExportPhase::Failed(message) = phase else {
+            panic!("expected a failure, got {phase:?}");
+        };
+        assert!(
+            !message.contains("The unfinished file is at"),
+            "the same rule on the error path: {message}"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
