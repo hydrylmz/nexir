@@ -199,7 +199,10 @@ mod colour_plumbing {
             num: 1,
             den: 48_000,
         };
-        let muxer = Muxer::open(&job, &backend, &audio, video_tb, audio_tb)
+        // The fixture is written straight at `path`: it is not an export, so the
+        // staging-then-rename rule does not apply to it. `Muxer::open` takes the path
+        // for exactly this reason.
+        let muxer = Muxer::open(&job, path, &backend, &audio, video_tb, audio_tb)
             .expect("failed to open the fixture muxer");
 
         let data = pattern_rgba16f();

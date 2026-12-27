@@ -31,7 +31,7 @@ use winit::event::WindowEvent;
 use winit::window::Window;
 
 use crate::layout::export_settings::ExportSettings;
-use nexir::export::progress::ProgressReceiver;
+use nexir::export::progress::{ExportPhase, ProgressReceiver};
 use nexir::interop::capability::InteropCapability;
 use nexir::interop::cuda_context::CudaContext;
 use nexir::io::frame_cache::FrameCache;
@@ -1113,13 +1113,16 @@ impl NexirApp {
                 "Export: {:.0}% ({} / {} frames, {:.1} fps)",
                 pct, update.frames_done, update.total_frames, update.fps
             ));
-            if update.phase == nexir::export::progress::ExportPhase::Done {
+            if let Some((terminal, message)) = export_terminal_status(&update.phase) {
+                // Every terminal phase ends the running export. Leaving the receiver
+                // set on any of them would keep the progress window spinning with no
+                // Close button, and would make `export_in_progress` refuse every
+                // export after it until Nexir was restarted.
                 self.export_progress = None;
-                self.export_progress_pct = 1.0;
-                self.export_status = Some("Export complete!".to_string());
-            } else if let nexir::export::progress::ExportPhase::Failed(ref err) = update.phase {
-                self.export_progress = None;
-                self.export_status = Some(format!("Export failed: {}", err));
+                if terminal == ExportTerminal::Done {
+                    self.export_progress_pct = 1.0;
+                }
+                self.export_status = Some(message);
             }
         }
 
@@ -1965,6 +1968,13 @@ impl NexirApp {
     }
 
     fn open_export_settings(&mut self) {
+        // Asked before the save dialog, so a second export cannot even choose a
+        // target while one is running.
+        if let Some(why) = export_in_progress(self.export_progress.is_some()) {
+            self.refuse_export(why);
+            return;
+        }
+
         self.stop_playback("export settings opened");
 
         let file = rfd::FileDialog::new()
@@ -1982,6 +1992,14 @@ impl NexirApp {
     fn start_export(&mut self) {
         use nexir::export::engine::ExportEngine;
         use nexir::export::job::ExportJob;
+
+        // The other guard is not enough on its own: the settings panel can already be
+        // open, with a path chosen, by the time a first export is running.
+        if let Some(why) = export_in_progress(self.export_progress.is_some()) {
+            self.refuse_export(why);
+            self.export_settings_open = false;
+            return;
+        }
 
         let path = match self.export_pending_path.take() {
             Some(p) => p,
@@ -2163,6 +2181,49 @@ impl NexirApp {
         }));
         if dialog.is_err() {
             log::error!("[gpu] the fatal-error dialog could not be shown; see the log above");
+        }
+    }
+
+    /// Say out loud that an export request was refused, and why.
+    ///
+    /// A dialog rather than the status window on purpose: while an export runs the
+    /// Export window shows only a progress bar and no Close button, and whatever was
+    /// written into `export_status` is overwritten by the next progress update.
+    fn refuse_export(&self, why: &str) {
+        log::warn!("[export] refused: {why}");
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title("Export already running")
+            .set_description(why)
+            .show();
+    }
+
+    /// Ask a running export to stop, and give its dispatch thread bounded time to
+    /// finish, on the way out of the process.
+    ///
+    /// Both exit paths end the event loop immediately, and the export thread is the
+    /// only thing that closes the container and moves the staged file onto the name
+    /// the user asked for. Without this the process can end in the middle of that:
+    /// a truncated file left under the staging name, or no report at all.
+    ///
+    /// The wait is bounded because a driver wedged mid-submission must not be able
+    /// to hang closing the window; a timeout is logged and the exit continues.
+    /// Cancelling is what makes the wait short in the normal case - the renderer
+    /// checks the flag every frame and again inside the pause loop, and the encoder
+    /// worker is released by `queue.finish()` whatever the render loop returned.
+    pub fn stop_export_for_exit(&mut self, limit: std::time::Duration) {
+        let Some(progress) = self.export_progress.as_mut() else {
+            return;
+        };
+        log::info!("[export] the session is ending during an export: cancelling and waiting");
+        progress.cancel();
+        if progress.wait_for_dispatch(limit) {
+            log::info!("[export] the export thread finished before the process exited");
+        } else {
+            log::error!(
+                "[export] the export thread was still running after {:?}; exiting anyway",
+                limit
+            );
         }
     }
 
@@ -2438,6 +2499,147 @@ impl NexirApp {
 
         for id in &output.textures_delta.free {
             self.egui_renderer.free_texture(id);
+        }
+    }
+}
+
+/// The reason a new export request has to be refused, if it has to be.
+///
+/// One export at a time: two jobs would render on the one `GpuDevice`, drive one
+/// progress bar with two frame counts, and - now that an export is staged at
+/// `<stem>.incomplete<ext>` - write the same staging file whenever both jobs point at
+/// the same output. The engine has no queue and the UI has no second progress bar, so
+/// the honest answer is to refuse and say why out loud.
+///
+/// It takes the flag rather than `&self` for the same reason `guard_frame` does: the
+/// policy becomes testable without a window, a device, or an egui context.
+fn export_in_progress(running: bool) -> Option<&'static str> {
+    running.then_some(
+        "Nexir runs one export at a time. Wait for the running export to finish, then start \
+         this one.",
+    )
+}
+
+/// How a terminal export phase changes the UI.
+#[derive(Debug, PartialEq, Eq)]
+enum ExportTerminal {
+    /// The file was committed to the path the user asked for; the bar may read 100%.
+    Done,
+    /// Stopped by the user. Nothing at the requested path, the partial left under the
+    /// staging name.
+    Cancelled,
+    /// Whatever failed, the same shape on disk.
+    Failed,
+}
+
+/// Every terminal phase, with the line that says so. `None` means "still running",
+/// which is what keeps the progress window open.
+///
+/// `Cancelled` has to be here. Before it was, a cancelled export left
+/// `export_progress` set: the Export window went on spinning with no Close button, and
+/// with one-export-at-a-time now enforced Nexir refused every later export until it was
+/// restarted.
+fn export_terminal_status(phase: &ExportPhase) -> Option<(ExportTerminal, String)> {
+    match phase {
+        ExportPhase::Done => Some((ExportTerminal::Done, "Export complete!".to_string())),
+        ExportPhase::Cancelled => Some((
+            ExportTerminal::Cancelled,
+            "Export cancelled. The unfinished file stays under the .incomplete name.".to_string(),
+        )),
+        ExportPhase::Failed(error) => {
+            Some((ExportTerminal::Failed, format!("Export failed: {error}")))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExportTerminal, export_in_progress, export_terminal_status};
+    use nexir::export::progress::ExportPhase;
+
+    /// Refusing is only half of it; the user has to be told which of the two happened.
+    #[test]
+    fn a_running_export_is_refused_with_a_reason_and_a_free_one_is_not() {
+        let refused = export_in_progress(true).expect("a running export must be refused");
+        assert!(
+            refused.contains("one export at a time"),
+            "the message must say why: {refused}"
+        );
+        assert!(
+            refused.contains("Wait"),
+            "and what to do about it: {refused}"
+        );
+        assert_eq!(export_in_progress(false), None);
+    }
+
+    /// The state that matters is the flag, not the words: a phase that clears it lets
+    /// the next export start, one that does not blocks Nexir until restart.
+    #[test]
+    fn every_terminal_phase_ends_the_running_export() {
+        for phase in [
+            ExportPhase::Done,
+            ExportPhase::Cancelled,
+            ExportPhase::Failed("muxer finalise failed".to_string()),
+        ] {
+            let (terminal, message) = export_terminal_status(&phase)
+                .unwrap_or_else(|| panic!("{phase:?} is terminal and must clear the export"));
+            assert!(
+                !message.is_empty(),
+                "{phase:?} must say something to the user"
+            );
+            assert!(
+                terminal == ExportTerminal::Done
+                    || message.to_lowercase().contains("cancel")
+                    || message.to_lowercase().contains("failed"),
+                "{phase:?} needs a line that matches what happened: {message}"
+            );
+        }
+    }
+
+    /// A cancel that reads as success is the worst possible status line: the file is
+    /// not at the requested path.
+    #[test]
+    fn a_cancelled_export_is_not_reported_as_a_complete_one() {
+        let (terminal, message) = export_terminal_status(&ExportPhase::Cancelled).unwrap();
+        assert_eq!(terminal, ExportTerminal::Cancelled);
+        assert!(message.to_lowercase().contains("cancelled"), "{message}");
+        assert!(
+            !message.contains("Export complete"),
+            "only a committed file may use the Done line: {message}"
+        );
+        assert!(
+            message.contains(".incomplete"),
+            "and it should say where the partial is: {message}"
+        );
+    }
+
+    /// The failure text the engine built - which is where the staging path and the
+    /// device-loss reason arrive - must reach the window, not be replaced by a generic
+    /// line.
+    #[test]
+    fn a_failed_export_keeps_its_reason_in_the_status_line() {
+        let (terminal, message) =
+            export_terminal_status(&ExportPhase::Failed("encoder died at frame 7".to_string()))
+                .unwrap();
+        assert_eq!(terminal, ExportTerminal::Failed);
+        assert!(message.contains("encoder died at frame 7"), "{message}");
+        assert_ne!(terminal, ExportTerminal::Done);
+    }
+
+    /// The phases that mean "keep waiting" must not clear anything.
+    #[test]
+    fn a_phase_that_means_still_running_keeps_the_progress_window() {
+        for phase in [
+            ExportPhase::Rendering,
+            ExportPhase::Encoding,
+            ExportPhase::Muxing,
+            ExportPhase::Paused,
+        ] {
+            assert!(
+                export_terminal_status(&phase).is_none(),
+                "{phase:?} must not end the export"
+            );
         }
     }
 }
