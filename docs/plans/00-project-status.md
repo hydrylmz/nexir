@@ -1345,6 +1345,10 @@ carried as resolved.
   panic unwound through the winit event-loop closure and the process ended, with
   `nexir_crash.log` as the only trace. This closes the item the checkpoint above
   left open as "nothing in `src` or `ui/src` handles GPU device loss".
+  *Corrected 2026-12-27:* the route described here is wrong for `Queue::submit`,
+  which bypasses the sink and panics unconditionally at `:2225`; the sink route is
+  real but belongs to failed resource creations, which is how the 2026-12-26 death
+  actually arrived. See the 2026-12-27 checkpoint.
 - **Engine (PR #15, commit 1).** `GpuDevice` owns a `DeviceLoss` flag, and the
   WINDOWED constructor (`new_with_surface`, one caller: `ui/src/main.rs`) installs a
   handler that records a loss instead of panicking. Every other wgpu error still
@@ -1447,6 +1451,21 @@ carried as resolved.
   is indistinguishable, by wording, from a bad descriptor - which is why the previous
   checkpoint's comment claiming "DXGI removal codes do not need matching" was wrong
   for the resource paths and is corrected in `src/render/device.rs`.
+- **Two arrival paths, and only one of them reaches the handler - which is what
+  three comments in `device.rs` had wrong.** wgpu 0.19.4 reports a loss two ways.
+  Errors that reach the error *sink* (`handle_error`,
+  `wgpu-0.19.4/src/backend/wgpu_core.rs:234`) call the installed handler, whose
+  default panics (`:3005-3006`): that is the 2026-12-26 shape, and the only shape
+  this PR's probe can see. `Queue::submit` never uses the sink - `queue_submit`
+  (`:2225`) calls `handle_error_fatal`, an unconditional
+  `panic!("Error in {operation}: {f}")` (`:278-282`), and `handle_error` appears
+  nowhere in `wgpu-core-0.19.4/src/device/queue.rs` (0 occurrences), so nothing in
+  wgpu offers a submit loss to a handler that could intercept it. `Device::poll`,
+  `Surface::get_current_texture_view` and `Surface::present` behave the same way.
+  Consequence, now written into the code: `GpuDevice::loss` can stay clear through a
+  real reset, so `is_lost() == false` is not evidence the device is healthy, and the
+  `catch_unwind` in `ui/src/frame_guard.rs` is not a convenience backstop - it is the
+  only handler this path has.
 - **Fix: ask the driver instead of reading the wording.** `GpuDevice::new_with_surface`
   hands the handler a `RemovalProbe`: for any error the wording matcher does not
   recognise, the handler calls `ID3D12Device::GetDeviceRemovedReason`. `S_OK` means
@@ -1485,15 +1504,35 @@ carried as resolved.
   `S_OK`, so a bad texture descriptor still panics and still writes a crash log.
   `only_the_most_recent_previous_session_is_kept` drives three launches and asserts
   one archive holding the immediately-previous session.
-- **Not measured, stated plainly.** Nothing here has been run against a real device
-  removal since the change: the forced-reset repro exists but has not been repeated
-  on this build. Unverified therefore: that a forced reset takes the probe branch
-  rather than the panic; that the dialog then reads "Graphics device lost" instead of
-  "Nexir hit an unexpected error"; which HRESULT the NVIDIA driver reports (all three
-  removal codes are treated as loss, so the branch does not depend on it);
-  `RemovalProbe::from_wgpu` in the app's real construction order, as opposed to the
-  headless device the test uses; the end-to-end `*.prev.*` files after a real crash
-  and relaunch; and what happens with two instances writing to one folder. One race
-  is known and accepted: a reset may not have settled when we ask, in which case
-  `GetDeviceRemovedReason` still answers `S_OK` and we panic anyway - the same
-  behaviour as before this change, never worse.
+- **Forced-removal repro on this build, 2026-12-27: the editor survives.** Running
+  `target\release\ui.exe` built from `85fe6c1` (SHA-256 `C5867365…82D3B`) and forcing
+  the removal through DirectX Caps Viewer produced, in this order:
+  `[ERROR] wgpu_hal::auxil::dxgi::result - Signal fence failed: 0x887A0005`
+  (`DXGI_ERROR_DEVICE_REMOVED`); then `[ERROR] ui::app - [gpu] fatal frame failure,
+  ending the session: Error in Queue::submit: Validation Error / Caused by: Parent
+  device is lost`; the **"Graphics device lost"** dialog naming the autosave file;
+  `[autosave] wrote …untitled.nexp.autosave`; and a clean worker exit. The panic
+  report (`Location: …wgpu-0.19.4\src\backend\wgpu_core.rs:2225`) was caught by
+  `guard_frame`, the next start logged `[recovery] project restored from autosave`
+  and brought the edit back, and the dying session survived as `nexir_log.prev.txt`
+  plus `nexir_crash.prev.log`, with the new session's first lines saying where they
+  went. So the dialog title, the save-before-exit, the recovery and the retention all
+  work on the real thing rather than on a stub.
+- **What the repro did not exercise, which is the point of the probe's scope note.**
+  The reset arrived through `handle_error_fatal`, so neither the handler nor the
+  probe was involved: there is no `[gpu] D3D12 reports the device as removed` line,
+  and `GetDeviceRemovedReason` has still never been called by the running app. The
+  `0x887A0005` in the log is wgpu-hal's own fence-signal logging, not an answer from
+  our probe. Still unverified therefore: the probe branch and the HRESULT it would
+  print, which needs a loss that reaches the sink (a texture created after the reset,
+  the 2026-12-26 shape) rather than a submit; a loss during export, which has its own
+  device and its own error text; two instances sharing one log folder; and the
+  non-DX12 path, where the probe is `None` and behaviour is the unchanged panic.
+  `RemovalProbe::from_wgpu` itself does run on every windowed start, the repro
+  included, so construction is proven in place even though its answer is not.
+- **Two things to know about the retention.** It keeps exactly one previous session,
+  so the start after the repro replaced the 2026-12-26 pair it had just archived with
+  the repro's own - the originals of that evidence exist only in
+  `%LOCALAPPDATA%\Temp\opencode\nexir-crash-20261226-2334\`. And the known race
+  stands: a reset that has not settled can answer `S_OK`, and then the sink-routed
+  shape panics anyway, exactly as it did before this change.

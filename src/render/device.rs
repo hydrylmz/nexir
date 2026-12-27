@@ -26,8 +26,9 @@ pub struct GpuDevice {
     /// Set when the graphics device stops working under us — a driver reset (TDR),
     /// a removed GPU, or the display driver crashing.
     ///
-    /// Nothing else can tell: `Queue::submit` returns `()`, so there is no
-    /// `Result` to inspect. See [`DeviceLoss`].
+    /// Nothing in the API can tell: `Queue::submit` returns `()`, so there is no
+    /// `Result` to inspect, and a loss that arrives there arrives as a panic this
+    /// flag never sees. See [`DeviceLoss`].
     pub loss: DeviceLoss,
 }
 
@@ -292,11 +293,27 @@ impl GpuDevice {
             .await
             .map_err(DeviceError::NoDevice)?;
 
-        // A driver reset must not kill the editor. `Queue::submit` returns `()`,
-        // so a lost device reaches wgpu's error sink, whose default handler
-        // PANICS (`wgpu-0.19.4/src/backend/wgpu_core.rs:3005-3006`) — which is
-        // what took the process down on a TDR. Here the loss is recorded instead,
-        // so the caller can save and say so.
+        // A driver reset must not kill the editor. Two things must be true for
+        // that, and this handler only covers one of them.
+        //
+        // A failed resource creation reports through wgpu's error sink
+        // (`handle_error`, `wgpu-0.19.4/src/backend/wgpu_core.rs:234`), whose
+        // default handler PANICS (`:3005-3006`) — which is what killed the release
+        // build on 2026-12-26. Installing this handler is what turns that shape
+        // into a recorded loss the caller can save from.
+        //
+        // `Queue::submit` does not use the sink. `queue_submit` calls
+        // `handle_error_fatal` (`:2225`), which is an unconditional
+        // `panic!("Error in {operation}: {f}")` (`:278-282`) with no sink and
+        // therefore no handler in the path — ours or the default — so a submit
+        // loss still panics with this handler installed, and the removal probe
+        // below never runs for it. Measured on 2026-12-27 with a forced removal:
+        // the panic came from `:2225` reading "Error in Queue::submit: Validation
+        // Error / Parent device is lost", directly after `wgpu_hal` logged
+        // "Signal fence failed: 0x887A0005" (`DXGI_ERROR_DEVICE_REMOVED`), and the
+        // editor survived only because `ui/src/frame_guard.rs` catches that panic
+        // and recognises the wording. `Surface::get_current_texture_view`,
+        // `Surface::present` and `Device::poll` bypass the sink the same way.
         //
         // Only this constructor does it. `new_headless` is what every test uses,
         // and a test must still fail loudly on a GPU error; this one is called
@@ -478,12 +495,23 @@ pub enum DeviceError {
 /// been lost, and the first message that said so.
 ///
 /// Why a flag at all: `Queue::submit` returns `()`, so a lost device has no
-/// return value to check. wgpu routes the error to its error sink, whose default
-/// handler PANICS (`wgpu-0.19.4/src/backend/wgpu_core.rs:3005-3006`). For a test
-/// binary that is the right behaviour — a validation bug must fail the test. For
-/// the editor it means a driver reset (TDR) kills the process. The handler
-/// installed on the windowed device writes here instead of panicking, so the app
-/// can save and tell the user.
+/// return value to check. Errors that reach wgpu's error sink — a failed resource
+/// creation, for instance — have no other route back to the caller either, and the
+/// sink's default handler PANICS
+/// (`wgpu-0.19.4/src/backend/wgpu_core.rs:3005-3006`). For a test binary that is
+/// the right behaviour — a validation bug must fail the test. For the editor it
+/// means a driver reset (TDR) kills the process. The handler installed on the
+/// windowed device writes here instead of panicking, so the app can save and tell
+/// the user.
+///
+/// What it cannot cover, measured on 2026-12-27 with a forced removal: the
+/// operations wgpu routes through `handle_error_fatal` rather than the sink —
+/// `Queue::submit` (`:2225`, definition `:278-282`), `Device::poll`,
+/// `Surface::get_current_texture_view` and `Surface::present` — panic whatever
+/// handler is installed, so a loss that arrives there leaves this flag clear.
+/// `is_lost() == false` therefore does not mean the device is healthy; the other
+/// half of the survival path is `ui/src/frame_guard.rs` catching that panic and
+/// recognising the wording.
 ///
 /// Deliberately not using `Device::set_device_lost_callback`: in wgpu 0.19.4 that
 /// closure only fires when the device is dropped, replaced or destroyed
@@ -541,6 +569,12 @@ pub fn is_device_removed_reason(hr: i32) -> bool {
 
 /// An `AddRef`'d handle on the same `ID3D12Device` wgpu drives, kept so the
 /// uncaptured-error handler can ask D3D12 whether the device is gone.
+///
+/// Scope: it only sees errors that reach the sink. A loss that arrives through
+/// `handle_error_fatal` — `Queue::submit` above all, which is how the 2026-12-27
+/// forced removal actually arrived — panics past this probe and past the handler,
+/// and is caught by `ui/src/frame_guard.rs` instead. See the comment in
+/// [`GpuDevice::new_with_surface`].
 ///
 /// Two measured constraints decide its shape:
 ///
@@ -631,6 +665,22 @@ mod tests {
     fn the_observed_queue_submit_panic_text_is_a_lost_device() {
         let observed = "wgpu error: Validation Error\n\nCaused by:\n    \
                         In Queue::submit\n  \n    Error in Queue::submit\n  \n    \
+                        Parent device is lost\n";
+        assert!(is_device_lost_text(observed));
+    }
+
+    /// Verbatim payload of the panic that `guard_frame` caught during the forced
+    /// removal on 2026-12-27 (`nexir_crash.prev.log`, built from `85fe6c1`). This
+    /// is the OTHER arrival path: `queue_submit` reports through
+    /// `handle_error_fatal` (`wgpu-0.19.4/src/backend/wgpu_core.rs:2225`), which
+    /// formats `panic!("Error in {operation}: {f}")` (`:278-282`) and never touches
+    /// the sink, so this text is produced with our handler installed and has to be
+    /// recognised where it is caught instead of where it is raised. Narrowing
+    /// `is_device_lost_text` would send a forced reset down the "our bug" path
+    /// again, which is the failure this whole branch exists to fix.
+    #[test]
+    fn a_fatal_submit_panic_is_recognised_where_it_is_caught() {
+        let observed = "Error in Queue::submit: Validation Error\n\nCaused by:\n    \
                         Parent device is lost\n";
         assert!(is_device_lost_text(observed));
     }

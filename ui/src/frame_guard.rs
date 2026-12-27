@@ -5,9 +5,15 @@
 // Two facts shape this file:
 //
 // 1. `Queue::submit` returns `()`, so a lost device cannot be returned to the
-//    caller. `GpuDevice::new_with_surface` installs an uncaptured-error handler
-//    that records the loss in a flag instead of panicking
-//    (src/render/device.rs), which leaves something to check between frames.
+//    caller, and wgpu 0.19.4 does not offer this path to a handler either:
+//    `queue_submit` reports through `handle_error_fatal` and panics on the spot
+//    (`wgpu-0.19.4/src/backend/wgpu_core.rs:2225`, definition `:278-282`). The
+//    uncaptured-error handler installed by `GpuDevice::new_with_surface`
+//    (src/render/device.rs) sees only the other route, errors that reach wgpu's
+//    error sink, and records those in a flag between frames. Both shapes end here:
+//    the flag is checked below, and the panic is caught below. Measured on
+//    2026-12-27 with a forced driver removal, it was this `catch_unwind`, not the
+//    flag, that kept the editor alive.
 // 2. The preview and egui share that single device. Once it is gone the window
 //    cannot draw a message about it, because drawing is the thing that no longer
 //    works. Telling the user has to happen outside wgpu, which is what the native
@@ -48,10 +54,13 @@ const DEFAULT_LOSS: &str = "The graphics device was lost: the driver reset it, o
 /// panic that ends the process.
 ///
 /// `device_lost` and `loss_reason` come from `GpuDevice::is_lost` and
-/// `GpuDevice::loss_reason` — the flag the error handler sets. The
-/// `catch_unwind` underneath it is the backstop for a loss that arrives as a
-/// panic (before the handler recorded anything), and for our own `expect`s;
-/// either way the caller gets to save before the session ends.
+/// `GpuDevice::loss_reason` — the flag the error handler sets, and only errors that
+/// reach wgpu's error sink can reach that handler. So the `catch_unwind` underneath
+/// is not merely a backstop: `Queue::submit` panics without consulting any handler
+/// (`wgpu-0.19.4/src/backend/wgpu_core.rs:2225`), which means a loss arriving there
+/// — the shape a forced removal actually took on 2026-12-27 — is classified here or
+/// nowhere. Our own `expect`s land here too; either way the caller gets to save
+/// before the session ends.
 pub fn guard_frame(
     device_lost: bool,
     loss_reason: Option<String>,
