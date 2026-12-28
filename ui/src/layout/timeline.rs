@@ -688,12 +688,12 @@ pub fn draw(
                         pending_track_mutations.push(TrackMutation::RecordHistory);
                     }
 
-                    if fader_resp.dragged() || fader_resp.clicked() {
-                        if let Some(pos) = ui.ctx().pointer_interact_pos() {
-                            let norm = ((pos.x - bar_min_x) / bar_w).clamp(0.0, 1.0);
-                            let new_gain = (norm * 2.0 * 100.0).round() / 100.0;
-                            pending_track_mutations.push(TrackMutation::SetGain(track.id, new_gain));
-                        }
+                    if (fader_resp.dragged() || fader_resp.clicked())
+                        && let Some(pos) = ui.ctx().pointer_interact_pos()
+                    {
+                        let norm = ((pos.x - bar_min_x) / bar_w).clamp(0.0, 1.0);
+                        let new_gain = (norm * 2.0 * 100.0).round() / 100.0;
+                        pending_track_mutations.push(TrackMutation::SetGain(track.id, new_gain));
                     }
 
                     if fader_resp.double_clicked() {

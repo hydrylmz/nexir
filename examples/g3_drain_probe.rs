@@ -91,7 +91,7 @@ fn main() {
     );
     let fps = stream.frame_rate.unwrap();
     let tb = nexir::timeline::rational::Rational::TIMEBASE_90K;
-    let total = (got.len() + drained.len()) as usize;
+    let total = got.len() + drained.len();
     let duration_pts = nexir::timeline::rational::frame_to_pts(total as i64, fps, tb);
 
     let sources = std::sync::Arc::new(std::sync::RwLock::new(
@@ -260,15 +260,10 @@ fn main() {
             }
         }
         if got.is_none() && hit_eof {
-            loop {
-                match dec3.drain_into(&mut buf3) {
-                    Ok(Some(frame)) => {
-                        if frame.pts >= target {
-                            got = Some(frame.pts);
-                            break;
-                        }
-                    }
-                    Ok(None) | Err(_) => break,
+            while let Ok(Some(frame)) = dec3.drain_into(&mut buf3) {
+                if frame.pts >= target {
+                    got = Some(frame.pts);
+                    break;
                 }
             }
         }

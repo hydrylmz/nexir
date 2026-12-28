@@ -1511,10 +1511,10 @@ impl NexirApp {
         // the output stream has to be paused here. Left running it keeps draining an
         // empty master ring and, once the clock gate's timeout passes, keeps advancing
         // the master clock while nothing is playing.
-        if self.audio_was_playing {
-            if let Some(audio_out) = &self._audio_out {
-                let _ = audio_out.pause();
-            }
+        if self.audio_was_playing
+            && let Some(audio_out) = &self._audio_out
+        {
+            let _ = audio_out.pause();
         }
         self.stop_all_audio_decoders();
         self.audio_was_playing = false;

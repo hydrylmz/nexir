@@ -210,7 +210,10 @@ fn main() {
     let mut stalled_for = Duration::ZERO;
     let mut seek_done = seek_at.is_empty();
     let mut clip_end_heard_at: Option<Duration> = None;
-    let mut stop_reason = String::new();
+    // Every `break` below sets it exactly once, and the only read is the verdict after the loop,
+    // so it is declared uninitialised and immutable instead of with a placeholder the compiler
+    // would prove dead.
+    let stop_reason: String;
     let max_wall = Duration::from_secs(if max_wall > 0 {
         max_wall
     } else {
@@ -248,12 +251,10 @@ fn main() {
 
         // `audio_callback`'s body. The two branches are the rule before dce74cf and the
         // rule after it, so the same fixture runs under both.
-        let _drained: usize = if old_clock {
-            master_ring.read(&mut output);
-            emitted_frames += CALLBACK_FRAMES as u64;
-            clock.advance_samples(CALLBACK_FRAMES);
-            CALLBACK_FRAMES * 2
-        } else if !gate.expects_audio() {
+        let _drained: usize = if old_clock || !gate.expects_audio() {
+            // The same body on purpose: "the rule before dce74cf" and "the rule after it for a
+            // stream that expects no audio" both emit what the master ring holds and count every
+            // emitted frame as media time.
             master_ring.read(&mut output);
             emitted_frames += CALLBACK_FRAMES as u64;
             clock.advance_samples(CALLBACK_FRAMES);

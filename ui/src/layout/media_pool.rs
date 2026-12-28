@@ -366,8 +366,8 @@ fn draw_media_pool(ui: &mut Ui, state: &mut MediaPoolState) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let import_btn = egui::Button::new(RichText::new("+ Import").color(Color32::WHITE))
                 .fill(Color32::from_rgb(0, 130, 220));
-            if ui.add(import_btn).clicked() {
-                if let Some(paths) = rfd::FileDialog::new()
+            if ui.add(import_btn).clicked()
+                && let Some(paths) = rfd::FileDialog::new()
                     .add_filter(
                         "Media Files",
                         &[
@@ -376,9 +376,8 @@ fn draw_media_pool(ui: &mut Ui, state: &mut MediaPoolState) {
                         ],
                     )
                     .pick_files()
-                {
-                    state.pending_import = Some(paths);
-                }
+            {
+                state.pending_import = Some(paths);
             }
         });
     });
