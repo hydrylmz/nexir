@@ -1877,3 +1877,110 @@ owner's own machine, which are claims this file did not measure and does not upg
   and the earlier checkpoints that said a forced device loss during an export had never been observed
   stay as written for their own runs. Closing this needs a dxcap loss with an export in flight and a
   stopwatch on the window close - not another verbal pass.
+
+## Checkpoint - 2026-12-28 (PR #24: the export queue now says when its encoder is gone, and the faststart claim carried in `spice-timpani` is measured dead)
+
+`spice-timpani` (`989ec82`, kept on `origin` as the backup this audit started with, 258
+commits behind `main`, merge base `15e36f5`) was re-read against `main` item by item before
+anything was taken from it. Most of its code commit had already happened on `main`, in a
+different shape; three things had not. They are PR #24,
+`fix/export-encoder-gone-propagation`, merged as `259cac9`, and its branch is deleted.
+
+**The bug, and why it was not about unwraps**
+
+- **`EncoderQueue::push` returned `()`** and logged a disconnected sender at `debug`. The
+  `Receiver` sat in a `Mutex<Option<..>>` inside the queue that nothing ever dropped, and
+  the channel is a `SyncSender` of depth 8. So when the CPU encoder worker left with an
+  error, the render thread went on rendering into a queue nobody read and parked inside
+  `send` at the ninth queued frame.
+- **What that cost.** `main` already had the panic handling (`catch_unwind` over the
+  dispatch body, `panic_message`, workers returning `Result<(), String>` and joined with
+  their payloads mapped to errors) and the staged output lifecycle. None of it runs behind
+  a parked thread: `queue.finish()` and the worker joins sit after the render, so a dead
+  encoder produced an export that kept reporting progress, a Cancel that was only a flag
+  read once per frame, and an encoder error that was never reported at all.
+- **The shape of the fix.** The worker closes the queue through a guard created on its
+  first line, so `?`, `return` and a panic all disconnect it (`queue.rs:91`/`:102`,
+  `engine.rs:483`); `push` returns `PushFailed::WorkerFinished`; the render turns that into
+  `RenderError::EncoderGone` with the frame number that was lost. The coordinator keeps the
+  render error's variant long enough to prefer the *worker's own* reason when the render
+  stopped only because that worker was gone, because "the worker had finished" names a
+  symptom. Every other render failure keeps the precedence it had, checked against each
+  writer into `first_error`; the staged path, the cancel latch and the device-loss paths are
+  untouched, and their tests still pass.
+- **One panic on the app's own thread** went with it: `Muxer::open` built its C string with
+  `CString::new(output.to_str().unwrap()).unwrap()`, outside any `catch_unwind`, because
+  `ExportEngine::start` is called from the Export window's handler. An interior NUL, or a
+  lone surrogate on Windows, closed the window instead of showing an error. Measured, not
+  argued: with the old expression restored both new tests fail by panicking, one at
+  `to_str().unwrap()`, one at `CString::new(..).unwrap()`; with `output_path_arg` they pass.
+
+**The claim that did not survive measurement**
+
+- `spice-timpani` moved `movflags=faststart` above `avformat_write_header` on the theory
+  that `Muxer::open` sets it too late and no exported .mp4 had ever been faststart. That is
+  wrong on the pinned FFmpeg build, and the three cases were run here rather than debated:
+  the option after the header write, which is what `main` does, gives
+  `ftyp, free, moov, mdat`; the option before `avio_open`, which is what the branch wanted,
+  gives the same order; deleting the option gives `ftyp, free, mdat, moov` and turns the new
+  test red. FFmpeg logs `Starting second pass: moving the moov atom to the beginning of the
+  file` from the **trailer** write, so the deadline the call site has to meet is
+  `Muxer::finalise_sync`, not `avformat_write_header`.
+- So `muxer.rs` keeps its ordering. What was kept from that part of the branch is the test:
+  `top_level_mp4_boxes` walks a finished export's top-level boxes and
+  `cpu_mp4_export_is_faststart` asserts `moov` before `mdat`, on VP9 so it needs no GPU.
+  Until now nothing in this repository asserted anything about where the index landed.
+
+**What the audit found already fixed, and one thing deliberately not taken**
+
+- Already on `main`, so not ported: the dispatch `catch_unwind`, `panic_message`, workers
+  returning `Result` and their joins, muxer write failures returned as `MuxError::Write` and
+  tracked by every caller, `queue.finish()`, `finalise_sync` with the commit-or-abandon of
+  `<stem>.incomplete<ext>`, and the `sws_getContext` null guard. The audio thread the branch
+  treated as dead weight is the mixer, the per-clip DSP and the AAC encoder.
+- **Not taken, because it conflicts:** the branch's `ProgressSender::report_fail` from inside
+  a worker. `main`'s dispatch thread owns the single terminal report; a worker reporting its
+  own `Failed` races it, which would break the one-terminal-phase tests and the
+  commit-versus-abandon decision. `cpu_mp4_export_is_faststart`'s doc comment records the
+  faststart measurement so the moved line is not re-attempted from the branch's notes.
+
+**Numbers, before and after, same machine, same commands**
+
+- Parent head `8ee05fb`: `cargo fmt --all -- --check` exit 0;
+  `cargo clippy --workspace --all-targets` exit 0 with `nexir (lib)` 19 and
+  `nexir (lib test)` 41; `cargo test --workspace` **515 passed, 0 failed, 0 ignored**.
+- Head `2ab62a1`, re-measured on the PR head before merging: fmt exit 0; clippy exit 0 with
+  **the same 19 and 41**, per-message counts identical too, so nothing was added;
+  `cargo test --workspace` **522 passed, 0 failed, 0 ignored** (lib 474, `ui` 40,
+  `audio_dsp_bench` 3, `bench` 4, `handler_as_hal_probe` 1) - seven tests more than the
+  parent, all of them in the four areas above. NVENC tests ran rather than skipping.
+- CI `Format, build, GPU-free tests` passed in 7m38s on `2ab62a1` (run 52366933595). CI
+  still runs neither clippy nor `export_validation`, so every clippy and export number in
+  this entry is a local measurement and is labelled as one.
+
+**What stays unmeasured: a worker dying while the queue is full**
+
+- That is the exact case this change exists for, and **no test observes it end to end**. What
+  is measured is one link away: `export::queue::tests` shows a `push` parked on a full queue
+  coming back as `WorkerFinished` when the worker's guard drops, and shows a panicking
+  worker closing the queue; and for the coordinator's side,
+  `missing_audio_source_fails_once_after_video_worker_stops` shows a joined worker's `Err`
+  becoming exactly one `ExportPhase::Failed` with nothing at the requested path and the
+  partial file kept at the staging name.
+- What nobody has produced is the middle: a video worker that fails **while eight frames
+  are already queued**, seen through `ExportEngine`. There is no fault hook on an export
+  thread, and adding one is a bigger decision than this port. Anyone reading the queue unit
+  tests as the end-to-end case is reading more than they prove.
+
+**What stays unmeasured: a worker that hangs instead of exiting**
+
+- Issue **#25**, opened without a fix. The guard only runs when the worker returns, so a
+  worker blocked in `encode_frame`, in `av_interleaved_write_frame`, or on the muxer's own
+  mutex still parks `push` forever; `SyncSender::send` and `Mutex::lock` have no timeout,
+  and the window's only ways out are a terminal phase or `ExportPoll::Abandoned`, which
+  needs every `ProgressSender` dropped. The bounded waits that exist are elsewhere: NVENC's
+  event waits (`ENCODE_WAIT_TIMEOUT_MS`) and `RenderError::GpuTimeout`.
+- Also unverified by construction: "nothing sets `panic = "abort"`" was read from
+  `Cargo.toml`, `ui/Cargo.toml` and `.cargo/config.toml` (the only `rustflags` there are
+  `/DELAYLOAD`). No run forced an abort to show the guard not running, so the unwinding the
+  queue tests depend on is a build-configuration fact, not an observed one.
