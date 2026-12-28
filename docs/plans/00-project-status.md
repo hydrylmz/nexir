@@ -1807,3 +1807,73 @@ correction above).
 - **Not run.** Nothing in the behaviour-claim rests on an unrun test: both changed lines are hit
   by the suite above. What remains unobserved is the same list PR #21 owed - the manual Export
   window steps - which this PR does not touch.
+
+## Checkpoint - 2026-12-28 (the warn-level clippy findings PR #22 exposed are fixed, and the owner's manual export runs came back)
+
+Two things belong to this date and they are kept apart deliberately: PR #23,
+`fix/clippy-warnings-ui-examples-bench`, whose numbers this file measured; and reports from the
+owner's own machine, which are claims this file did not measure and does not upgrade.
+
+**PR #23 - the ten warn-level items PR #22 named and left alone**
+
+- **Four `collapsible_if` sites** (`ui/src/app.rs:1514`, `ui/src/layout/inspector.rs:1856`,
+  `ui/src/layout/media_pool.rs:369`, `ui/src/layout/timeline.rs:691`). Each became one let-chain, so
+  the outer condition still short-circuits the `if let`: the import dialog opens only on a click, the
+  track fader moves only on a drag or click that has a pointer position, and the output stream pauses
+  only when audio was playing and the stream exists. This form needs edition 2024, which `ui` has and
+  the lib does not, so none of these four is a pattern that transfers to `src`.
+- **`items_after_test_module`, `ui/src/layout/inspector.rs`.** The file opened with
+  `master_effect_tests` at line 38 and then carried 1.8k lines of items after it, which is why the
+  lint's report listed nearly the whole file. The module moved to the bottom, unchanged. That is also
+  now true of every test module in `ui`: after this move, all eight sit at the end of their file
+  (`main.rs` only declares `mod history_tests;` and `mod media_pool_tests;` at the top).
+- **`unused_assignments`, `examples/audio_stop_probe.rs:213`.** `stop_reason` was initialised to an
+  empty string no path ever read - each `break` writes the verdict, and the only read is the line
+  after the loop. It is now declared uninitialised and immutable, so the invariant the lint had
+  proved becomes a compile error if anyone ever assigns to it twice.
+- **`if_same_then_else`, `examples/audio_stop_probe.rs:251`.** The old-clock branch and the
+  expects-no-audio branch had the same body on purpose: the probe runs one fixture under both rules.
+  The conditions are merged with `||` and the reason is written in the branch. `||` keeps the short
+  circuit, so `gate.expects_audio()` is still not consulted in old-clock mode.
+- **`unnecessary_cast` and `while_let_loop`, `examples/g3_drain_probe.rs`.** A `usize as usize`
+  removed, and the post-EOF drain now reads `while let Ok(Some(frame)) = dec3.drain_into(&mut buf3)`.
+  It still ends on `Ok(None)`, on `Err`, and on the frame it was searching for, which is exactly what
+  the `Ok(None) | Err(_) => break` arm did.
+- **`too_many_arguments`, `src/bin/bench.rs:5823` - the one suppression.** `run_interop_class` takes
+  eight arguments and now carries `#[allow(clippy::too_many_arguments)]` with the reason in its doc
+  comment: the parameters are one fixture description (inputs, size, repeats, frames) plus a label and
+  the probed capability, and that file already allows this on its five other pass runners. Grouping
+  them into a struct is a refactor this change has no business making.
+- **Deliberately untouched: the lib's own style warnings.** `nexir (lib)` 19 and `nexir (lib test)` 41
+  before this PR, the same after, including `drop_non_drop` at `src/export/engine.rs:894` and `:1008`.
+  Those sit in audio and export code, not in the shell, and they are a separate decision from keeping
+  a mechanical pass mechanical.
+- **Before and after, same machine, same command.** Parent head `8d053fb`: exit 0; `ui` 5,
+  `examples/audio_stop_probe.rs` 2, `examples/g3_drain_probe.rs` 2, `src/bin/bench.rs` 1, lib 19, lib
+  test 41. This head: exit 0; those four targets report **nothing**, lib 19, lib test 41.
+  `cargo fmt --all -- --check` exit 0; `cargo test --workspace` **515 passed, 0 failed, 0 ignored**
+  (lib 467, `ui` 40, `audio_dsp_bench` 3, `bench` 4, `handler_as_hal_probe` 1), NVENC tests running
+  rather than skipping as the previous checkpoint says they do on this machine. CI runs only
+  `Format, build, GPU-free tests` and does not run clippy, so the clippy exit 0 recorded here is a
+  local measurement and is labelled as one every time it is written down.
+- **What this cannot claim.** No test covers the four collapsed conditions or the probe's merged
+  branch. Their equivalence is argued from evaluation order above; the suite is a regression net for
+  the rest of the workspace, not evidence about those lines.
+
+**Owner-reported passes on the manual list PR #21 owed**
+
+- **Reported by the owner, no log attached.** Cancel mid-export, then Close, then a new export started
+  afterwards; and a device-loss run with dxcap as the capture source. Reported as passing. No log
+  file, no timings, no screenshots came with that, so what is on record is the **claim**: this file
+  says nothing about how long the cancel took to land or what the log printed, because neither was
+  supplied.
+- **What the report does settle.** The Cancel path has been seen in a running app rather than only in
+  its unit tests, and a second export started after a cancel is reported as not tripping the
+  one-export guard. The abandoned-channel branch is still unobserved in the same way as before: it has
+  no manual trigger, because it needs a dispatch thread to die outside `catch_unwind`.
+- **What stays unmeasured: the 3 s exit wait.** `EXPORT_LOSS_EXIT_WAIT` was called a judgement, not a
+  measurement, when this file first recorded it, and it is still a judgement. The device-loss run that
+  came back carried no timing, so it cannot be read as evidence that 3 s is long enough or too short,
+  and the earlier checkpoints that said a forced device loss during an export had never been observed
+  stay as written for their own runs. Closing this needs a dxcap loss with an export in flight and a
+  stopwatch on the window close - not another verbal pass.

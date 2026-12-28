@@ -5820,6 +5820,13 @@ fn print_interop_detail(r: &InteropReading) {
 /// producing frames. **Running out of frames is not one of them** — that is a
 /// property of the fixture, handled by the span calculation inside the pass and
 /// reported per row.
+///
+/// Eight arguments: the lint stays allowed, as it does for the other pass runners here
+/// (`planes_for_source`, `add_grade_chain`, `retire_frame`, `submit_frame`,
+/// `media_encode_pass`). The parameters are one fixture description (inputs, size, repeats,
+/// frames) plus the row's label and the probed capability; grouping them into a struct would
+/// be a refactor that changes nothing about what the row measures.
+#[allow(clippy::too_many_arguments)]
 fn run_interop_class(
     device: &Arc<GpuDevice>,
     label: &str,

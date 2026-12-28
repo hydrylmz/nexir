@@ -35,34 +35,6 @@ fn effect_kind(effect: &AudioEffectConfig) -> AudioEffectKind {
     }
 }
 
-#[cfg(test)]
-mod master_effect_tests {
-    use super::*;
-    use nexir::audio::effects::AudioEffectChainConfig;
-
-    #[test]
-    fn public_effect_menu_excludes_legacy_compatibility_effect() {
-        assert_eq!(PUBLIC_EFFECT_KINDS.len(), 5);
-        assert!(PUBLIC_EFFECT_KINDS.iter().all(|kind| matches!(
-            kind,
-            AudioEffectKind::Compressor
-                | AudioEffectKind::TruePeakLimiter
-                | AudioEffectKind::NoiseReduction
-                | AudioEffectKind::Reverb
-                | AudioEffectKind::Delay
-        )));
-    }
-
-    #[test]
-    fn effect_kind_maps_each_public_effect() {
-        let mut chain = AudioEffectChainConfig::default();
-        for kind in PUBLIC_EFFECT_KINDS {
-            let id = chain.add(kind).unwrap();
-            assert_eq!(effect_kind(&chain.slot_mut(id).unwrap().effect), kind);
-        }
-    }
-}
-
 pub struct InspectorState {
     // Local edit copies — written back to the project on change
     pub scale: f32,
@@ -1853,12 +1825,10 @@ fn draw_master_audio_effects(ui: &mut Ui, project: &mut Project, history: &mut H
                 if candidate.move_slot(id, index + 1).is_ok() {
                     changed = true;
                 }
-            } else if slot_changed {
-                if let Some(slot) = candidate.slot_mut(id) {
-                    slot.enabled = enabled;
-                    slot.effect = effect;
-                    changed = true;
-                }
+            } else if slot_changed && let Some(slot) = candidate.slot_mut(id) {
+                slot.enabled = enabled;
+                slot.effect = effect;
+                changed = true;
             }
         }
     });
@@ -1866,5 +1836,33 @@ fn draw_master_audio_effects(ui: &mut Ui, project: &mut Project, history: &mut H
     if changed && candidate.validate().is_ok() {
         history.record(project);
         project.master_audio_effects = candidate;
+    }
+}
+
+#[cfg(test)]
+mod master_effect_tests {
+    use super::*;
+    use nexir::audio::effects::AudioEffectChainConfig;
+
+    #[test]
+    fn public_effect_menu_excludes_legacy_compatibility_effect() {
+        assert_eq!(PUBLIC_EFFECT_KINDS.len(), 5);
+        assert!(PUBLIC_EFFECT_KINDS.iter().all(|kind| matches!(
+            kind,
+            AudioEffectKind::Compressor
+                | AudioEffectKind::TruePeakLimiter
+                | AudioEffectKind::NoiseReduction
+                | AudioEffectKind::Reverb
+                | AudioEffectKind::Delay
+        )));
+    }
+
+    #[test]
+    fn effect_kind_maps_each_public_effect() {
+        let mut chain = AudioEffectChainConfig::default();
+        for kind in PUBLIC_EFFECT_KINDS {
+            let id = chain.add(kind).unwrap();
+            assert_eq!(effect_kind(&chain.slot_mut(id).unwrap().effect), kind);
+        }
     }
 }
