@@ -3,9 +3,17 @@ use std::sync::{mpsc, Mutex};
 
 const QUEUE_DEPTH: usize = 8;
 
+/// The frame queue between the render thread and the CPU encoder worker.
+///
+/// Both ends reach it through one `Arc<EncoderQueue>`, which is why the `Receiver` lives
+/// here instead of being moved into the worker. The cost of that shape is the reason
+/// `close_on_exit` exists and is not a courtesy: while a `Receiver` is alive, a `push` on
+/// a full queue blocks waiting for a slot, and a worker that has already died will never
+/// free one.
 pub struct EncoderQueue {
     tx: mpsc::SyncSender<QueueItem>,
-    rx: Mutex<mpsc::Receiver<QueueItem>>,
+    /// `None` once the encoder worker has finished. See `close`.
+    rx: Mutex<Option<mpsc::Receiver<QueueItem>>>,
 }
 
 pub enum QueueItem {
@@ -14,19 +22,54 @@ pub enum QueueItem {
     AllDone,
 }
 
+/// Why [`EncoderQueue::push`] could not hand an item over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushFailed {
+    /// The encoder worker has finished, so nothing queued from here on would be encoded.
+    ///
+    /// This is `mpsc`'s disconnection, which is only reachable through `close`: the
+    /// `Receiver` is owned by the queue, so it outlives the worker unless the worker
+    /// drops it on its way out.
+    WorkerFinished,
+}
+
+/// Closes an [`EncoderQueue`] when it goes out of scope.
+///
+/// Returned by [`EncoderQueue::close_on_exit`]. A `Drop` guard rather than a trailing
+/// `close()` call because the worker this guards leaves by `?`, by `return` and by panic,
+/// and all three have to disconnect the queue. A receiver left alive behind a dead worker
+/// is a render thread parked inside `send` forever: the export reports progress until it
+/// stops reporting anything, Cancel does not reach a thread blocked in `send`, and the
+/// encoder's real error is never reported because the dispatch thread never gets as far
+/// as joining the worker.
+pub struct QueueCloseOnExit<'a> {
+    queue: &'a EncoderQueue,
+}
+
+impl Drop for QueueCloseOnExit<'_> {
+    fn drop(&mut self) {
+        self.queue.close();
+    }
+}
+
 impl EncoderQueue {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::sync_channel(QUEUE_DEPTH);
         Self {
             tx,
-            rx: Mutex::new(rx),
+            rx: Mutex::new(Some(rx)),
         }
     }
 
-    pub fn push(&self, item: QueueItem) {
-        if self.tx.send(item).is_err() {
-            log::debug!("[export] encoder queue receiver disconnected");
-        }
+    /// Hand one item to the encoder worker, waiting for a slot if the queue is full.
+    ///
+    /// Fails once the worker has closed the queue. `mpsc` disconnects a channel when its
+    /// `Receiver` drops, and a `send` already parked on a full queue is woken by that same
+    /// drop, so the blocked case and the later case fail the same way. Before this
+    /// returned `()` and logged at `debug`, a dead worker left the render thread rendering
+    /// the rest of the timeline into a queue nobody read.
+    pub fn push(&self, item: QueueItem) -> Result<(), PushFailed> {
+        self.tx.send(item).map_err(|_| PushFailed::WorkerFinished)
     }
 
     /// Stop the encoder worker without panicking if it has already failed.
@@ -34,17 +77,158 @@ impl EncoderQueue {
         let _ = self.tx.send(QueueItem::AllDone);
     }
 
+    /// Drop the `Receiver`, which is what disconnects every parked and future `push`.
+    ///
+    /// Private on purpose: only the worker may close the queue, because `pop` holds this
+    /// mutex across a blocking `recv` and a `close` from another thread would wait behind
+    /// it. The worker closes the queue from its own thread, after `pop` has returned, via
+    /// `close_on_exit`.
+    ///
+    /// Idempotent, and it does not send `AllDone`: it says "no worker is coming back", not
+    /// "the render is over". Poison is recovered with `into_inner` because the guarded
+    /// value is a plain `Option` around an `mpsc` type with no Rust-side invariant to
+    /// break, and this must not be the thing that panics on the way out of a dying worker.
+    fn close(&self) {
+        let mut guard = self
+            .rx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let receiver = guard.take();
+        drop(guard);
+        drop(receiver);
+    }
+
+    /// Close the queue when the returned guard drops. See [`QueueCloseOnExit`].
+    pub fn close_on_exit(&self) -> QueueCloseOnExit<'_> {
+        QueueCloseOnExit { queue: self }
+    }
+
+    /// Next item, or `None` once there will be no more: the worker left, the queue was
+    /// closed, or the sender is gone.
+    ///
+    /// A poisoned mutex is read as `None` rather than made to panic here, because the caller
+    /// treats `None` as "drain and exit", which is the safe reading from a thread that is on
+    /// its way out anyway. The same goes for `try_pop`.
     pub fn pop(&self) -> Option<QueueItem> {
-        self.rx.lock().unwrap().recv().ok()
+        let mut guard = self.rx.lock().ok()?;
+        guard.as_mut()?.recv().ok()
     }
 
     pub fn try_pop(&self) -> Option<QueueItem> {
-        self.rx.lock().unwrap().try_recv().ok()
+        let mut guard = self.rx.lock().ok()?;
+        guard.as_mut()?.try_recv().ok()
     }
 }
 
 impl Default for EncoderQueue {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(index: usize) -> QueueItem {
+        QueueItem::Frame(RawFrame {
+            frame_index: index,
+            pts: 0,
+            data: vec![0u8; 8],
+        })
+    }
+
+    #[test]
+    fn a_queued_frame_is_popped_once_and_nothing_comes_after_the_queue_is_closed() {
+        let queue = EncoderQueue::new();
+        assert!(queue.push(frame(0)).is_ok());
+        assert!(matches!(queue.pop(), Some(QueueItem::Frame(_))));
+        assert!(queue.try_pop().is_none(), "one item in, one item out");
+
+        // Called directly because a test in this module may: production code only reaches
+        // `close` through the guard, so that the worker's own thread is the one closing.
+        queue.close();
+
+        assert!(queue.pop().is_none(), "a closed queue has no receiver");
+        assert_eq!(
+            queue.push(frame(1)),
+            Err(PushFailed::WorkerFinished),
+            "a push after the worker finished must say so, not be logged and dropped"
+        );
+    }
+
+    /// The reason `push` returns a `Result` at all.
+    ///
+    /// `QUEUE_DEPTH` pushes fill the channel with nobody consuming, so the ninth parks.
+    /// Then the worker finishes - here that is this thread dropping its guard, which drops
+    /// the `Receiver` - and the parked `send` has to come back as an error. If `mpsc` left
+    /// that thread parked, the export would hang with the progress bar stuck where the
+    /// encoder died, and Cancel could not reach a thread blocked inside `send`.
+    #[test]
+    fn a_push_parked_on_a_full_queue_fails_when_the_worker_finishes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let queue = std::sync::Arc::new(EncoderQueue::new());
+        for i in 0..QUEUE_DEPTH {
+            queue
+                .push(frame(i))
+                .expect("the queue has room before anything is drained");
+        }
+
+        // This thread stands in for the encoder worker: holding the guard is the whole
+        // difference between a queue with a living worker and a finished one.
+        let _closed_on_exit = queue.close_on_exit();
+
+        // Stands in for the render thread, which is the caller that blocks.
+        let returned = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&returned);
+        let rendering = std::sync::Arc::clone(&queue);
+        let render = std::thread::Builder::new()
+            .name("queue-push-test-render".into())
+            .spawn(move || {
+                let outcome = rendering.push(frame(QUEUE_DEPTH));
+                flag.store(true, Ordering::SeqCst);
+                outcome
+            })
+            .expect("spawn the pushing render thread");
+
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        assert!(
+            !returned.load(Ordering::SeqCst),
+            "the ninth push came back while the worker was alive and the queue was still \
+             full, so it never parked and this test would prove nothing"
+        );
+
+        drop(_closed_on_exit);
+        let outcome = render
+            .join()
+            .expect("the render thread must not panic on the way out");
+        assert_eq!(
+            outcome,
+            Err(PushFailed::WorkerFinished),
+            "a push that was parked when the worker finished has to report the worker, not \
+             wait for a slot that no frame will ever free"
+        );
+    }
+
+    /// Same mechanism, driven the way the engine drives it: the guard is created inside
+    /// the worker and the queue is never closed by hand.
+    #[test]
+    fn the_guard_closes_the_queue_when_the_worker_panics() {
+        let queue = std::sync::Arc::new(EncoderQueue::new());
+        let panicking = std::sync::Arc::clone(&queue);
+        let handle = std::thread::spawn(move || {
+            let _closed_on_exit = panicking.close_on_exit();
+            panic!("the encoder worker died at frame 3");
+        });
+        let panicked = handle.join().is_err();
+
+        assert!(panicked, "the test thread must actually panic");
+        assert_eq!(
+            queue.push(frame(0)),
+            Err(PushFailed::WorkerFinished),
+            "a panic has to disconnect the queue as reliably as a return does, or the \
+             render thread waits for a worker that is gone"
+        );
     }
 }

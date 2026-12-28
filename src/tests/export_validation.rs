@@ -1394,6 +1394,125 @@ mod export_validation {
         }
     }
 
+    /// The top-level box order of an ISO-BMFF file, read from its own bytes.
+    ///
+    /// Box headers only: each `size` is trusted to cover its payload, which is what makes
+    /// this a walk rather than a parser, and the panic on a size that runs past the end of
+    /// the file is the check that the walk was valid at all. A 32-bit size of 1 means the
+    /// real 64-bit size follows the type; a 0 means the box runs to end of file.
+    fn top_level_mp4_boxes(path: &Path) -> Vec<String> {
+        let bytes = std::fs::read(path)
+            .unwrap_or_else(|e| panic!("reading {} failed: {e}", path.display()));
+        let mut names = Vec::new();
+        let mut off = 0usize;
+        while off + 8 <= bytes.len() {
+            let size32 =
+                u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+            let name = String::from_utf8_lossy(&bytes[off + 4..off + 8]).to_string();
+            let (size, header) = if size32 == 1 {
+                assert!(
+                    off + 16 <= bytes.len(),
+                    "{}: box `{name}` at {off} claims a 64-bit size but the file ends inside \
+                     its header",
+                    path.display()
+                );
+                let large = u64::from_be_bytes(bytes[off + 8..off + 16].try_into().unwrap());
+                (large, 16usize)
+            } else if size32 == 0 {
+                ((bytes.len() - off) as u64, 8usize)
+            } else {
+                (u64::from(size32), 8usize)
+            };
+            assert!(
+                size >= header as u64 && off + size as usize <= bytes.len(),
+                "{}: box `{name}` at {off} claims {size} bytes, which does not fit in the \
+                 {} bytes that are left, so the box walk is meaningless and this file is not \
+                 a well-formed mp4",
+                path.display(),
+                bytes.len() - off
+            );
+            names.push(name);
+            off += size as usize;
+        }
+        names
+    }
+
+    /// An Mp4 export has to be "faststart": `moov` before `mdat`, so a player can start
+    /// playing before the file has finished downloading.
+    ///
+    /// The container's bytes are the only place this can be checked: nothing in the encoder
+    /// or muxer API reports where the index ended up, and `av_opt_set(.., "movflags",
+    /// "faststart", ..)` returns success whether or not the muxer still has time to act on
+    /// it. On the pinned FFmpeg build the move happens during the trailer write (FFmpeg
+    /// logs "Starting second pass: moving the moov atom to the beginning of the file"
+    /// there), so the deadline the call site has to meet is
+    /// [`crate::export::muxer::Muxer::finalise_sync`], not `avformat_write_header`.
+    ///
+    /// Which was measured here rather than assumed. The ported branch moved the call above
+    /// the header write on the theory the existing placement was too late, and moving it to
+    /// either side of `avformat_write_header` in `Muxer::open` changed nothing about the
+    /// box order, so that theory was wrong and `muxer.rs` is untouched by this change.
+    /// Deleting the option entirely does turn this red, to
+    /// `["ftyp", "free", "mdat", "moov"]`, which is what makes this a guard for the request
+    /// being made at all rather than for where the line sits.
+    ///
+    /// VP9 rather than H.264 so the test needs no GPU: `requires_hardware_encoder` declines
+    /// a software H.264 encode on purpose, while ProRes and VP9 are native FFmpeg (see
+    /// [`crate::export::job::VideoCodec::requires_hardware_encoder`]).
+    #[test]
+    fn cpu_mp4_export_is_faststart() {
+        init_logging();
+        let _guard = export_lock();
+        let png = scratch("faststart").with_extension("png");
+        let mp4 = scratch("faststart").with_extension("mp4");
+        write_test_pattern(&png);
+
+        // Five frames: the box order is decided by the header and the trailer, not by how
+        // much payload sits between them.
+        let duration_pts = 5 * (TB.den / FPS.num);
+        let harness = build_harness(&png, duration_pts);
+        let mut job = make_job(mp4.clone(), duration_pts);
+        job.video_codec = VideoCodec::Vp9;
+        // `Crf` is only offered for H.264/H.265; `validate` rejects it for anything else.
+        job.quality = VideoQuality::TargetBitrate(2_000_000);
+
+        let (phase, was_nvenc) =
+            run_export(&harness, job, true, std::time::Duration::from_secs(180));
+        assert_eq!(phase, ExportPhase::Done, "export did not finish: {phase:?}");
+        assert!(
+            !was_nvenc,
+            "force_cpu was set and VP9 cannot reach NVENC, so a GPU backend here means the \
+             probe lied and the test is no longer about the CPU path"
+        );
+
+        let names = top_level_mp4_boxes(&mp4);
+        let moov = names.iter().position(|n| n == "moov");
+        let mdat = names.iter().position(|n| n == "mdat");
+        assert!(
+            moov.is_some() && mdat.is_some(),
+            "no `moov`/`mdat` pair among the top-level boxes {names:?}, so this file cannot \
+             say anything about faststart"
+        );
+        let (moov, mdat) = (moov.unwrap(), mdat.unwrap());
+        assert!(
+            moov < mdat,
+            "the exported .mp4 puts `moov` at {moov} and `mdat` at {mdat}: {names:?}. The \
+             muxer only moves the index when `Muxer::open` asks it to with \
+             `movflags=faststart` before the trailer is written, so a request that is gone, \
+             or one that arrives after the trailer, looks exactly like this."
+        );
+
+        let _ = std::fs::remove_file(&png);
+        if std::env::var("NEXIR_KEEP_EXPORT").is_ok() {
+            eprintln!(
+                "[export_validation] kept faststart export at {}",
+                mp4.display()
+            );
+        } else {
+            let _ = std::fs::remove_file(&mp4);
+        }
+    }
+
     #[test]
     fn external_audio_is_muxed_at_its_timeline_duration() {
         init_logging();
