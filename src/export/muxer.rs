@@ -45,7 +45,7 @@ impl Muxer {
         unsafe {
             let mut ctx: *mut AVFormatContext = std::ptr::null_mut();
             let format_name = CString::new(job.container.format_name()).unwrap();
-            let output_path = CString::new(output.to_str().unwrap()).unwrap();
+            let output_path = output_path_arg(output)?;
 
             let ret = avformat_alloc_output_context2(
                 &mut ctx,
@@ -238,6 +238,23 @@ impl Muxer {
     }
 }
 
+/// The output path in the one form FFmpeg's C API accepts.
+///
+/// FFmpeg takes `*const c_char`, so a path that is not valid UTF-8 or that carries an
+/// interior NUL cannot be handed over at all, and this says so as an error. It used to
+/// `unwrap` instead, and [`crate::export::engine::ExportEngine::start`] runs on the app's
+/// own thread (`start_export` in `ui/src/app.rs`), so one bad path took the window down
+/// instead of closing the Export window with a message like every other open failure.
+fn output_path_arg(output: &Path) -> Result<CString, MuxError> {
+    let text = output.to_str().ok_or_else(|| {
+        MuxError::OpenFile(format!(
+            "cannot write to {output:?}: the path is not valid UTF-8"
+        ))
+    })?;
+    CString::new(text)
+        .map_err(|_| MuxError::OpenFile(format!("cannot write to {output:?}: invalid path")))
+}
+
 impl Drop for MuxerInner {
     fn drop(&mut self) {
         if !self.finalised && !self.ctx.is_null() {
@@ -262,4 +279,48 @@ pub enum MuxError {
     WriteHeader(String),
     Write(String),
     Trailer(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::output_path_arg;
+
+    /// The path an export can actually be given.
+    #[test]
+    fn an_ordinary_path_becomes_one_nul_terminated_string() {
+        let arg = output_path_arg(std::path::Path::new("out/export.mp4")).expect("a plain path");
+        assert_eq!(
+            arg.to_bytes(),
+            b"out/export.mp4",
+            "FFmpeg is handed the path itself, not a quoting of it"
+        );
+    }
+
+    /// The case the `unwrap` used to panic on: a NUL is where the C string ends, so a
+    /// path carrying one cannot be passed on, and `PathBuf` will happily hold it.
+    #[test]
+    fn a_path_carrying_a_nul_is_refused_rather_than_panicking() {
+        let with_nul = std::path::PathBuf::from("out/ex\0rt.mp4");
+        let error = output_path_arg(&with_nul)
+            .expect_err("a path with an interior NUL cannot become a C string");
+        assert!(
+            format!("{error:?}").contains("invalid path"),
+            "the export should say which path it refused: {error:?}"
+        );
+    }
+
+    /// The other half, on the only platform that ships: a lone surrogate is a legal
+    /// Windows file name and has no UTF-8 form, which is what `to_str` reports.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_that_is_not_valid_utf8_is_refused_rather_than_panicking() {
+        use std::os::windows::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_wide(&[u16::from(b'a'), 0xD800, u16::from(b'b')]);
+        let error = output_path_arg(std::path::Path::new(&name))
+            .expect_err("a lone surrogate has no UTF-8 form");
+        assert!(
+            format!("{error:?}").contains("not valid UTF-8"),
+            "the export should say what is wrong with the path: {error:?}"
+        );
+    }
 }
