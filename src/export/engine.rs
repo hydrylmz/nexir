@@ -8,7 +8,7 @@ use crate::export::progress::{
     progress_channel, ExportDispatch, ExportPhase, ProgressReceiver, ProgressSender,
 };
 use crate::export::queue::{EncoderQueue, QueueItem};
-use crate::export::renderer::ExportRenderer;
+use crate::export::renderer::{ExportRenderer, RenderError};
 use crate::export::video_encoder::{VideoEncoder, VideoEncoderBackend};
 use crate::interop::capability::InteropCapability;
 use crate::interop::cuda_context::CudaContext;
@@ -269,8 +269,21 @@ impl ExportEngine {
                     segments.len()
                 );
 
+                /// Why the render stopped, carrying the one fact the coordinator still
+                /// needs after it has joined the encoder worker.
+                enum RenderStop {
+                    /// The render failed on its own account, so its message is the
+                    /// export's error, as it has always been.
+                    Failed(String),
+                    /// The render stopped because the encoder worker was already gone.
+                    /// That says nothing about *why* the worker left, and the coordinator
+                    /// reaches the reason by joining it, so this is the one message that
+                    /// may be replaced below.
+                    WorkerGone(String),
+                }
+
                 let render_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                    || -> Result<ExportRenderer, String> {
+                    || -> Result<ExportRenderer, RenderStop> {
                         let mut renderer = ExportRenderer::new(
                             Arc::clone(&device_clone),
                             Arc::clone(&scheduler_clone),
@@ -293,7 +306,15 @@ impl ExportEngine {
                             log::info!("[export] starting segment {i}/{}", segments.len());
                             renderer
                                 .render_segment(seg, &queue, &prog_tx)
-                                .map_err(|e| format!("render_segment {i} failed: {e:?}"))?;
+                                .map_err(|e| {
+                                    let message = format!("render_segment {i} failed: {e:?}");
+                                    match e {
+                                        RenderError::EncoderGone(_) => {
+                                            RenderStop::WorkerGone(message)
+                                        }
+                                        _ => RenderStop::Failed(message),
+                                    }
+                                })?;
                             log::info!("[export] segment {i} complete");
                             if prog_tx.control().is_cancelled() {
                                 break;
@@ -308,9 +329,17 @@ impl ExportEngine {
                 queue.finish();
 
                 let mut first_error = None;
+                // Set when the render stopped only because the encoder worker had gone. See
+                // the join below, which prefers the worker's own reason over this message.
+                let mut render_stopped_at_dead_worker = false;
                 let mut renderer = match render_result {
                     Ok(Ok(renderer)) => Some(renderer),
-                    Ok(Err(error)) => {
+                    Ok(Err(RenderStop::Failed(error))) => {
+                        first_error = Some(error);
+                        None
+                    }
+                    Ok(Err(RenderStop::WorkerGone(error))) => {
+                        render_stopped_at_dead_worker = true;
                         first_error = Some(error);
                         None
                     }
@@ -357,7 +386,16 @@ impl ExportEngine {
                         )),
                     };
                     if let Err(e) = video_result {
-                        first_error.get_or_insert(e);
+                        if render_stopped_at_dead_worker {
+                            // The render could only say the worker had gone; this is the
+                            // reason the worker gave for going, and it is the one worth
+                            // reporting. It replaces rather than joins the list because
+                            // `first_error` is exactly that render message here, and the two
+                            // describe one failure seen from either end of the queue.
+                            first_error = Some(e);
+                        } else {
+                            first_error.get_or_insert(e);
+                        }
                     }
                 } else {
                     first_error.get_or_insert_with(|| "missing CPU video worker".to_string());
@@ -435,6 +473,15 @@ impl ExportEngine {
         muxer: Arc<Muxer>,
         prog_tx: ProgressSender,
     ) -> Result<(), String> {
+        // Runs on every path out of this function - `?`, `return`, or a panic - because it
+        // is what disconnects the queue. While the receiver is alive, a render thread
+        // parked on a full queue waits for a slot this worker is never going to free: the
+        // export would keep reporting progress with the encoder dead, Cancel would not
+        // reach a thread blocked inside `send`, and the error this function returns would
+        // never be reported at all, because the dispatch thread never gets as far as
+        // joining this one.
+        let _queue_closed_on_exit = queue.close_on_exit();
+
         let mut frames_encoded = 0usize;
         loop {
             match queue.pop() {

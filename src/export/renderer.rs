@@ -4,7 +4,7 @@ use crate::export::job::ExportJob;
 use crate::export::muxer::Muxer;
 use crate::export::partitioner::ExportSegment;
 use crate::export::progress::{ExportPhase, ProgressSender};
-use crate::export::queue::{EncoderQueue, QueueItem};
+use crate::export::queue::{EncoderQueue, PushFailed, QueueItem};
 use crate::export::readback::FrameReadback;
 use crate::export::video_encoder::VideoEncoderBackend;
 use crate::interop::nv12_encode::Nv12EncodeNode;
@@ -856,6 +856,20 @@ impl ExportRenderer {
         self.mux_nvenc_packets(packets, "encode submit")
     }
 
+    /// Reports a frame the encoder never received, in the form the coordinator expects.
+    ///
+    /// The queue's error can only say the worker was gone; the frame number is the part
+    /// worth having in a log when an export dies halfway through, because it says how much
+    /// of the timeline the encoder got through.
+    fn encoder_gone(frame_index: usize, failed: PushFailed) -> RenderError {
+        let reason = format!(
+            "the video encoder worker had already finished when frame {frame_index} was queued \
+             ({failed:?})"
+        );
+        log::error!("[export] {reason}");
+        RenderError::EncoderGone(reason)
+    }
+
     pub fn render_segment(
         &mut self,
         segment: &ExportSegment,
@@ -949,11 +963,13 @@ impl ExportRenderer {
                                     RenderError::GpuTimeout
                                 })?;
 
-                            queue.push(QueueItem::Frame(RawFrame {
-                                frame_index: prev_idx,
-                                pts: self.job.frame_pts(prev_idx),
-                                data: bytes,
-                            }));
+                            queue
+                                .push(QueueItem::Frame(RawFrame {
+                                    frame_index: prev_idx,
+                                    pts: self.job.frame_pts(prev_idx),
+                                    data: bytes,
+                                }))
+                                .map_err(|e| Self::encoder_gone(prev_idx, e))?;
                         }
 
                         self.frames_done += 1;
@@ -975,11 +991,13 @@ impl ExportRenderer {
                                     RenderError::GpuTimeout
                                 })?;
 
-                            queue.push(QueueItem::Frame(RawFrame {
-                                frame_index: prev_idx,
-                                pts: self.job.frame_pts(prev_idx),
-                                data: bytes,
-                            }));
+                            queue
+                                .push(QueueItem::Frame(RawFrame {
+                                    frame_index: prev_idx,
+                                    pts: self.job.frame_pts(prev_idx),
+                                    data: bytes,
+                                }))
+                                .map_err(|e| Self::encoder_gone(prev_idx, e))?;
                         }
 
                         self.frames_done += 1;
@@ -989,7 +1007,11 @@ impl ExportRenderer {
             }
 
             log::info!("[export] render_segment {} done", segment.index);
-            queue.push(QueueItem::SegmentDone {
+            // Losing this one is not an error: the segment is rendered, the dispatch thread
+            // owns the export's outcome, and a worker that has already finished has nothing
+            // to be told. A frame push would have failed long before this point anyway,
+            // because the queue holds eight frames and a finished worker drains none.
+            let _ = queue.push(QueueItem::SegmentDone {
                 segment_index: segment.index,
             });
         } else {
@@ -1176,6 +1198,11 @@ pub enum RenderError {
     ReadbackInit(String),
     ScheduleFailure,
     GpuTimeout,
+    /// The encoder worker was already gone when a rendered frame was handed over. The
+    /// dispatch thread joins that worker, so this error does not replace the encoder's own
+    /// failure - it is what lets the render stop early enough for that failure to be
+    /// reported at all, instead of parking on a full queue.
+    EncoderGone(String),
 }
 
 #[cfg(test)]

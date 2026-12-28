@@ -95,9 +95,12 @@ mod export_integration {
 
         let start = Instant::now();
         for i in 0..=4 {
-            queue.push(QueueItem::Frame(RawFrame {
+            let pushed = queue.push(QueueItem::Frame(RawFrame {
                 frame_index: i, pts: 0, data: vec![0u8; 64]
             }));
+            // `push` fails only once the worker that owns the receiver has finished, and
+            // nothing here closes the queue while the test is still filling it.
+            assert!(pushed.is_ok(), "the queue is still open while it is being filled");
         }
         assert!(start.elapsed() >= Duration::from_millis(50));
     }
