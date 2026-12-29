@@ -2265,3 +2265,38 @@ against the branch build.
 - The muxer lock is still avoided rather than bounded (the remainder above, unchanged).
 - `EncoderQueue::push` still retries on a 5 ms interval, so a render thread parked on a *full*
   queue still notices Cancel up to one interval late. The slot wait no longer does.
+
+## Checkpoint - 2026-12-29 (#25 merged: PR #30, and the manual checks that closed it)
+
+PR #30 merged into `main` as `0641fa2` (merge commit, head `e07e646` unchanged since it was
+opened, CI green), and issue **#25 closed** as `COMPLETED` at the same moment. The branch is gone
+locally and on origin.
+
+**Owner-reported manual checks — not agent-verified**
+
+The four checks below were run by hand on a machine with a real GPU by the project owner, on
+2026-12-29, and the result is reported second-hand. They matter because they are the four things the
+automated suite cannot show for the zero-copy path: it never exercises the UI, never destroys a
+device mid-export, and never starts a second export after a cancel in the same process.
+
+* Normal export produces the expected file.
+* Cancel, then export again from the same session: the second export works. This is the check with
+  the most force behind it. Anything the cancelled export failed to release — an encoder session, a
+  registered NV12 buffer, the CUDA context — shows up here rather than never, because NVENC allows
+  only a few concurrent sessions (the same cap that makes the existing tests drop their probe
+  session before starting) and because a worker that had to be detached would still be holding its
+  `Arc<wgpu::Buffer>` handles.
+* Device loss during an export is handled, i.e. it still reports as a lost device rather than as
+  something wrong with the project.
+* Closing the Export window during an export is handled.
+
+None of the four is something this session observed: the suite never drives the UI, never loses a
+device on purpose, and never runs a second export in a process that cancelled one. That is why they
+are recorded separately instead of being folded into the measured list above, which is only what was
+run here. They are claims this file did not measure and does not upgrade.
+
+With those in, #25's remaining risk is the one the entry above lists and this merge does not change:
+a **wedged GPU** (the render thread's unbounded `poll(WaitForSubmissionIndex)`), the unbounded
+muxer lock, and the 5 ms `push` retry interval. A genuinely hung driver has still never been
+reproduced, so the detach behaviour on the NVENC path is still an ownership argument rather than an
+observation.
