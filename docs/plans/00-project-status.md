@@ -2131,3 +2131,137 @@ different shape; three things had not. They are PR #24,
   (#28's own text carries the same list). A repro of a genuinely wedged encoder is still
   nobody's; the evidence the issue asked for has not been produced, only bounded teardown
   around a faked one.
+
+## Checkpoint - 2026-12-29 (#25 step 3: the NVENC encode, flush and mux moved onto a worker that owns the session)
+
+**What moved**
+
+- The zero-copy path's driver calls left the dispatch thread. `EncodeInterop` — the session, the
+  registered NV12 buffers, the bitstream buffers, the completion events — is now owned by a
+  `Worker` with `WorkerRole::Video`, and that thread is the only caller of `encode_frame`,
+  `reclaim_slot` and the end-of-stream flush. Before this the dispatch thread did all three inline
+  between rendering frames, so every NVENC call was a call the thread that renders, muxes and
+  reports the export had to survive, and a driver that never returned parked the whole export — no
+  cancel, no ending, no progress. That is #25's symptom, and the entry above named this as the hole
+  that the cancel and detach work could not reach.
+- **The render thread kept only what is not driver state**: `Nv12SlotViews` (one
+  `Arc<wgpu::Buffer>` per pipeline slot, plus the pitch the NVENC registration declared) and the
+  `SlotGate` half of the hand-off. `SharedBuffer::buffer` became `Arc<wgpu::Buffer>` for this,
+  because `wgpu::Buffer` is not `Clone` in wgpu 0.19.4 — and it is already `Send + Sync`, so this is
+  a handle clone and **not** a new `unsafe impl`. D3D12 owns the memory (CUDA only imports it), so
+  whichever side holds the last reference releases the resource, and `SharedBuffer::Drop` still runs
+  once, in its existing order, on whichever thread that turns out to be. That is what lets a worker
+  a cancelled export had to detach keep its encoder input alive: nothing else frees, unmaps or
+  reuses those buffers, and it has no path to the renderer's device either.
+- **The hand-off is one token per picture, not a per-slot permission slip**
+  (`export::queue::slot_gate`): the render thread marks a slot written when it *queues* a picture,
+  the worker marks it busy when NVENC *accepts* it, and sends the slot's token when NVENC has
+  finished reading it. Both counters are load-bearing, each against one specific failure:
+  - releasing purely because "the encoder is idle" sends a second token for the same encode as soon
+    as anything drains eagerly, and the next request then consumes a stale token and writes a buffer
+    the driver is still mapping — corrupted frames, and no error anywhere to say so;
+  - waiting on a slot nothing was ever queued into waits for a token that cannot exist. That is what
+    the first version of this did, and it hung **every NVENC export on frame 0**; the unit tests did
+    not catch it, the real encoder tests hung. `SlotGate::needs_release` is the question that
+    decides whether to ask, and it is also the fast path that keeps an encoder which is keeping up
+    from costing a queue round trip per frame.
+- **`QueueItem::GpuFrame` and `QueueItem::NeedSlot`** join `Frame`, `SegmentDone` and `AllDone`.
+  `NeedSlot` is not an optimisation: a token only ever comes from the worker draining NVENC, and a
+  worker with nothing queued is parked in `pop`, so a render thread that merely waited would
+  deadlock at the first wrap-around of the slot ring, waiting for the release that its own
+  not-yet-submitted frame was supposed to cause.
+- **Both backends now spawn a video worker**, so `stop_workers`, `CANCELLED_WORKER_GRACE`,
+  `WorkerLease` and the detach rules apply to NVENC exactly as they apply to libavcodec. A wedged
+  encoder now ends as `WorkerDetached` naming the worker instead of a frozen Export window.
+- **`param_enc` did not move**, which contradicts the plan sketched in the entry above ("a worker
+  that owns the `EncodeInterop` session and `param_enc`"), deliberately: it is a parameter-only
+  libavcodec context whose only use was `Muxer::open`, which copies what it needs including
+  extradata. Sending it with the session would move an `AVCodecContext` free to whenever a detached
+  thread happened to exit, so it is bound in the dispatch closure and freed where it always was.
+- Ordering the code depends on: `mark_written` before the queue push (the worker can answer while
+  the push is still in flight); `mark_busy` only after a successful `encode_frame`, because a
+  rejected picture never became a mapping and must not sit marked busy awaiting a release that
+  cannot come; `release_freed` after both `reclaim_slot` and `encode_frame`;
+  `release_freed(|_| false)` after the EOS flush, so a render thread finishing its last segment is
+  never left in a wait nobody can answer; and a worker that fails or panics drops its
+  `SlotReleaser`, which the render side reads as `WorkerFinished` so the coordinator reports the
+  worker's real error instead of stalling.
+
+**Behaviour changes a user can see**
+
+- `Rendering` progress now advances when a frame is handed to the worker, not when the driver
+  accepted it; the worker's `Encoding` count still counts accepted pictures. Both still report the
+  same total, and this is what the CPU path has always done.
+- A failing NVENC mux write now fails the export. The inline path logged it and carried on, which
+  produced a file with a hole in it reported as a success.
+- The EOS flush moved from the dispatch thread to the worker's `AllDone` arm, so a hung flush is a
+  detachable worker rather than a hung export.
+
+**Measured**
+
+Machine: RTX 3050, driver 32.0.16.1088, the pinned LGPL FFmpeg at `C:/ffmpeg`, Windows. Harness:
+`examples/nvenc_export_probe.rs`, added by this branch — `src/bin/bench.rs` already had an NVENC
+mode but it drives `EncodeInterop` directly and never builds an `ExportEngine`, so it cannot see
+which thread the encoder calls run on, which is exactly what changed here. The probe runs the path
+the Export window runs, one export per process, on a fixed empty-timeline canvas; the before
+numbers come from a second checkout of `d27ca95` carrying the same probe file, run alternating A/B
+against the branch build.
+
+| 300 frames, blank canvas | `d27ca95` | this branch | runs |
+|---|---|---|---|
+| 1920x1080 @ 30 | median 443.4 fps (434.6–448.5) | median 441.4 fps (438.3–447.8) | 7 alternating pairs |
+| 3840x2160 @ 30 | median 124.75 fps (124.2–125.1) | median 124.35 fps (124.1–124.7) | 6 alternating pairs |
+
+- **No throughput win is claimed.** On a blank canvas the encoder is not the bottleneck, so the
+  honest result is parity: about 0.5 % slower at 1080p (inside the spread of identical runs) and
+  about 0.3 % at 4K.
+- **The measurement caught a 2.5× regression that the tests did not.** The first version of the
+  hand-off polled `wait_until_free` with `sleep(PUSH_RETRY_WAIT)` (5 ms), which cost a whole sleep
+  interval on most frames: **178 fps against 443 fps**. Every unit test passed at that speed. A
+  timed `recv_timeout` — same cancel bound, wakes the moment a token lands — is what produced the
+  441 above. Only taking the baseline first caught it.
+- The existing NVENC export tests decode the same frame counts and PTS sequence as before the
+  change, which is the "the output did not change" evidence.
+  `NEXIR_REQUIRE_NVENC=1 cargo test -p nexir --lib -- nvenc` → **8 passed, 0 failed, 19 s** (the 8th
+  test is new, below).
+- `cargo fmt --check` clean. `cargo clippy --workspace --all-targets` adds no warnings — the only
+  lint on a changed file is the pair of `std::mem::drop` warnings in `engine.rs` that the base build
+  reports at the same two places.
+- `cargo test --workspace` passes except `profiling::tests::a_consistent_latency_series_is_not_flagged`,
+  which is pre-existing and environmental: it sleeps 10 ms twenty times and fails once measured
+  throughput drifts more than 10 % from the latency it stamped (observed: 88.0 vs 100.0 FPS). It
+  passes in isolation on this branch **and** on `d27ca95`, and fails in the full parallel suite on
+  this branch **and** on `d27ca95` unchanged. Unrelated to export; not touched here.
+
+**Tests added, and their honest limit**
+
+- `export::queue`: a hung encoder, simulated as a `SlotReleaser` that never releases, with the
+  render thread parked on the wait — Cancel ends it. Negative control: an encoder that does return
+  the slot ends the same wait normally with nothing cancelled, so the cancel test cannot pass on a
+  `wait_until_free` that simply always reports cancellation. A worker that went away mid-wait
+  reports `WorkerFinished`, not `Cancelled`. Per-slot keying (slot 3 stays needed while its own
+  picture is still in NVENC), the untouched-slot fast path, the already-released fast path, and
+  release-at-most-once.
+- `export::renderer`: `SlotWaitFailed::Cancelled` stops the segment (`Ok(false)`) and
+  `WorkerFinished` becomes `RenderError::EncoderGone`, because collapsing the two turns a dead
+  encoder into a silent "user cancelled".
+- `src/tests/export_validation.rs`:
+  `cancelling_a_zero_copy_nvenc_export_ends_it_and_frees_the_dispatch_thread` — the real driver,
+  600 frames, cancelled after 16 have been handed over, asserting one terminal `Cancelled` **and**
+  that `wait_for_dispatch` returns. The second assertion is the one that can see the #25 symptom; a
+  terminal phase on its own cannot.
+- Every wait above carries its own bound, so a regression fails instead of hanging the suite.
+- **No fault hooks were added to production code.** Every hung encoder above is a fake in a test.
+- **A genuinely wedged driver has still never been reproduced here.** What is measured is that the
+  waits the render thread now owns are reachable by Cancel, and that a real-driver export cancels
+  and frees its dispatch thread. What a driver that actually hangs would do afterwards remains
+  reasoned, not observed.
+
+**Still open, so #25 is not closed by this entry**
+
+- **A wedged GPU is not covered.** The render thread's `poll(WaitForSubmissionIndex)` is still
+  unbounded and this branch does not touch it: a GPU that stops making progress parks an export the
+  way a wedged encoder used to. #25 is about the encoder path, and that is what this is.
+- The muxer lock is still avoided rather than bounded (the remainder above, unchanged).
+- `EncoderQueue::push` still retries on a 5 ms interval, so a render thread parked on a *full*
+  queue still notices Cancel up to one interval late. The slot wait no longer does.
