@@ -1,5 +1,6 @@
 use crate::export::progress::ExportControl;
 use crate::export::renderer::RawFrame;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,15 @@ pub struct EncoderQueue {
     tx: mpsc::SyncSender<QueueItem>,
     /// `None` once the encoder worker has finished. See `close`.
     rx: Mutex<Option<mpsc::Receiver<QueueItem>>>,
+    /// The same fact as `rx` having been taken, in a form another thread can ask about.
+    ///
+    /// `rx`'s mutex is held across a blocking `recv` by [`EncoderQueue::pop`], so reading
+    /// `rx` from the teardown would queue behind the very worker the teardown is waiting
+    /// for - which is also why [`EncoderQueue::close`] is private. The teardown needs to
+    /// know whether a stop signal could still be read at all, and that is a one-bit
+    /// question. Set by `close` before the receiver is dropped, so it is true no later than
+    /// the disconnection it stands for.
+    closed: AtomicBool,
 }
 
 pub enum QueueItem {
@@ -101,6 +111,7 @@ impl EncoderQueue {
         Self {
             tx,
             rx: Mutex::new(Some(rx)),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -137,22 +148,20 @@ impl EncoderQueue {
         }
     }
 
-    /// Stop the encoder worker without panicking if it has already failed.
+    /// Tell the encoder worker to flush and stop, giving up at `deadline`.
     ///
-    /// Blocks until a slot frees. That is correct for an export that ran to the end - the
-    /// worker is reading, and it has to be told to flush - and wrong for a cancelled one,
-    /// where the thread this waits for may be the one that will never read again. A
-    /// cancelled export calls [`Self::finish_by`] instead.
-    pub fn finish(&self) {
-        let _ = self.tx.send(QueueItem::AllDone);
-    }
-
-    /// [`Self::finish`], but giving up at `deadline` rather than waiting for a slot forever.
+    /// This is the only way to stop the queue, and it is bounded on purpose. The call it
+    /// replaces was a blocking `send`, which is correct for an export that ran to the end -
+    /// the worker is reading, and it has to be told to flush - and fatal for a cancelled
+    /// one, where the thread being waited for may be the one that will never read again:
+    /// that is what left the Export window saying "Cancelling..." with no ending. A caller
+    /// that has not been cancelled yet passes a short deadline and asks again, which is what
+    /// `stop_workers` does; see [`crate::export::engine`] and [`Self::is_closed`].
     ///
     /// Returns `false` when `AllDone` was not handed over - either the worker had already
     /// gone, or the queue was still full when the deadline passed. Either way the caller has
     /// a worker that is not going to come back on the strength of this call alone, which is
-    /// what the deadline was for.
+    /// what the deadline was for. [`Self::is_closed`] tells the two apart.
     pub fn finish_by(&self, deadline: Instant) -> bool {
         let mut item = QueueItem::AllDone;
         loop {
@@ -178,12 +187,6 @@ impl EncoderQueue {
     /// Private on purpose: only the worker may close the queue, because `pop` holds this
     /// mutex across a blocking `recv` and a `close` from another thread would wait behind
     /// it. The worker closes the queue from its own thread, after `pop` has returned, via
-    /// `close_on_exit`.
-    ///
-    ///
-    /// Not public on purpose: only the worker should close the queue, because `pop` holds this
-    /// mutex across a blocking `recv` and a `close` from another thread would wait behind
-    /// it. The worker closes the queue from its own thread, after `pop` has returned, via
     /// `close_on_exit`. The one other caller is the export teardown test helper, which uses it
     /// to release a queue whose worker is gone - the same situation a real worker's
     /// `close_on_exit` produces.
@@ -199,7 +202,18 @@ impl EncoderQueue {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let receiver = guard.take();
         drop(guard);
+        self.closed.store(true, Ordering::Release);
         drop(receiver);
+    }
+
+    /// Whether the worker has closed the queue, i.e. whether anything sent from here could
+    /// still be read.
+    ///
+    /// Deliberately the flag and not `rx`: see the field. The alternative callers have is
+    /// [`EncoderQueue::finish_by`] returning `false`, which cannot be acted on by itself -
+    /// it means either "the worker is gone" or "the deadline passed", and says no more.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
     }
 
     /// Close the queue when the returned guard drops. See [`QueueCloseOnExit`].
@@ -460,6 +474,7 @@ impl SlotGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn frame(index: usize) -> QueueItem {
         QueueItem::Frame(RawFrame {
@@ -1135,6 +1150,62 @@ mod tests {
         assert!(
             matches!(gate.rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
             "a slot already released must not produce a second token"
+        );
+    }
+
+    /// The teardown asks whether the worker is gone before it tries the stop signal, and it asks
+    /// from a thread whose whole purpose is waiting for that worker. `rx` cannot answer: `pop`
+    /// holds its mutex across a blocking `recv`, so the question would queue behind the very
+    /// thread that has to answer it - which is the same reason `close` is private.
+    #[test]
+    fn a_closed_queue_says_so_without_waiting_behind_the_worker() {
+        let queue = Arc::new(EncoderQueue::new());
+        let (holding_tx, holding_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let parked = {
+            let queue = Arc::clone(&queue);
+            std::thread::Builder::new()
+                .name("queue-pop-under-test".into())
+                .spawn(move || {
+                    // Exactly the lock `pop` takes, held across a wait: a worker that is parked
+                    // on an empty queue is inside `recv` with this mutex in hand.
+                    let guard = queue.rx.lock().unwrap();
+                    let _ = holding_tx.send(());
+                    let _ = release_rx.recv_timeout(Duration::from_secs(2));
+                    drop(guard);
+                })
+                .expect("spawn the parked worker")
+        };
+        holding_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the worker should be inside the queue's mutex");
+
+        let started = Instant::now();
+        assert!(
+            !queue.is_closed(),
+            "the worker is parked, not gone, and that is the difference the teardown acts on"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the answer must not come from the mutex the worker is holding: {:?}",
+            started.elapsed()
+        );
+
+        release_tx.send(()).expect("release the parked worker");
+        parked
+            .join()
+            .expect("the parked worker should come back when released");
+
+        // And the same question now reads the other way, which is what stops the teardown
+        // offering a stop signal to a worker that will never read it.
+        queue.close();
+        assert!(
+            queue.is_closed(),
+            "closing must be visible to other threads"
+        );
+        assert!(
+            !queue.finish_by(Instant::now()),
+            "a closed queue does not take the stop signal, which is why the two are read together"
         );
     }
 }

@@ -6,7 +6,7 @@ use crate::export::job::ExportJob;
 use crate::export::muxer::Muxer;
 use crate::export::partitioner::SegmentPartitioner;
 use crate::export::progress::{
-    progress_channel, ExportDispatch, ExportPhase, ProgressReceiver, ProgressSender,
+    progress_channel, ExportControl, ExportDispatch, ExportPhase, ProgressReceiver, ProgressSender,
 };
 use crate::export::queue::{slot_gate, EncoderQueue, QueueItem, SlotReleaser};
 use crate::export::renderer::{ExportRenderer, RenderError};
@@ -35,9 +35,31 @@ use std::time::{Duration, Instant};
 /// needs to finish its last frame and flush, and short enough that a wedged driver does not
 /// leave the Export window saying "Cancelling..." for the rest of the session.
 ///
-/// It applies only after a cancel. A normal export keeps its unbounded waits, so a slow
-/// finalisation is never cut off. See [`stop_workers`].
+/// It applies only after a cancel - including a cancel that arrives while the export is
+/// already winding down, which starts the grace from that moment. A normal export keeps its
+/// unbounded waits, so a slow finalisation is never cut off. See [`stop_workers`].
 const CANCELLED_WORKER_GRACE: Duration = Duration::from_secs(10);
+
+/// How long one step of the export's teardown is while nobody has cancelled.
+///
+/// The teardown's waits stay unbounded for an export that ran to the end - a slow
+/// finalisation is not a hung one - but they are taken in slices this long, with the cancel
+/// flag read between them. That is what makes the difference between "unbounded" and
+/// "unreachable": a user who cancels while the last frames are still being flushed gets the
+/// same ending as one who cancels during the render, and the grace runs from the press.
+///
+/// Twenty milliseconds is two frames of nothing next to the ten-second grace it precedes,
+/// and small enough that a Cancel during the drain feels like a Cancel anywhere else. It
+/// costs one wakeup per slice on a thread that is waiting anyway.
+const TEARDOWN_POLL: Duration = Duration::from_millis(20);
+
+/// How often a teardown that is waiting without a cancel says it is still waiting.
+///
+/// The honest alternative to putting a cap on the unbounded wait, which is what the entry
+/// above refuses to do, is leaving evidence: with a heartbeat in the session log, "slow
+/// finalisation" and "hung worker" can be told apart after the fact instead of being argued
+/// about. One line per worker per interval, and only while nothing was cancelled.
+const TEARDOWN_HEARTBEAT: Duration = Duration::from_secs(30);
 
 /// Which encoder worker the dispatch coordinator is stopping.
 #[derive(Clone, Copy, Debug)]
@@ -136,35 +158,76 @@ impl Worker {
         })
     }
 
-    /// Wait for this worker, bounded by `deadline` when the export was cancelled.
+    /// Wait for this worker, detaching it if `deadline` passes first.
     ///
-    /// Without a deadline the wait is unbounded, as it has always been: an export that ran to
-    /// the end has a worker that is reading, and a slow finalisation is not a hung one.
-    fn stop(self, deadline: Option<Instant>, detached: &DetachedRegistry) -> WorkerOutcome {
+    /// `deadline` is the teardown's one shared deadline, and it is `None` while nobody has
+    /// cancelled: the wait is then unbounded, as it has always been - an export that ran to
+    /// the end has a worker that is reading, and a slow finalisation is not a hung one. It is
+    /// not blind, though. The wait is taken in [`TEARDOWN_POLL`] slices with `control` read
+    /// between them, so a cancel that arrives after the teardown had already started sets the
+    /// deadline *then*, and the grace runs from the press rather than from an entry that
+    /// happened to be tens of seconds earlier. Before this the cancel flag was read once, at
+    /// the start of `stop_workers`, and a user who cancelled during the end-of-stream drain -
+    /// exactly where a wedged encoder sits - got a progress bar that never ended.
+    fn stop(
+        self,
+        deadline: &mut Option<Instant>,
+        control: &ExportControl,
+        grace: Duration,
+        detached: &DetachedRegistry,
+    ) -> WorkerOutcome {
         let Worker {
             role,
             handle,
             done,
             lease,
         } = self;
-        if let Some(deadline) = deadline {
-            match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let waiting = Instant::now();
+        let mut next_heartbeat = TEARDOWN_HEARTBEAT;
+        loop {
+            let step = match *deadline {
+                // The grace is running: spend what is left of it here. With `step` equal to
+                // the remainder, a timeout below *is* the expiry check, and a signal that
+                // arrives while the grace runs is still taken.
+                Some(at) => at.saturating_duration_since(Instant::now()),
+                None => TEARDOWN_POLL,
+            };
+            match done.recv_timeout(step) {
                 // Returned, or panicked and dropped the sender. Either way that thread is on
                 // its way out, so `join` below cannot park this one.
-                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    log::error!(
-                        "[export] {} did not stop within the grace period; detaching it and \
-                         leaving everything it owns alone",
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if deadline.is_some_and(|at| Instant::now() >= at) {
+                log::error!(
+                    "[export] {} did not stop within the grace period; detaching it and \
+                     leaving everything it owns alone",
+                    role.label()
+                );
+                // Registered while this thread still holds its own strong clone, which is
+                // dropped on the way out of `stop`: the entry therefore dies exactly when
+                // the worker's closure returns, and never keeps the worker alive itself.
+                detached.register(&lease);
+                // Dropping a `JoinHandle` is std's detach: no signal, no kill, no join.
+                drop(handle);
+                return WorkerOutcome::Detached;
+            }
+            if deadline.is_none() {
+                if control.is_cancelled() {
+                    *deadline = Some(Instant::now() + grace);
+                    log::info!(
+                        "[export] cancelled while the {} is still winding down: waiting up to \
+                         {grace:?} for it, and for anything after it, before detaching",
                         role.label()
                     );
-                    // Registered while this thread still holds its own strong clone, which is
-                    // dropped on the way out of `stop`: the entry therefore dies exactly when
-                    // the worker's closure returns, and never keeps the worker alive itself.
-                    detached.register(&lease);
-                    // Dropping a `JoinHandle` is std's detach: no signal, no kill, no join.
-                    drop(handle);
-                    return WorkerOutcome::Detached;
+                } else if waiting.elapsed() >= next_heartbeat {
+                    next_heartbeat += TEARDOWN_HEARTBEAT;
+                    log::info!(
+                        "[export] still waiting for the {} after {}s; nothing has been \
+                         cancelled, so it is not being cut off",
+                        role.label(),
+                        waiting.elapsed().as_secs()
+                    );
                 }
             }
         }
@@ -180,33 +243,63 @@ impl Worker {
     }
 }
 
-/// Tell the queue to stop, then stop every worker, all inside one deadline.
+/// Tell the queue to stop, then stop every worker.
 ///
-/// Only a cancelled export is bounded, and this is why: a worker parked inside a driver call
-/// would otherwise keep the dispatch thread from ever reporting an ending, which is the whole
-/// user-visible symptom of a wedged encoder. The deadline is shared rather than one per step,
-/// so the stop signal plus the joins cannot add up to more than `grace` in total.
+/// The waits are unbounded while the export has not been cancelled - an export that ran to
+/// the end has a worker that is reading, and a slow finalisation is not a hung one - but they
+/// are reachable by Cancel at every point: each step is short, the flag is read between the
+/// steps, and once it is set, `grace` from that moment bounds the rest. Before this the flag
+/// was sampled once, before the first wait; a cancel that arrived after that was ignored, and
+/// since the last act of an export is where a wedged encoder shows up (the end-of-stream
+/// flush is a driver call), that was a real hole rather than a theoretical one.
+///
+/// The deadline is shared rather than one per step, so the stop signal plus the joins cannot
+/// add up to more than one grace: a deadline that has already passed detaches at once.
 ///
 /// A worker that was never started - the NVENC path has no video worker - is simply absent
 /// from `workers`, which is in stop order.
 fn stop_workers(
     queue: &EncoderQueue,
     workers: Vec<Worker>,
-    cancelled: bool,
+    control: &ExportControl,
     grace: Duration,
     detached: &DetachedRegistry,
 ) -> Vec<StoppedWorker> {
-    let deadline = cancelled.then(|| Instant::now() + grace);
-    match deadline {
-        Some(deadline) => {
-            if !queue.finish_by(deadline) {
-                log::warn!(
-                    "[export] the encoder queue did not take the stop signal before the grace \
-                     ran out"
-                );
+    let mut deadline = control.is_cancelled().then(|| Instant::now() + grace);
+
+    // The stop signal first: a worker that is reading needs `AllDone` to flush. The queue
+    // may never take it - a full queue whose worker is inside a driver call never frees a
+    // slot - so it is offered one slice at a time with the flag read in between, rather
+    // than parked in a blocking send until something nobody can see happens.
+    loop {
+        if queue.is_closed() {
+            // The worker is gone. The joins below carry its reason; a signal here would only
+            // be refused, and refusing it in a loop would be a spin.
+            break;
+        }
+        match deadline {
+            Some(at) => {
+                if !queue.finish_by(at) {
+                    log::warn!(
+                        "[export] the encoder queue did not take the stop signal before the \
+                         grace ran out"
+                    );
+                }
+                break;
+            }
+            None => {
+                if queue.finish_by(Instant::now() + TEARDOWN_POLL) {
+                    break;
+                }
+                if control.is_cancelled() {
+                    deadline = Some(Instant::now() + grace);
+                    log::info!(
+                        "[export] cancelled while the encoder queue was still full: waiting \
+                         up to {grace:?} for it to take the stop signal"
+                    );
+                }
             }
         }
-        None => queue.finish(),
     }
 
     workers
@@ -215,7 +308,7 @@ fn stop_workers(
             let role = worker.role;
             StoppedWorker {
                 role,
-                outcome: worker.stop(deadline, detached),
+                outcome: worker.stop(&mut deadline, control, grace, detached),
             }
         })
         .collect()
@@ -646,13 +739,13 @@ impl ExportEngine {
                 // A cancelled export must not wait for that stop forever: the thread whose
                 // queue slot it needs may be the one that is never going to read again, which is
                 // what left the Export window saying "Cancelling..." with no ending at all.
-                // `stop_workers` bounds the whole teardown by the grace in that case - one
-                // deadline shared by the stop signal and both joins - and reports which workers
-                // it had to leave behind.
+                // `stop_workers` bounds the whole teardown by one deadline shared by the stop
+                // signal and both joins, running from whenever the cancel is seen, and reports
+                // which workers it had to leave behind.
                 let stopped = stop_workers(
                     &queue,
                     video_worker.into_iter().chain([audio_worker]).collect(),
-                    prog_tx.control().is_cancelled(),
+                    prog_tx.control(),
                     CANCELLED_WORKER_GRACE,
                     DetachedRegistry::global(),
                 );
@@ -690,32 +783,10 @@ impl ExportEngine {
                     }
                 }
 
-                if detached_workers.is_empty() {
-                    let (video_packets, audio_packets) = muxer_for_dispatch.packet_stats();
-                    log::info!(
-                        "[export] encoded packets: video={video_packets}, audio={audio_packets}"
-                    );
-                    if let Err(e) = muxer_for_dispatch.finalise_sync() {
-                        first_error.get_or_insert_with(|| format!("muxer finalise failed: {e:?}"));
-                    }
-                } else {
-                    // The names are for the log; the user already has the first worker's message.
-                    let names = detached_workers
-                        .iter()
-                        .map(|role| role.label())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    log::error!(
-                        "[export] leaving the muxer alone: {names} still running; the staged \
-                         file stays where it is and is not committed"
-                    );
-                    // Not `packet_stats`, not `finalise_sync`, and no `commit_output`: a detached
-                    // worker may still be inside `write_packet` on this same `Arc<Muxer>`, and the
-                    // queue it is parked on still holds its buffered frames. Dropping this
-                    // thread's own `Arc` clones is safe and happens as usual - the worker's clones
-                    // keep the refcount above zero, so nothing it could touch is freed, the
-                    // container stays open at the staging name, and `MuxerInner::drop` waits for
-                    // the owner that is still using it.
+                if let Err(reason) = close_container(&detached_workers, || {
+                    finalise_container(&muxer_for_dispatch)
+                }) {
+                    first_error.get_or_insert(reason);
                 }
 
                 // A loss recorded on the shared `GpuDevice` is invisible to this
@@ -1642,6 +1713,62 @@ fn describe_failure(error: String) -> String {
     }
 }
 
+/// Write the container's trailer at the end of an export, or say why the staged file has to
+/// stay staged.
+///
+/// The rule this holds is one sentence: nothing may be written to the container, and nothing
+/// may be promised to the user, while another thread could still write to it. A detached
+/// worker is exactly that thread - it may be inside [`Muxer::write_packet`] on the same
+/// `Arc<Muxer>`, or about to enter it - so on that branch `close` is not called: no packets are
+/// counted, no trailer is written, nothing is closed. The worker's own `Arc` clones keep the
+/// refcount above zero, so nothing it could touch is freed, the container stays open at the
+/// staging name, and `MuxerInner::drop` waits for the owner that is still using it.
+///
+/// `close` is a parameter rather than a call to [`finalise_container`] so that the rule above is
+/// testable on its own: a test hands in a closure that says whether it ran, which is the only
+/// way to show the trailer was not written because a worker was still out there, rather than
+/// because the write failed.
+///
+/// `Err(reason)` is meant for `first_error`, which is what keeps [`commit_output`] from running:
+/// the file stays at `<stem>.incomplete<ext>` and the path the user asked for is left alone. The
+/// worker names in the detached case are for the log; the user already has the worker's own
+/// message, which `get_or_insert_with` at the caller preserves.
+fn close_container(
+    detached: &[WorkerRole],
+    close: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if detached.is_empty() {
+        return close();
+    }
+    let names = detached
+        .iter()
+        .map(|role| role.label())
+        .collect::<Vec<_>>()
+        .join(", ");
+    log::error!(
+        "[export] leaving the muxer alone: {names} still running; the staged file stays where \
+         it is and is not committed"
+    );
+    Err(format!("the export is still waiting on {names}"))
+}
+
+/// The muxer's half of [`close_container`]: read the packet counts and write the trailer.
+///
+/// Both reads go through the bounded, poison-tolerant lock in [`crate::export::muxer`], so a
+/// lock nobody can release becomes a failed export here rather than a parked dispatch thread or
+/// a panic on the thread whose job is to report endings. A count that cannot be read fails
+/// before the trailer is attempted: the two together are what says whether this file is a
+/// finished export, and neither half of that is knowable without the lock.
+fn finalise_container(muxer: &Muxer) -> Result<(), String> {
+    let (video_packets, audio_packets) = muxer
+        .packet_stats()
+        .map_err(|error| format!("cannot read the muxer's packet count: {error:?}"))?;
+    log::info!("[export] encoded packets: video={video_packets}, audio={audio_packets}");
+    muxer
+        .finalise_sync()
+        .map_err(|error| format!("muxer finalise failed: {error:?}"))
+}
+
 /// The name an export is written to until it is known to be complete.
 ///
 /// FFmpeg creates the container the moment the muxer opens, long before the
@@ -1761,7 +1888,10 @@ fn terminal_phase(
 #[cfg(test)]
 mod tests {
     use super::process_master_audio_effects;
-    use super::{commit_output, describe_failure, incomplete_path, terminal_phase, ExportPhase};
+    use super::{
+        close_container, commit_output, describe_failure, incomplete_path, terminal_phase,
+        ExportPhase, WorkerRole,
+    };
     use crate::audio::effects::{AudioEffectChain, AudioEffectChainConfig, ProcessSpec};
 
     /// A scratch directory with a test-specific name, so the export tests that run
@@ -2144,6 +2274,56 @@ mod tests {
         }
     }
 
+    /// The rule that decides whether a file that looks finished may be handed to the user: while
+    /// a worker is still out there, the container is not touched at all.
+    ///
+    /// The closure stands in for the muxer and records whether it was called, which is the only
+    /// way to show the trailer was skipped because a thread might still write - as opposed to the
+    /// write having been attempted and having failed. The two produce the same outcome for the
+    /// user and very different files on disk.
+    #[test]
+    fn a_detached_worker_means_the_container_is_not_written_to() {
+        let mut closed = false;
+        let reason = close_container(&[WorkerRole::Video, WorkerRole::Audio], || {
+            closed = true;
+            Ok(())
+        })
+        .expect_err("a worker that is still running is not a finished export");
+
+        assert!(
+            !closed,
+            "the container was not counted, finalised or closed; a trailer written here would be \
+             the end of a file another thread may still append to"
+        );
+        assert!(
+            reason.contains("video encoder") && reason.contains("audio encoder"),
+            "the reason the user gets should name who is still out there: {reason}"
+        );
+    }
+
+    /// The control for the test above: with every worker accounted for, the decision is the
+    /// container's, its success is the export's success, and its failure is reported unchanged.
+    #[test]
+    fn a_teardown_with_nothing_detached_leaves_the_decision_to_the_container() {
+        let mut calls = 0;
+        let outcome = close_container(&[], || {
+            calls += 1;
+            Ok(())
+        });
+        assert!(
+            outcome.is_ok(),
+            "a container that closed is a closed export: {outcome:?}"
+        );
+        assert_eq!(calls, 1, "and it is asked exactly once");
+
+        let reason = close_container(&[], || Err("muxer finalise failed: Trailer(-54)".into()))
+            .expect_err("a trailer that failed is a failed export");
+        assert!(
+            reason.contains("Trailer(-54)"),
+            "the container's own reason must survive to the user: {reason}"
+        );
+    }
+
     /// A cancelled export with a worker that never returns (issue #25).
     ///
     /// The workers are fakes: a real encoder cannot be made to park inside a driver call on
@@ -2246,7 +2426,7 @@ mod tests {
         fn stop_workers_under_test(
             queue: Arc<EncoderQueue>,
             workers: Vec<Worker>,
-            cancelled: bool,
+            control: ExportControl,
             grace: Duration,
             registry: Arc<DetachedRegistry>,
             release: Vec<mpsc::Sender<()>>,
@@ -2256,7 +2436,7 @@ mod tests {
             let helper = std::thread::Builder::new()
                 .name("teardown-under-test".into())
                 .spawn(move || {
-                    let stopped = stop_workers(&queue, workers, cancelled, grace, &registry);
+                    let stopped = stop_workers(&queue, workers, &control, grace, &registry);
                     let _ = result_tx.send(stopped);
                 })
                 .expect("spawn the teardown helper thread");
@@ -2278,6 +2458,13 @@ mod tests {
             }
         }
 
+        /// A control that has already been pressed, which is the case the grace was written for.
+        fn cancelled() -> ExportControl {
+            let control = ExportControl::new();
+            control.cancel();
+            control
+        }
+
         /// The symptom this exists to end: with a worker parked inside a driver call, Cancel
         /// used to leave the window on "Cancelling..." forever, because dispatch stopped at the
         /// joins and never reported an ending. The teardown must come back inside the grace and
@@ -2293,7 +2480,7 @@ mod tests {
             let (stopped, release) = stop_workers_under_test(
                 queue,
                 vec![video, audio],
-                true,
+                cancelled(),
                 TEST_GRACE,
                 Arc::clone(&registry),
                 vec![video_release, audio_release],
@@ -2333,11 +2520,109 @@ mod tests {
             );
         }
 
+        /// A worker that never returns, plus a Cancel pressed after the teardown had already
+        /// started (issue #25, the half of it that outlived the first fix).
+        ///
+        /// The first fix read the cancel flag once, before the first wait. That covers a user who
+        /// presses Cancel while frames are still moving, and misses a user who presses it while
+        /// the last frames are being flushed - which is where a wedged encoder actually sits,
+        /// because the end of an H.264 stream is a driver call. From the press onward the window
+        /// was back to "Cancelling..." with no ending, exactly the symptom #25 was filed for.
+        ///
+        /// The control is in the same test rather than a second one: until the press, nothing may
+        /// have been detached and nothing may have returned. A change that simply bounded the
+        /// wait whether or not the user cancelled would pass everything after the press and fail
+        /// that, which is the difference #28 exists to keep: a slow finalisation is not a hung one.
+        #[test]
+        fn a_cancel_that_arrives_while_the_teardown_is_waiting_ends_the_export() {
+            let registry = Arc::new(DetachedRegistry::new());
+            let queue = Arc::new(EncoderQueue::new());
+            let (video, video_release) = parked_worker(WorkerRole::Video);
+            let (audio, audio_release) = parked_worker(WorkerRole::Audio);
+            let release = vec![video_release, audio_release];
+            let control = ExportControl::new();
+
+            let (result_tx, result_rx) = mpsc::channel();
+            let queue_for_helper = Arc::clone(&queue);
+            let registry_for_helper = Arc::clone(&registry);
+            let control_for_helper = control.clone();
+            let helper = std::thread::Builder::new()
+                .name("late-cancel-under-test".into())
+                .spawn(move || {
+                    let stopped = stop_workers(
+                        &queue_for_helper,
+                        vec![video, audio],
+                        &control_for_helper,
+                        TEST_GRACE,
+                        &registry_for_helper,
+                    );
+                    let _ = result_tx.send(stopped);
+                })
+                .expect("spawn the teardown helper thread");
+
+            // Long enough that the teardown is inside its wait for certain - the steps are
+            // `TEARDOWN_POLL`, far shorter than this - and short enough to be unmistakably before
+            // the grace the press is supposed to start.
+            std::thread::sleep(TEST_GRACE);
+            assert!(
+                result_rx.recv_timeout(Duration::from_millis(1)).is_err(),
+                "the teardown finished without being cancelled, so nothing here can show that a \
+                 cancel is what ends it"
+            );
+            assert!(
+                registry.reason().is_none(),
+                "nothing had been cancelled, so nothing may have been detached yet"
+            );
+
+            let pressed = Instant::now();
+            control.cancel();
+            let stopped = match result_rx.recv_timeout(BOUND) {
+                Ok(stopped) => stopped,
+                Err(error) => {
+                    drop(release);
+                    queue.close();
+                    let _ = result_rx.recv_timeout(BOUND);
+                    let _ = helper.join();
+                    panic!(
+                        "the teardown did not end after the cancel ({error}) - the cancel flag \
+                         is still only read before the first wait, so a press during the \
+                         end-of-stream flush leaves the export with no ending"
+                    )
+                }
+            };
+            let since_press = pressed.elapsed();
+
+            assert!(
+                since_press >= TEST_GRACE,
+                "the grace runs from the press, so it cannot have ended sooner: {since_press:?}"
+            );
+            assert!(
+                since_press < BOUND / 2,
+                "one grace from the press, not a wait per step: {since_press:?}"
+            );
+            assert!(
+                stopped
+                    .iter()
+                    .all(|worker| matches!(worker.outcome, WorkerOutcome::Detached)),
+                "both workers are parked, so both must be reported as left running"
+            );
+            assert!(
+                registry.reason().is_some(),
+                "two workers are still running, so a new export must be refused"
+            );
+
+            drop(release);
+            assert!(
+                wait_until_clear(&registry),
+                "the refusal did not clear after the workers returned"
+            );
+        }
+
         /// A full queue and workers that never read must not turn one grace into several. The
         /// stop signal and both joins share one deadline, so a deadline that has already passed
         /// detaches at once rather than waiting a grace per step.
         ///
-        /// The full queue is the half that used to park first: `queue.finish()` is a blocking
+        /// The full queue is the half that used to park first: the stop signal was a blocking
         /// `send`, so with every slot taken and nobody reading, the dispatch thread never even
         /// reached the joins.
         #[test]
@@ -2351,7 +2636,7 @@ mod tests {
             let (stopped, release) = stop_workers_under_test(
                 queue,
                 vec![video, audio],
-                true,
+                cancelled(),
                 Duration::ZERO,
                 Arc::clone(&registry),
                 vec![video_release, audio_release],
@@ -2391,7 +2676,7 @@ mod tests {
             let (stopped, _nothing_to_release) = stop_workers_under_test(
                 queue,
                 vec![video, audio],
-                false,
+                ExportControl::new(),
                 TEST_GRACE,
                 Arc::clone(&registry),
                 vec![],
@@ -2435,7 +2720,7 @@ mod tests {
             let (stopped, _nothing_to_release) = stop_workers_under_test(
                 queue,
                 vec![failing, panicking],
-                true,
+                cancelled(),
                 grace,
                 Arc::clone(&registry),
                 vec![],
