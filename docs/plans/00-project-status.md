@@ -2584,3 +2584,155 @@ exclusions are per-test facts rather than filters in a workflow file. Does not c
 unbounded `poll(WaitForSubmissionIndex)` wait in `src/export/renderer.rs`, and the unbounded
 muxer lock in `src/export/engine.rs`. Those are the next two items, and neither is fixed by
 anything in this PR.
+
+## Checkpoint - 2026-12-29 (the export's teardown notices Cancel, and the muxer lock is bounded)
+
+Branch `fix/bounded-muxer-teardown`, from `8cde2fa`, opened as a pull request and **not merged**:
+it is the second of the two items PR #34's checkpoint named, and it is the remainder of #25's
+cancel story rather than a new subject.
+
+### What was actually unbounded there
+
+The entry above names "the unbounded muxer lock in `src/export/engine.rs`", and reading the code
+first changed what this PR does. `engine.rs` reaches the `Arc<Muxer>` at two points, both after
+`stop_workers`, and both only when `detached_workers.is_empty()`. In a teardown where every worker
+came back the mutex has no second contender; where one did not come back, the muxer is not touched
+at all. #28's entry was right when it said the lock is *avoided* rather than bounded, and a bound
+alone would have been a guard nothing could reach.
+
+What was unbounded and reachable in that same path was the wait in front of it:
+
+- `Worker::stop` called `handle.join()` with no deadline whenever the export had not been
+  cancelled, which #30 recorded as deliberate - "a slow finalisation is not a hung one".
+- `EncoderQueue::finish()` was a blocking `send` of `AllDone`, used whenever the export had not
+  been cancelled.
+- Both were decided by `control.is_cancelled()` read **once**, before the first wait.
+
+So a Cancel pressed after the render thread had stopped was never read again. That window is the
+end-of-stream drain, and on the NVENC path the end of an H.264 stream is a driver call, which is
+where an encoder wedge actually appears. The result was #25's symptom - a progress bar reading
+"Cancelling..." with no ending - from a route #30 did not close.
+
+The two `lock().unwrap()` calls were still worth fixing, for a narrower reason than the roadmap
+implied: they are what stands between a mutex nobody can release and a panic on the dispatch
+thread, which is the thread whose only job is reporting how the export ended. A panic there loses
+the ending, and it leaves the `AVFormatContext` - and the file handle inside it - alive for the
+life of the process, which on Windows is a staging file nothing can rename or delete.
+
+### The mechanism now
+
+- `stop_workers(queue, workers, &control, grace, registry)` takes the control rather than a bool.
+  The waits are still unbounded while nothing has been cancelled, but they are taken in
+  `TEARDOWN_POLL` (20 ms) slices with the cancel flag read between them, and the first slice that
+  sees a cancel sets one shared deadline `grace` from that press. One deadline still, so the stop
+  signal and the two joins cannot add up to more than one grace.
+- `EncoderQueue::is_closed()`, backed by one `AtomicBool`. `finish_by` returning `false` cannot be
+  acted on by itself - it means "the worker is gone" or "the deadline passed" and says no more -
+  and `rx` cannot be read from the teardown without queueing behind the worker it is waiting for,
+  because `pop` holds that mutex across a blocking `recv`. `EncoderQueue::finish()` is gone;
+  `finish_by` is the only way to stop the queue, and the teardown offers the signal one slice at a
+  time. A normal export is unaffected: the signal still goes in the moment a slot frees.
+- `TEARDOWN_HEARTBEAT` (30 s): while a not-cancelled wait is still running, one log line per
+  worker per interval. The alternative to capping an uncancelled wait is leaving evidence, and this
+  is what stops "slow finalisation" and "hung worker" being an argument.
+- `close_container(detached, close)` and `finalise_container(muxer)` in `engine.rs`. The rule that
+  matters - no trailer, no close, no commit while a worker could still be inside the container -
+  was inline in a thread body, where it could not be tested; it is now a function whose parameter
+  is the muxer half, so a test can see whether that half ran. Behaviour is unchanged by this move.
+- `muxer::reserve_lock`: the two teardown reads now take the lock within `MUXER_LOCK_WAIT` (30 s)
+  and recover a mutex poisoned by a panic that has already unwound. `packet_stats` returns
+  `Result`, and `MuxError::Lock` distinguishes "the container was never reached" from
+  `MuxError::Trailer`'s "FFmpeg refused it". `write_packet` keeps `lock().unwrap()` deliberately: a
+  panic there fails the export before anything is committed, and a panic inside a write may have
+  left FFmpeg's context in a state where the next write corrupts the file, so that path should
+  keep dying loudly.
+
+### What was measured
+
+- `cargo test --workspace --locked`: **565 passed / 0 failed / 0 ignored** (lib 516 - 509 at
+  `8cde2fa` plus the 7 new here, `ui` 41, `bench` 4, `audio_dsp_bench` 3, `handler_as_hal_probe`
+  1), with no encoder-guard `SKIP` report, because this machine has NVENC. That run includes the
+  real end-to-end exports, so `cpu_mp4_export_is_faststart` and `nvenc_export_matches_pattern`
+  prove the trailer is still written through `finalise_container` and the finished file is still
+  valid; nothing in the new code is covered only by unit tests.
+- **The tests bite, by mutation.** Each mutant applied, run, reverted:
+  - `Worker::stop` stops re-reading the cancel flag (the pre-fix behaviour):
+    `a_cancel_that_arrives_while_the_teardown_is_waiting_ends_the_export` fails, at the test's own
+    2 s ceiling. Nothing else changes, which is the point - the other five teardown tests are about
+    a cancel that arrived *before* the teardown.
+  - `reserve_lock` ignores its bound: `a_lock_still_held_when_the_bound_expires_is_refused` fails.
+    It runs on a helper thread with its own ceiling for exactly this reason - a bound that had been
+    removed would otherwise hang the suite rather than fail a test.
+  - `reserve_lock` propagates poison: `a_lock_poisoned_by_a_finished_panic_is_taken_anyway` fails.
+    The bound test failed in the same batch run and was re-run alone under the same mutant, where
+    it passes: that neighbour was noise from the deliberate panic, so the kill is the poison test's.
+  - `close_container`'s detached guard, broken both ways: never calling the muxer half fails the
+    control `a_teardown_with_nothing_detached_leaves_the_decision_to_the_container`, and calling it
+    even with a worker detached fails
+    `a_detached_worker_means_the_container_is_not_written_to`. The pair is load-bearing together:
+    "the trailer was skipped" and "the trailer was never attempted" are the same outcome to the
+    user and different files on disk.
+  - `is_closed` answering from `rx`'s mutex instead of the flag:
+    `a_closed_queue_says_so_without_waiting_behind_the_worker` fails on its own timing assertion.
+- **Throughput, though nothing per-frame moved**: A/B against the base binary kept from PR #35's
+  run (`8cde2fa`, release, same machine and driver), alternating, n=5, 600 frames at 1920x1080.
+  Medians **458.6 vs 458.6 fps**, means 458.9 vs 459.1 (+0.06%), ranges 456.6-461.0 and
+  453.8-463.4. That is parity, and the spread of one binary is wider than the difference. Its limit
+  should be read with it: the teardown is a one-time cost, invisible at this length, so what this
+  shows is that the render loop is untouched and nothing more.
+- `cargo fmt --all -- --check` exit 0 under rustfmt 1.9.0; `cargo clippy --workspace --all-targets
+  -- -D warnings` exit 0 under clippy 0.1.98 and 0.1.101.
+
+### What is reasoned, not measured
+
+- A mutex guard that is never released has never been observed on this machine. What the bound is
+  for is the case that *can* be produced and is tested - a panic inside a write - and the general
+  guarantee that no unbounded wait is left on the dispatch thread. "It would have hung" for a
+  wedged FFmpeg call stays an argument.
+- A genuinely wedged encoder has still never been reproduced here, unchanged from #25 and #30. The
+  late-cancel test fakes the wedge as a thread parked on a channel. The coordinator's side of it -
+  the sliced wait, the flag, the grace from the press, the detach, the registry - is the real code;
+  the wedge is not.
+- `TEARDOWN_POLL` at 20 ms is a chosen value, not a tuned one. It is how late a Cancel pressed
+  during a drain can be noticed, and it costs one wakeup per slice on a thread that is waiting
+  anyway. No alternative was measured.
+- `MUXER_LOCK_WAIT` at 30 s matches the GPU wait in `src/export/gpu_wait.rs` rather than a
+  measurement of a container write. It is normally never waited on at all.
+
+### Found and not changed
+
+- `EncoderQueue::push` still retries on a 5 ms interval, so a render thread parked on a *full*
+  queue still notices Cancel up to one interval late. Unchanged from #30's entry.
+- `MuxerInner::drop` takes no lock, and needs none: a thread inside `write_packet` borrows
+  `&Muxer`, so the `Arc` cannot reach zero while it runs. That borrowing, not a wait, is what makes
+  the drop safe, and it is why no bound was added there.
+- The `Maintain::Wait` colour picks in `ui/src/app.rs`, the import-path wait in
+  `src/io/interop_decode.rs`, `src/render/gpu_timer.rs` and `src/bin/bench.rs`: all of them are
+  item 4's list and named in `src/export/gpu_wait.rs`.
+
+### Manual checks asked of the owner
+
+None of this was run through the UI, and the suite never drives it.
+
+1. Cancel during the last second of a long export - a two or three minute timeline, press Cancel at
+   about 99%. It should end inside the 10 s grace with a failure naming the staged `.incomplete`
+   file, not stay on "Cancelling...". This is the exact route the change is for.
+2. An export to completion, then a second export in the same session: the file plays, the
+   `.incomplete` file is gone, and the second export starts. This is what would catch the muxer
+   half being wrong - a container left open, or a detach that never cleared.
+3. Cancel at the start, the route #30 already covers: unchanged, `Cancelled`, naming the staged
+   file.
+4. An export whose encoder is not NVENC, i.e. `ExportBackend::Cpu`, so the CPU worker and the real
+   queue drain are exercised rather than the zero-copy path.
+5. Watch for the new heartbeat line (`still waiting for the ... after Ns`) in a normal export's
+   session log. It should never appear; if it does on a healthy machine, the 30 s figure is wrong
+   and that line is the measurement.
+
+### What this closes and what it does not
+
+Closes the second item PR #34's checkpoint named: "the unbounded muxer lock in
+`src/export/engine.rs`" - bounded and poison-tolerant, and now provably not entered while a worker
+could still write. It also closes the hole #30 left in #25: Cancel is reachable from every wait in
+the teardown, not only from the ones that existed before the teardown started. Does not close: the
+5 ms `push` retry interval, the import-path GPU wait named in `gpu_wait.rs`, or any of the manual
+checks above - which is why this PR is opened and not merged.
