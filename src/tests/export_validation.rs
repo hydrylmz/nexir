@@ -343,6 +343,9 @@ mod export_validation {
                 receive(true);
             }
         }
+        // Releases the closure's borrow of `decode_error`/`dst` before the teardown
+        // below takes them; see the same idiom in `export::engine`.
+        #[allow(clippy::drop_non_drop)]
         drop(receive);
         unsafe {
             let mut frame_ptr = frame;
@@ -1312,9 +1315,18 @@ mod export_validation {
     /// one deterministic backend; `nvenc_export_matches_pattern` covers the other.
     #[test]
     fn cpu_export_decodes_to_the_source_pattern() {
+        // "CPU" here is the render path, not the encoder: the job is H.264, and H.264 is
+        // hardware-only by policy (see `VideoCodec::requires_hardware_encoder`), so this
+        // test needs a vendor encoder like every other export test.
         init_logging();
         // Serialised against the NVENC test: see `export_lock`.
         let _guard = export_lock();
+        // "CPU" here is the render path, not the encoder: the job is H.264, and H.264 is
+        // hardware-only by policy (see `VideoCodec::requires_hardware_encoder`), so this
+        // test needs a vendor encoder like every other export test.
+        if !encoder_or_skip(VideoCodec::H264, "cpu_export_decodes_to_the_source_pattern") {
+            return;
+        }
         let png = scratch("cpu").with_extension("png");
         let mp4 = scratch("cpu").with_extension("mp4");
         write_test_pattern(&png);
@@ -1517,6 +1529,12 @@ mod export_validation {
     fn external_audio_is_muxed_at_its_timeline_duration() {
         init_logging();
         let _guard = export_lock();
+        if !encoder_or_skip(
+            VideoCodec::H264,
+            "external_audio_is_muxed_at_its_timeline_duration",
+        ) {
+            return;
+        }
         let png = scratch("external_audio").with_extension("png");
         let wav = scratch("external_audio").with_extension("wav");
         let mp4 = scratch("external_audio").with_extension("mp4");
@@ -1545,6 +1563,12 @@ mod export_validation {
     fn ffmpeg_audio_export_matches_direct_master_chain() {
         init_logging();
         let _guard = export_lock();
+        if !encoder_or_skip(
+            VideoCodec::H264,
+            "ffmpeg_audio_export_matches_direct_master_chain",
+        ) {
+            return;
+        }
         let png = scratch("audio_equivalence").with_extension("png");
         let wav = scratch("audio_equivalence").with_extension("wav");
         let mp4 = scratch("audio_equivalence").with_extension("mp4");
@@ -1636,6 +1660,12 @@ mod export_validation {
     fn overlapping_audio_clips_share_one_timeline_program() {
         init_logging();
         let _guard = export_lock();
+        if !encoder_or_skip(
+            VideoCodec::H264,
+            "overlapping_audio_clips_share_one_timeline_program",
+        ) {
+            return;
+        }
         let png = scratch("overlap_audio").with_extension("png");
         let wav_a = scratch("overlap_audio_a").with_extension("wav");
         let wav_b = scratch("overlap_audio_b").with_extension("wav");
@@ -1668,6 +1698,12 @@ mod export_validation {
     fn cancelling_external_audio_export_emits_one_terminal_phase() {
         init_logging();
         let _guard = export_lock();
+        if !encoder_or_skip(
+            VideoCodec::H264,
+            "cancelling_external_audio_export_emits_one_terminal_phase",
+        ) {
+            return;
+        }
         let png = scratch("cancel_audio").with_extension("png");
         let wav = scratch("cancel_audio").with_extension("wav");
         let mp4 = scratch("cancel_audio").with_extension("mp4");
@@ -1723,6 +1759,12 @@ mod export_validation {
     fn cancelling_a_paused_export_reports_cancelled_and_names_the_staged_file() {
         init_logging();
         let _guard = export_lock();
+        if !encoder_or_skip(
+            VideoCodec::H264,
+            "cancelling_a_paused_export_reports_cancelled_and_names_the_staged_file",
+        ) {
+            return;
+        }
         let png = scratch("pause_cancel").with_extension("png");
         let wav = scratch("pause_cancel").with_extension("wav");
         let mp4 = scratch("pause_cancel").with_extension("mp4");
@@ -1773,6 +1815,15 @@ mod export_validation {
     fn missing_audio_source_fails_once_after_video_worker_stops() {
         init_logging();
         let _guard = export_lock();
+        // Without an encoder the export fails too, but with `HardwareEncoderRequired`
+        // rather than the audio error this test looks for, so the assertion would pass on
+        // the wrong sentence.
+        if !encoder_or_skip(
+            VideoCodec::H264,
+            "missing_audio_source_fails_once_after_video_worker_stops",
+        ) {
+            return;
+        }
         let png = scratch("audio_failure").with_extension("png");
         let wav = scratch("audio_failure").with_extension("wav");
         let mp4 = scratch("audio_failure").with_extension("mp4");
@@ -1845,6 +1896,18 @@ mod export_validation {
     #[test]
     fn encoder_context_carries_requested_color_description() {
         init_logging();
+        // This test never runs an export, but it does open a hardware encoder directly,
+        // and the driver's encoder-session limit is process-wide: unserialised, it fails
+        // `avcodec_open2` while another test holds a session, and the failure lands here
+        // as "opening the FFmpeg video encoder failed". Every encoder open in this suite
+        // is under this lock for exactly that reason.
+        let _guard = export_lock();
+        if !encoder_or_skip(
+            VideoCodec::H265,
+            "encoder_context_carries_requested_color_description",
+        ) {
+            return;
+        }
         let mp4 = scratch("colortag").with_extension("mp4");
         let mut job = make_job(mp4, 10 * (TB.den / FPS.num));
         job.video_codec = VideoCodec::H265;
@@ -1935,6 +1998,12 @@ mod export_validation {
         // to make this test's CUDA context creation fail and silently fall back to
         // FFmpeg, which is precisely the dishonesty this test now refuses.
         let _guard = export_lock();
+        // The CUDA guard below asks the wrong question first: a machine with CUDA but no
+        // encoder that opens (AMD interop present, NVENC absent) would reach the export
+        // and fail there.
+        if !encoder_or_skip(VideoCodec::H264, "nvenc_export_matches_pattern") {
+            return;
+        }
         let png = scratch("gpu").with_extension("png");
         let mp4 = scratch("gpu").with_extension("mp4");
         write_test_pattern(&png);
@@ -2073,6 +2142,17 @@ mod export_validation {
     fn cancelling_a_zero_copy_nvenc_export_ends_it_and_frees_the_dispatch_thread() {
         init_logging();
         let _guard = export_lock();
+        // This test exports H.264 through the zero-copy backend and asserts the export was
+        // cancelled, so `nvenc_available_or_skip` below is not enough: a host with CUDA
+        // interop but no encoder that opens would reach `run_export`, fail there with
+        // `HardwareEncoderRequired`, and the cancel assertion would then be about an export
+        // that never started.
+        if !encoder_or_skip(
+            VideoCodec::H264,
+            "cancelling_a_zero_copy_nvenc_export_ends_it_and_frees_the_dispatch_thread",
+        ) {
+            return;
+        }
         let png = scratch("cancel_nvenc").with_extension("png");
         let mp4 = scratch("cancel_nvenc").with_extension("mp4");
         write_test_pattern(&png);
@@ -2221,6 +2301,74 @@ mod export_validation {
     /// the one condition that is a property of the host rather than of this code.
     /// `NEXIR_REQUIRE_NVENC=1` turns that skip into a failure, for a CI machine
     /// that is supposed to have the hardware.
+    /// A test whose subject is an encoded file cannot run without an encoder that will
+    /// open. Thin wrapper over [`crate::tests::hardware_encoder_or_skip`], which owns the
+    /// skip message and the reason a codec name lookup is not an acceptable answer.
+    ///
+    /// **Call it while holding `export_lock()`.** The probe opens an encoder, the driver's
+    /// session cap is process-wide, and an open refused because another test holds a
+    /// session looks exactly like an absent encoder: measured here, two tests failed with
+    /// `HardwareEncoderRequired` under parallel load once the probe joined the suite, and
+    /// both were tests that opened encoders without holding the lock.
+    fn encoder_or_skip(codec: VideoCodec, test: &str) -> bool {
+        crate::tests::hardware_encoder_or_skip("export_validation", codec, test)
+    }
+
+    /// The guard that lets a suite pass without an encoder must not be the reason the
+    /// next export fails.
+    ///
+    /// `hardware_encoder_or_skip` answers by opening an encoder, so a probe that leaked a
+    /// codec context or an NVENC session would surface as the *following* export failing -
+    /// somewhere else in the suite, attributed to whatever it was testing. This runs both
+    /// codec probes and then requires a real export to finish, so the leak fails here, by
+    /// name. Both codecs are probed on purpose: an H.265 probe that held a session would
+    /// steal one from an H.264 export just as surely as an H.264 probe would.
+    ///
+    /// It uses the forced-CPU path rather than zero-copy so that the only thing it depends
+    /// on is an encoder that opens - a machine with AMF and no CUDA must pass this.
+    #[test]
+    fn the_encoder_probe_leaves_the_encoder_usable() {
+        init_logging();
+        let _guard = export_lock();
+        if !encoder_or_skip(
+            VideoCodec::H264,
+            "the_encoder_probe_leaves_the_encoder_usable",
+        ) {
+            return;
+        }
+        assert!(
+            encoder_or_skip(
+                VideoCodec::H265,
+                "the_encoder_probe_leaves_the_encoder_usable"
+            ),
+            "H.264 opened but H.265 did not, on the same machine"
+        );
+
+        let png = scratch("probe_then_export").with_extension("png");
+        let mp4 = scratch("probe_then_export").with_extension("mp4");
+        write_test_pattern(&png);
+        let duration_pts = 2 * (TB.den / FPS.num);
+        let harness = build_harness(&png, duration_pts);
+        let (phase, _) = run_export(
+            &harness,
+            make_job(mp4.clone(), duration_pts),
+            true,
+            std::time::Duration::from_secs(120),
+        );
+
+        let exists = mp4.exists();
+        let _ = std::fs::remove_file(&png);
+        let _ = std::fs::remove_file(&mp4);
+        assert_eq!(
+            phase,
+            ExportPhase::Done,
+            "both codec probes answered 'available' and the export that followed them did \
+             not finish: {phase:?}. The probes open and drop an encoder each; if one of them \
+             holds a session, this is where it shows."
+        );
+        assert!(exists, "the export reported Done but wrote no file");
+    }
+
     fn nvenc_available_or_skip(device: &GpuDevice, test: &str) -> bool {
         let capability = InteropCapability::probe(device);
         if capability.is_available() {
@@ -2254,6 +2402,11 @@ mod export_validation {
         codec: VideoCodec,
         frames_wanted: usize,
     ) -> bool {
+        // First, before the fixture is written: every case here encodes, and the case
+        // that "passed" by encoding nothing would be the worst line in the log.
+        if !encoder_or_skip(codec, label) {
+            return false;
+        }
         let tag = format!("{label}_{width}x{height}");
         let png = scratch(&tag).with_extension("png");
         let out = scratch(&tag).with_extension("mp4");
@@ -2495,7 +2648,9 @@ mod export_validation {
             );
             let luma_len = (frame.width * frame.height) as usize;
             buf[..luma_len * 2]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect()
         };
@@ -2582,6 +2737,9 @@ mod export_validation {
     fn hdr10_export_carries_10bit_pq_pixels() {
         init_logging();
         let _guard = export_lock();
+        if !encoder_or_skip(VideoCodec::H265, "hdr10_export_carries_10bit_pq_pixels") {
+            return;
+        }
         let png = scratch("hdr").with_extension("png");
         let mp4 = scratch("hdr").with_extension("mp4");
         write_test_pattern(&png);
@@ -3278,6 +3436,11 @@ mod export_validation {
     /// Returns `false` when the NVENC case was skipped because this host has no
     /// CUDA interop.
     fn run_text_export_case(label: &str, codec: VideoCodec, force_cpu: bool) -> bool {
+        // Before the background fixture, which is itself an H.264 encode: with no encoder
+        // that opens, the case has to be retired before anything is written.
+        if !encoder_or_skip(codec, label) {
+            return false;
+        }
         let frames = 8usize;
         let duration_pts = frames as i64 * (TB.den / FPS.num);
 
@@ -3359,6 +3522,15 @@ mod export_validation {
     fn text_over_video_export_renders_glyphs_h264_ffmpeg_encoder() {
         init_logging();
         let _guard = export_lock();
+        // Asked here rather than left to the helper, because the assertion below requires
+        // the case to have run: a skip returning `false` would fail the test instead of
+        // reporting a skip.
+        if !encoder_or_skip(
+            VideoCodec::H264,
+            "text_over_video_export_renders_glyphs_h264_ffmpeg_encoder",
+        ) {
+            return;
+        }
         assert!(run_text_export_case(
             "text_h264_ffmpeg",
             VideoCodec::H264,
@@ -3373,6 +3545,14 @@ mod export_validation {
     fn text_over_video_export_renders_glyphs_hevc_ffmpeg_encoder() {
         init_logging();
         let _guard = export_lock();
+        // See the H.264 case: the assertion requires the case to have run, so the skip is
+        // decided before it.
+        if !encoder_or_skip(
+            VideoCodec::H265,
+            "text_over_video_export_renders_glyphs_hevc_ffmpeg_encoder",
+        ) {
+            return;
+        }
         assert!(run_text_export_case(
             "text_hevc_ffmpeg",
             VideoCodec::H265,

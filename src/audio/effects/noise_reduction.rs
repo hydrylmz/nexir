@@ -86,7 +86,7 @@ impl WolaStereo {
             *slot = sum;
         }
 
-        let wola = Self {
+        Self {
             forward,
             inverse,
             scratch: vec![Complex32::new(0.0, 0.0); scratch_len],
@@ -103,8 +103,7 @@ impl WolaStereo {
             out_r: VecDeque::with_capacity(MAX_BLOCK_FRAMES + HOP),
             write_pos: 0,
             filled: 0,
-        };
-        wola
+        }
     }
 
     fn reset(&mut self) {
@@ -367,6 +366,114 @@ fn validate_config(config: &NoiseReductionConfig) -> Result<(), AudioProcessErro
     }
 }
 
+struct SpectralGate {
+    history: Vec<f32>,
+    estimate: Vec<f32>,
+    power: Vec<f32>,
+    smoothed_gains: Vec<f32>,
+    previous_gains: Vec<f32>,
+    history_pos: usize,
+    history_filled: usize,
+    threshold_db: f32,
+    maximum_reduction_db: f32,
+    attack_coefficient: f32,
+    release_coefficient: f32,
+    smoothing_radius: usize,
+}
+
+impl SpectralGate {
+    fn new(config: &NoiseReductionConfig) -> Self {
+        let mut gate = Self {
+            history: vec![0.0; ESTIMATOR_HOPS * NUM_BINS],
+            estimate: vec![0.0; NUM_BINS],
+            power: vec![0.0; NUM_BINS],
+            smoothed_gains: vec![1.0; NUM_BINS],
+            previous_gains: vec![1.0; NUM_BINS],
+            history_pos: 0,
+            history_filled: 0,
+            threshold_db: 0.0,
+            maximum_reduction_db: 0.0,
+            attack_coefficient: 0.0,
+            release_coefficient: 0.0,
+            smoothing_radius: 0,
+        };
+        gate.update_config(config);
+        gate
+    }
+
+    fn update_config(&mut self, config: &NoiseReductionConfig) {
+        self.threshold_db = config.threshold_above_estimate_db;
+        self.maximum_reduction_db = config.maximum_reduction_db;
+        self.attack_coefficient = smoothing_coefficient(config.gain_attack_ms);
+        self.release_coefficient = smoothing_coefficient(config.gain_release_ms);
+        self.smoothing_radius = config.frequency_smoothing_radius as usize;
+    }
+
+    fn reset(&mut self) {
+        self.history.fill(0.0);
+        self.estimate.fill(0.0);
+        self.power.fill(0.0);
+        self.smoothed_gains.fill(1.0);
+        self.previous_gains.fill(1.0);
+        self.history_pos = 0;
+        self.history_filled = 0;
+    }
+
+    fn apply(&mut self, spec_l: &mut [Complex32], spec_r: &mut [Complex32]) {
+        for bin in 0..NUM_BINS {
+            self.power[bin] = 0.5 * (spec_l[bin].norm_sqr() + spec_r[bin].norm_sqr());
+        }
+
+        if self.smoothing_radius > 0 {
+            for bin in 0..NUM_BINS {
+                let start = bin.saturating_sub(self.smoothing_radius);
+                let end = (bin + self.smoothing_radius + 1).min(NUM_BINS);
+                let mut sum = 0.0;
+                for value in &self.power[start..end] {
+                    sum += *value;
+                }
+                self.smoothed_gains[bin] = sum / (end - start) as f32;
+            }
+            self.power.copy_from_slice(&self.smoothed_gains);
+        }
+
+        let history_start = self.history_pos * NUM_BINS;
+        self.history[history_start..history_start + NUM_BINS].copy_from_slice(&self.power);
+        self.history_pos = (self.history_pos + 1) % ESTIMATOR_HOPS;
+        self.history_filled = (self.history_filled + 1).min(ESTIMATOR_HOPS);
+
+        for bin in 0..NUM_BINS {
+            let mut minimum = f32::INFINITY;
+            for frame in 0..self.history_filled {
+                minimum = minimum.min(self.history[frame * NUM_BINS + bin]);
+            }
+            let estimate = minimum.max(1e-20);
+            self.estimate[bin] = estimate;
+            let ratio_db = 10.0 * (self.power[bin] / estimate).max(1e-20).log10();
+            let target = if ratio_db <= self.threshold_db {
+                1.0
+            } else {
+                let reduction = (ratio_db - self.threshold_db).min(self.maximum_reduction_db);
+                10.0_f32.powf(-reduction / 20.0)
+            };
+            let coefficient = if target < self.previous_gains[bin] {
+                self.attack_coefficient
+            } else {
+                self.release_coefficient
+            };
+            let gain = coefficient * self.previous_gains[bin] + (1.0 - coefficient) * target;
+            self.smoothed_gains[bin] = gain;
+            self.previous_gains[bin] = gain;
+            spec_l[bin] *= gain;
+            spec_r[bin] *= gain;
+        }
+    }
+}
+
+fn smoothing_coefficient(time_ms: f32) -> f32 {
+    (-(HOP as f32) / (time_ms * 48.0)).exp()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,112 +704,4 @@ mod tests {
             }
         }
     }
-}
-
-struct SpectralGate {
-    history: Vec<f32>,
-    estimate: Vec<f32>,
-    power: Vec<f32>,
-    smoothed_gains: Vec<f32>,
-    previous_gains: Vec<f32>,
-    history_pos: usize,
-    history_filled: usize,
-    threshold_db: f32,
-    maximum_reduction_db: f32,
-    attack_coefficient: f32,
-    release_coefficient: f32,
-    smoothing_radius: usize,
-}
-
-impl SpectralGate {
-    fn new(config: &NoiseReductionConfig) -> Self {
-        let mut gate = Self {
-            history: vec![0.0; ESTIMATOR_HOPS * NUM_BINS],
-            estimate: vec![0.0; NUM_BINS],
-            power: vec![0.0; NUM_BINS],
-            smoothed_gains: vec![1.0; NUM_BINS],
-            previous_gains: vec![1.0; NUM_BINS],
-            history_pos: 0,
-            history_filled: 0,
-            threshold_db: 0.0,
-            maximum_reduction_db: 0.0,
-            attack_coefficient: 0.0,
-            release_coefficient: 0.0,
-            smoothing_radius: 0,
-        };
-        gate.update_config(config);
-        gate
-    }
-
-    fn update_config(&mut self, config: &NoiseReductionConfig) {
-        self.threshold_db = config.threshold_above_estimate_db;
-        self.maximum_reduction_db = config.maximum_reduction_db;
-        self.attack_coefficient = smoothing_coefficient(config.gain_attack_ms);
-        self.release_coefficient = smoothing_coefficient(config.gain_release_ms);
-        self.smoothing_radius = config.frequency_smoothing_radius as usize;
-    }
-
-    fn reset(&mut self) {
-        self.history.fill(0.0);
-        self.estimate.fill(0.0);
-        self.power.fill(0.0);
-        self.smoothed_gains.fill(1.0);
-        self.previous_gains.fill(1.0);
-        self.history_pos = 0;
-        self.history_filled = 0;
-    }
-
-    fn apply(&mut self, spec_l: &mut [Complex32], spec_r: &mut [Complex32]) {
-        for bin in 0..NUM_BINS {
-            self.power[bin] = 0.5 * (spec_l[bin].norm_sqr() + spec_r[bin].norm_sqr());
-        }
-
-        if self.smoothing_radius > 0 {
-            for bin in 0..NUM_BINS {
-                let start = bin.saturating_sub(self.smoothing_radius);
-                let end = (bin + self.smoothing_radius + 1).min(NUM_BINS);
-                let mut sum = 0.0;
-                for value in &self.power[start..end] {
-                    sum += *value;
-                }
-                self.smoothed_gains[bin] = sum / (end - start) as f32;
-            }
-            self.power.copy_from_slice(&self.smoothed_gains);
-        }
-
-        let history_start = self.history_pos * NUM_BINS;
-        self.history[history_start..history_start + NUM_BINS].copy_from_slice(&self.power);
-        self.history_pos = (self.history_pos + 1) % ESTIMATOR_HOPS;
-        self.history_filled = (self.history_filled + 1).min(ESTIMATOR_HOPS);
-
-        for bin in 0..NUM_BINS {
-            let mut minimum = f32::INFINITY;
-            for frame in 0..self.history_filled {
-                minimum = minimum.min(self.history[frame * NUM_BINS + bin]);
-            }
-            let estimate = minimum.max(1e-20);
-            self.estimate[bin] = estimate;
-            let ratio_db = 10.0 * (self.power[bin] / estimate).max(1e-20).log10();
-            let target = if ratio_db <= self.threshold_db {
-                1.0
-            } else {
-                let reduction = (ratio_db - self.threshold_db).min(self.maximum_reduction_db);
-                10.0_f32.powf(-reduction / 20.0)
-            };
-            let coefficient = if target < self.previous_gains[bin] {
-                self.attack_coefficient
-            } else {
-                self.release_coefficient
-            };
-            let gain = coefficient * self.previous_gains[bin] + (1.0 - coefficient) * target;
-            self.smoothed_gains[bin] = gain;
-            self.previous_gains[bin] = gain;
-            spec_l[bin] *= gain;
-            spec_r[bin] *= gain;
-        }
-    }
-}
-
-fn smoothing_coefficient(time_ms: f32) -> f32 {
-    (-(HOP as f32) / (time_ms * 48.0)).exp()
 }

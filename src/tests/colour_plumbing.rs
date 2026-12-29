@@ -168,6 +168,15 @@ mod colour_plumbing {
         }
     }
 
+    /// The fixtures these tests decode are H.264 files written by this crate's own
+    /// encoder, so on a host where no hardware encoder opens there is no fixture to
+    /// decode and nothing the colour plumbing could be checked against. Thin wrapper over
+    /// [`crate::tests::hardware_encoder_or_skip`], which owns the skip message and the
+    /// reason a codec-name lookup is not an acceptable answer.
+    fn fixture_encoder_or_skip(test: &str) -> bool {
+        crate::tests::hardware_encoder_or_skip("colour_plumbing", VideoCodec::H264, test)
+    }
+
     /// Write a short H.264 file of the test pattern, tagged AND converted with
     /// `matrix`.
     ///
@@ -480,7 +489,9 @@ mod colour_plumbing {
         out.unmap();
 
         mapped
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|px| {
                 let mut rgb = [0u8; 3];
                 for c in 0..3 {
@@ -712,7 +723,9 @@ mod colour_plumbing {
         out.unmap();
 
         let pixels = mapped
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|px| {
                 let mut rgb = [0u8; 3];
                 for c in 0..3 {
@@ -811,7 +824,15 @@ mod colour_plumbing {
     /// `cuCtxSetCurrent`, not `cuCtxPushCurrent`.)
     #[test]
     fn interop_decoded_frames_carry_their_matrix_to_the_shader() {
+        // The lock first: the guard below opens an encoder to ask whether one exists, and
+        // so does the fixture writer, while `export_validation` is opening sessions for its
+        // exports. The driver's session cap is process-wide, so encoder opens are
+        // serialised suite-wide by `tests::cuda_lock` (`export_validation`'s `export_lock`
+        // is that same lock).
         let _cuda = crate::tests::cuda_lock();
+        if !fixture_encoder_or_skip("interop_decoded_frames_carry_their_matrix_to_the_shader") {
+            return;
+        }
 
         let device = Arc::new(
             pollster::block_on(GpuDevice::new_headless())
@@ -969,6 +990,12 @@ mod colour_plumbing {
     /// half of this test would pass regardless.
     #[test]
     fn decoded_frame_metadata_reaches_the_node() {
+        // See `interop_decoded_frames_carry_their_matrix_to_the_shader`: the fixture this
+        // test decodes is written by an encoder open, so it waits for the shared lock.
+        let _cuda = crate::tests::cuda_lock();
+        if !fixture_encoder_or_skip("decoded_frame_metadata_reaches_the_node") {
+            return;
+        }
         let device = pollster::block_on(GpuDevice::new_headless())
             .expect("failed to create headless GpuDevice");
         let shaders = ShaderRegistry::compile_all(&device).expect("shader compilation failed");
@@ -1068,6 +1095,12 @@ mod colour_plumbing {
     /// would be right by accident.
     #[test]
     fn node_decodes_the_pattern_using_the_signalled_matrix() {
+        // See `interop_decoded_frames_carry_their_matrix_to_the_shader`: the fixture this
+        // test decodes is written by an encoder open, so it waits for the shared lock.
+        let _cuda = crate::tests::cuda_lock();
+        if !fixture_encoder_or_skip("node_decodes_the_pattern_using_the_signalled_matrix") {
+            return;
+        }
         let device = pollster::block_on(GpuDevice::new_headless())
             .expect("failed to create headless GpuDevice");
         let shaders = ShaderRegistry::compile_all(&device).expect("shader compilation failed");
@@ -1186,6 +1219,12 @@ mod colour_plumbing {
     /// nothing acted on.
     #[test]
     fn the_two_matrices_are_not_interchangeable() {
+        // See `interop_decoded_frames_carry_their_matrix_to_the_shader`: the two fixtures
+        // this test compares are written by encoder opens, so it waits for the shared lock.
+        let _cuda = crate::tests::cuda_lock();
+        if !fixture_encoder_or_skip("the_two_matrices_are_not_interchangeable") {
+            return;
+        }
         let bt601_path = scratch("differ_bt601");
         let bt709_path = scratch("differ_bt709");
         write_source_video(&bt601_path, MatrixCoefficients::Bt601, 4);

@@ -222,6 +222,7 @@ pub const MEDIA_CLASSES: &[MediaClass] = &[
 ///     waited rather than who costs. Single-source, grain is the DEAREST of the four
 ///     (17.0 ms/frame against 4.8-5.1); in the four-source run it reports as the
 ///     CHEAPEST (2.5 against 5.4-12.1) while the total is unchanged.
+///
 /// A claim about one source's decode cost therefore has to come from a
 /// single-source pass, not from this set.
 ///

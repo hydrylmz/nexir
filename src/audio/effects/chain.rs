@@ -631,8 +631,10 @@ mod tests {
         );
 
         // The typed update path accepts a matching variant and rejects a mismatch.
-        let mut replacement = CompressorConfig::default();
-        replacement.ratio = 1.0;
+        let replacement = CompressorConfig {
+            ratio: 1.0,
+            ..Default::default()
+        };
         chain
             .update_slot(id, &AudioEffectConfig::Compressor(replacement))
             .unwrap();
@@ -660,8 +662,10 @@ mod tests {
         let id = config.add(AudioEffectKind::Delay).unwrap();
         let mut chain = AudioEffectChain::prepare(&config, ProcessSpec::internal()).unwrap();
         let before = chain.tail_frames();
-        let mut next = DelayConfig::default();
-        next.feedback = 0.8;
+        let next = DelayConfig {
+            feedback: 0.8,
+            ..Default::default()
+        };
         chain
             .update_slot(id, &AudioEffectConfig::Delay(next))
             .unwrap();

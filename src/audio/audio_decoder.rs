@@ -401,7 +401,7 @@ impl AudioDecoder {
             let base_left_gain = self.volume * c_pan_l;
             let base_right_gain = self.volume * c_pan_r;
             let mut valid_samples = 0;
-            for (sample_idx, frame) in interleaved.chunks_exact_mut(2).enumerate() {
+            for (sample_idx, frame) in interleaved.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let current_sample_index = self.samples_written + sample_idx as u64;
                 let current_timeline_pts = self.current_timeline_pts
                     + (current_sample_index as f64 * 90000.0 / OUT_SAMPLE_RATE as f64) as i64;
@@ -496,7 +496,8 @@ impl AudioDecoder {
                 let left_gain = self.volume * c_pan_l;
                 let right_gain = self.volume * c_pan_r;
                 let mut valid_samples = 0;
-                for (sample_idx, frame) in interleaved.chunks_exact_mut(2).enumerate() {
+                for (sample_idx, frame) in interleaved.as_chunks_mut::<2>().0.iter_mut().enumerate()
+                {
                     let current_sample_index = self.samples_written + sample_idx as u64;
                     let current_timeline_pts = self.current_timeline_pts
                         + (current_sample_index as f64 * 90000.0 / OUT_SAMPLE_RATE as f64) as i64;

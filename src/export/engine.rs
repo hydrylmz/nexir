@@ -1393,6 +1393,12 @@ impl ExportEngine {
                 receive_frames(&mut samples_decoded)?;
             }
 
+            // Ends the closure's `&mut` borrows (the resampler, `timeline_range`, the
+            // clip's scratch buffers) so the flush below can take them again. The
+            // closure has no `Drop` impl, which is what `clippy::drop_non_drop` sees;
+            // ending the borrow is the entire point, and the alternative the lint
+            // implies - letting it reach the end of the block - does not compile.
+            #[allow(clippy::drop_non_drop)]
             drop(receive_frames);
 
             // Flush swr delay for this clip into the remaining timeline range.
@@ -1507,6 +1513,9 @@ impl ExportEngine {
         audio_enc
             .encode_all(&job, &mut mux_sink)
             .map_err(|e| format!("audio encoder flush failed: {e:?}"))?;
+        // As above: the sink borrows `mux_error`, and reading the collected error below
+        // needs that borrow released first.
+        #[allow(clippy::drop_non_drop)]
         drop(mux_sink);
         if let Some(e) = mux_error {
             return Err(e);

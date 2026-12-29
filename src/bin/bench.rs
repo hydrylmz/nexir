@@ -5147,16 +5147,16 @@ struct InteropReading {
 impl InteropReading {
     fn fps(&self) -> Option<f64> {
         let secs = self.elapsed.as_secs_f64();
-        (self.frames > 0 && secs > 0.0).then(|| self.frames as f64 / secs)
+        (self.frames > 0 && secs > 0.0).then_some(self.frames as f64 / secs)
     }
 
     fn ms_per_frame(&self) -> Option<f64> {
         let secs = self.elapsed.as_secs_f64();
-        (self.frames > 0 && secs > 0.0).then(|| secs * 1000.0 / self.frames as f64)
+        (self.frames > 0 && secs > 0.0).then_some(secs * 1000.0 / self.frames as f64)
     }
 
     fn schedule_ms(&self) -> Option<f64> {
-        (self.frames > 0).then(|| self.schedule_total.as_secs_f64() * 1000.0 / self.frames as f64)
+        (self.frames > 0).then_some(self.schedule_total.as_secs_f64() * 1000.0 / self.frames as f64)
     }
 
     /// Mean upload time per frame, or `None` before any frame.
@@ -5165,11 +5165,11 @@ impl InteropReading {
     /// node, so zero is a measurement of an absent stage rather than an unmeasured
     /// one.
     fn upload_ms(&self) -> Option<f64> {
-        (self.frames > 0).then(|| self.upload_total.as_secs_f64() * 1000.0 / self.frames as f64)
+        (self.frames > 0).then_some(self.upload_total.as_secs_f64() * 1000.0 / self.frames as f64)
     }
 
     fn wait_ms(&self) -> Option<f64> {
-        (self.frames > 0).then(|| self.wait_total.as_secs_f64() * 1000.0 / self.frames as f64)
+        (self.frames > 0).then_some(self.wait_total.as_secs_f64() * 1000.0 / self.frames as f64)
     }
 
     /// Counted upload bytes per frame, or `None` when no frame was measured.
@@ -5178,7 +5178,7 @@ impl InteropReading {
     /// the *result*, and printing `n/a` there would hide the very thing the task is
     /// measuring.
     fn upload_bytes_per_frame(&self) -> Option<f64> {
-        (self.frames > 0).then(|| self.upload_bytes as f64 / self.frames as f64)
+        (self.frames > 0).then_some(self.upload_bytes as f64 / self.frames as f64)
     }
 }
 

@@ -602,7 +602,7 @@ impl ArmReading {
         let (e, o) = Self::parity(v)?;
         let lo = e.min(o);
         let hi = e.max(o);
-        (lo > 0.0).then(|| (hi - lo) / lo * 100.0)
+        (lo > 0.0).then_some((hi - lo) / lo * 100.0)
     }
 
     fn print(&self) {
@@ -1764,7 +1764,7 @@ fn spread_pct(v: &[f64]) -> Option<f64> {
 ///
 /// Returns `None` when the prediction is missing or non-positive.
 fn linearity(additive: f64, observed: f64) -> Option<f64> {
-    (additive > 0.0).then(|| observed / additive)
+    (additive > 0.0).then_some(observed / additive)
 }
 
 /// **TASK I's verdict — and it is allowed to answer "no".**

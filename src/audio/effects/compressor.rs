@@ -298,9 +298,11 @@ mod tests {
 
     #[test]
     fn ratio_one_is_unity() {
-        let mut config = CompressorConfig::default();
-        config.ratio = 1.0;
-        config.detector = DetectorMode::Peak;
+        let config = CompressorConfig {
+            ratio: 1.0,
+            detector: DetectorMode::Peak,
+            ..Default::default()
+        };
         let mut compressor = prepared(config);
         let mut left = vec![0.75; 2_048];
         let mut right = left.clone();
@@ -325,9 +327,11 @@ mod tests {
 
     #[test]
     fn gain_reduction_reports_applied_not_unsmoothed_target() {
-        let mut config = CompressorConfig::default();
-        config.detector = DetectorMode::Peak;
-        config.attack_ms = 200.0;
+        let config = CompressorConfig {
+            detector: DetectorMode::Peak,
+            attack_ms: 200.0,
+            ..Default::default()
+        };
         let mut compressor = prepared(config);
         let mut left = [1.0];
         let mut right = [1.0];
@@ -343,8 +347,10 @@ mod tests {
         let mut right = left.clone();
         compressor.process(&mut left, &mut right);
         let before = left[2_047];
-        let mut replacement = CompressorConfig::default();
-        replacement.ratio = 1.0;
+        let replacement = CompressorConfig {
+            ratio: 1.0,
+            ..Default::default()
+        };
         compressor
             .update_config(&AudioEffectConfig::Compressor(replacement))
             .unwrap();
@@ -377,9 +383,11 @@ mod tests {
 
     #[test]
     fn settled_full_scale_matches_minus_fifteen_dbfs() {
-        let mut config = CompressorConfig::default();
-        config.detector = DetectorMode::Peak;
-        config.attack_ms = 0.1;
+        let config = CompressorConfig {
+            detector: DetectorMode::Peak,
+            attack_ms: 0.1,
+            ..Default::default()
+        };
         let mut compressor = prepared(config);
         let mut left = vec![1.0; 48_000];
         let mut right = left.clone();
@@ -401,10 +409,12 @@ mod tests {
 
     #[test]
     fn attack_reduces_and_release_restores_gain() {
-        let mut config = CompressorConfig::default();
-        config.detector = DetectorMode::Peak;
-        config.attack_ms = 1.0;
-        config.release_ms = 10.0;
+        let config = CompressorConfig {
+            detector: DetectorMode::Peak,
+            attack_ms: 1.0,
+            release_ms: 10.0,
+            ..Default::default()
+        };
         let mut compressor = prepared(config);
         let mut loud_l = vec![1.0; 2_048];
         let mut loud_r = loud_l.clone();
@@ -418,11 +428,15 @@ mod tests {
 
     #[test]
     fn peak_reacts_faster_than_rms() {
-        let mut peak_config = CompressorConfig::default();
-        peak_config.detector = DetectorMode::Peak;
-        peak_config.attack_ms = 0.1;
-        let mut rms_config = peak_config.clone();
-        rms_config.detector = DetectorMode::Rms;
+        let peak_config = CompressorConfig {
+            detector: DetectorMode::Peak,
+            attack_ms: 0.1,
+            ..Default::default()
+        };
+        let rms_config = CompressorConfig {
+            detector: DetectorMode::Rms,
+            ..peak_config.clone()
+        };
         let mut peak = prepared(peak_config);
         let mut rms = prepared(rms_config);
         let mut peak_l = vec![1.0; 32];
@@ -494,8 +508,10 @@ mod tests {
             .is_err());
         assert_eq!(compressor.latency_frames(), 0);
         assert_eq!(compressor.tail_frames(), 0);
-        let mut replacement = CompressorConfig::default();
-        replacement.ratio = 1.0;
+        let replacement = CompressorConfig {
+            ratio: 1.0,
+            ..Default::default()
+        };
         compressor
             .update_config(&AudioEffectConfig::Compressor(replacement))
             .unwrap();
@@ -528,8 +544,10 @@ mod tests {
                 ..ProcessSpec::internal()
             })
             .is_err());
-        let mut invalid = CompressorConfig::default();
-        invalid.ratio = 0.0;
+        let invalid = CompressorConfig {
+            ratio: 0.0,
+            ..Default::default()
+        };
         assert!(prepared_default()
             .update_config(&AudioEffectConfig::Compressor(invalid))
             .is_err());

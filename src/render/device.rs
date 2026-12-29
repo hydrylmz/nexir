@@ -778,11 +778,16 @@ mod tests {
             ),
             // No D3D12 device to ask, which the handler treats as "stay loud". On
             // Windows the headless device is DX12 by construction, so its absence
-            // means the escape hatch stopped working.
-            None => assert!(
-                !cfg!(windows),
-                "a Windows build must reach the D3D12 device behind wgpu"
-            ),
+            // means the escape hatch stopped working. A panic rather than an
+            // `assert!(!cfg!(windows))`: the condition is a compile-time constant, so
+            // an assertion on it is a runtime check that can never fail, which is what
+            // `clippy::assertions_on_constants` objects to. Reaching this arm on a
+            // Windows build always fails, and saying so with `panic!` says it exactly.
+            None => {
+                if cfg!(windows) {
+                    panic!("a Windows build must reach the D3D12 device behind wgpu");
+                }
+            }
         }
     }
 

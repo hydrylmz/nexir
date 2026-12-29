@@ -299,7 +299,9 @@ mod fused_grade {
         out.unmap();
 
         mapped
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|px| {
                 let mut out = [0.0f32; 4];
                 for (c, v) in out.iter_mut().enumerate() {
