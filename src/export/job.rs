@@ -501,7 +501,13 @@ impl ExportJob {
     }
 }
 
-#[derive(Debug)]
+/// Why an [`ExportJob`] cannot be exported.
+///
+/// `PartialEq` exists so a test can assert *which* rejection a job produces: the
+/// variants are the user-facing difference between "pick a bigger frame size" and
+/// "that codec cannot carry HDR", and `assert!(validate().is_err())` cannot tell them
+/// apart. Nothing in the crate compares them.
+#[derive(Debug, PartialEq, Eq)]
 pub enum JobError {
     NegativeDuration,
     ZeroDimension,
