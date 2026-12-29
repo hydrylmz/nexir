@@ -3,7 +3,7 @@
 use crate::export::job::ExportJob;
 use crate::export::muxer::Muxer;
 use crate::export::partitioner::ExportSegment;
-use crate::export::progress::{ExportPhase, ProgressSender};
+use crate::export::progress::{ExportControl, ExportPhase, ProgressSender};
 use crate::export::queue::{EncoderQueue, PushFailed, QueueItem};
 use crate::export::readback::FrameReadback;
 use crate::export::video_encoder::VideoEncoderBackend;
@@ -870,6 +870,30 @@ impl ExportRenderer {
         RenderError::EncoderGone(reason)
     }
 
+    /// Queue one rendered CPU frame, translating the queue's outcome for the segment loop.
+    ///
+    /// Returns `Ok(false)` when the user cancelled while the push waited for a slot: the
+    /// frame was not queued and the caller stops the segment the same way the per-frame
+    /// cancel check does, as a normal cancelled export. A dead worker is still the
+    /// `EncoderGone` error, because the coordinator joins that worker for the real reason.
+    fn push_frame(
+        queue: &EncoderQueue,
+        control: &ExportControl,
+        frame: RawFrame,
+        frame_index: usize,
+    ) -> Result<bool, RenderError> {
+        match queue.push(QueueItem::Frame(frame), control) {
+            Ok(()) => Ok(true),
+            Err(PushFailed::Cancelled) => {
+                log::info!("[export] cancelled by user while waiting to queue frame {frame_index}");
+                Ok(false)
+            }
+            Err(PushFailed::WorkerFinished) => {
+                Err(Self::encoder_gone(frame_index, PushFailed::WorkerFinished))
+            }
+        }
+    }
+
     pub fn render_segment(
         &mut self,
         segment: &ExportSegment,
@@ -963,13 +987,19 @@ impl ExportRenderer {
                                     RenderError::GpuTimeout
                                 })?;
 
-                            queue
-                                .push(QueueItem::Frame(RawFrame {
+                            let queued = Self::push_frame(
+                                queue,
+                                progress.control(),
+                                RawFrame {
                                     frame_index: prev_idx,
                                     pts: self.job.frame_pts(prev_idx),
                                     data: bytes,
-                                }))
-                                .map_err(|e| Self::encoder_gone(prev_idx, e))?;
+                                },
+                                prev_idx,
+                            )?;
+                            if !queued {
+                                return Ok(());
+                            }
                         }
 
                         self.frames_done += 1;
@@ -991,13 +1021,19 @@ impl ExportRenderer {
                                     RenderError::GpuTimeout
                                 })?;
 
-                            queue
-                                .push(QueueItem::Frame(RawFrame {
+                            let queued = Self::push_frame(
+                                queue,
+                                progress.control(),
+                                RawFrame {
                                     frame_index: prev_idx,
                                     pts: self.job.frame_pts(prev_idx),
                                     data: bytes,
-                                }))
-                                .map_err(|e| Self::encoder_gone(prev_idx, e))?;
+                                },
+                                prev_idx,
+                            )?;
+                            if !queued {
+                                return Ok(());
+                            }
                         }
 
                         self.frames_done += 1;
@@ -1011,9 +1047,12 @@ impl ExportRenderer {
             // owns the export's outcome, and a worker that has already finished has nothing
             // to be told. A frame push would have failed long before this point anyway,
             // because the queue holds eight frames and a finished worker drains none.
-            let _ = queue.push(QueueItem::SegmentDone {
-                segment_index: segment.index,
-            });
+            let _ = queue.push(
+                QueueItem::SegmentDone {
+                    segment_index: segment.index,
+                },
+                progress.control(),
+            );
         } else {
             // ── GPU / NVENC async pipelined path (P1.1) ─────────────────────────
             //
