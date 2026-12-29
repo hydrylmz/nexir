@@ -962,6 +962,18 @@ impl ExportRenderer {
         }
     }
 
+    /// A readback that did not deliver its frame, as the segment loop reports it.
+    ///
+    /// The reason is carried rather than flattened into a fixed message, because `engine.rs`
+    /// formats this error with `{:?}` and runs it through `describe_failure`, which looks for
+    /// device-loss text: a driver reset must still read as one here, and a wait that merely
+    /// ran out must not. See [`crate::export::gpu_wait`].
+    fn readback_failed(frame_index: usize, drain: bool, error: String) -> RenderError {
+        let suffix = if drain { " (drain)" } else { "" };
+        log::error!("[export] frame readback failed for frame {frame_index}{suffix}: {error}");
+        RenderError::GpuTimeout(format!("frame {frame_index}{suffix}: {error}"))
+    }
+
     pub fn render_segment(
         &mut self,
         segment: &ExportSegment,
@@ -979,10 +991,12 @@ impl ExportRenderer {
 
         if is_cpu {
             let mut active_slot = 0usize;
-            // Pair the pending frame index with the SubmissionIndex of the command
-            // buffer that wrote its readback slot.  A single Option keeps them in sync
-            // and eliminates the SID-is-None panic on the final drain iteration.
-            let mut pending: Option<(usize, wgpu::SubmissionIndex)> = None;
+            // The frame whose readback is still owed, one iteration behind the render.
+            // No submission index travels with it: the readback waits on the map
+            // callback of its own slot, which is the copy into that buffer rather than
+            // a number for the submission that happened to carry it
+            // (`src/export/readback.rs`).
+            let mut pending: Option<usize> = None;
 
             for frame_idx in segment.frame_start..=segment.frame_end {
                 // ── Check cancellation & pause ───────────────────────────────
@@ -1036,24 +1050,21 @@ impl ExportRenderer {
                         );
                     }
 
-                    let sid = self.device.submit(encoder);
+                    // Submit — non-blocking, and the submission index is not kept: the
+                    // readback below waits on its own slot, not on this number.
+                    self.device.submit(encoder);
 
                     // Non-blocking poll — lets the GPU start without blocking this thread.
                     self.device.device.poll(wgpu::Maintain::Poll);
 
                     // ── Read back the frame rendered two iterations ago ───────────
-                    if let Some((prev_idx, prev_sid)) = pending.take() {
+                    if let Some(prev_idx) = pending.take() {
                         let prev_slot = 1 - active_slot;
 
                         if let ExportBackend::Cpu { readback } = &mut self.backend {
                             let bytes = readback
-                                .map_strip_unmap(prev_slot, &self.device, prev_sid)
-                                .map_err(|e| {
-                                    log::error!(
-                                        "[export] map_strip_unmap failed for frame {prev_idx}: {e}"
-                                    );
-                                    RenderError::GpuTimeout
-                                })?;
+                                .map_strip_unmap(prev_slot, &self.device)
+                                .map_err(|e| Self::readback_failed(prev_idx, false, e))?;
 
                             let queued = Self::push_frame(
                                 queue,
@@ -1074,20 +1085,18 @@ impl ExportRenderer {
                         progress.report(self.frames_done, ExportPhase::Rendering);
                     }
 
-                    // Store this frame as the next pending readback, paired with its SID.
-                    pending = Some((frame_idx, sid));
+                    // Store this frame as the next pending readback.
+                    pending = Some(frame_idx);
                     active_slot = 1 - active_slot;
                 } else {
                     // ── Final drain: read back the last rendered frame ────────────
-                    if let Some((prev_idx, prev_sid)) = pending.take() {
+                    if let Some(prev_idx) = pending.take() {
                         let prev_slot = 1 - active_slot;
 
                         if let ExportBackend::Cpu { readback } = &mut self.backend {
-                            let bytes = readback.map_strip_unmap(prev_slot, &self.device, prev_sid)
-                                .map_err(|e| {
-                                    log::error!("[export] map_strip_unmap failed for frame {prev_idx} (drain): {e}");
-                                    RenderError::GpuTimeout
-                                })?;
+                            let bytes = readback
+                                .map_strip_unmap(prev_slot, &self.device)
+                                .map_err(|e| Self::readback_failed(prev_idx, true, e))?;
 
                             let queued = Self::push_frame(
                                 queue,
@@ -1135,19 +1144,23 @@ impl ExportRenderer {
             // ahead of the encoder.  Now submission is non-blocking and the only
             // waits are the two that correctness actually requires:
             //
-            //   * `WaitForSubmissionIndex(sid)` before handing a frame to the encoder
+            //   * the frame's submitted-work token before handing it to the encoder
             //     worker — the GPU must have finished writing that NV12 buffer.
             //   * the slot's release token before rendering into a slot again — NVENC
             //     must have finished reading it.  This is the backpressure: it
             //     blocks only when the encoder has fallen `S` frames behind.
             //
-            // Both waits are this thread's to make. The slot wait is bounded by Cancel,
-            // which is the whole point of issue #25: a driver call that never returns can
-            // no longer park the thread that renders, muxes and reports the export,
-            // because every NVENC call — `nvEncEncodePicture`, its completion events, the
-            // EOS flush — now happens on the worker. The GPU wait is unchanged and is
-            // still an unbounded `poll`: a wedged *GPU* (as opposed to a wedged encoder)
-            // remains outside this fix, and is called out as remaining scope.
+            // Both waits are this thread's to make, and both are bounded. The slot wait is
+            // bounded by Cancel, which is the whole point of issue #25: a driver call that
+            // never returns can no longer park the thread that renders, muxes and reports
+            // the export, because every NVENC call — `nvEncEncodePicture`, its completion
+            // events, the EOS flush — now happens on the worker. The GPU wait is bounded by
+            // `crate::export::gpu_wait::GPU_WAIT` and fails the export when it expires; it
+            // replaced a `poll(WaitForSubmissionIndex)`, which `wgpu-core` answered after
+            // 5 s whether or not the GPU had run the work, so a GPU that fell behind by
+            // more than that fed NVENC a texture still being written and reported success.
+            // See `src/export/gpu_wait.rs` for why the token is a signal that can be
+            // trusted and the submission index could not.
             //
             // `S` = the session's slot count.  Each slot owns its own interop buffer,
             // registered resource, bitstream buffer and completion event, so nothing is
@@ -1164,11 +1177,15 @@ impl ExportRenderer {
             // recent frames, i.e. different slots modulo `slot_count`.
             let gpu_lookahead = slot_count.saturating_sub(2).max(1);
 
-            // (frame_idx, submission index, slot) for frames the GPU is rendering
-            // or has rendered but that have not been submitted to NVENC yet.
-            // Oldest first.
-            let mut inflight: std::collections::VecDeque<(usize, wgpu::SubmissionIndex, usize)> =
-                std::collections::VecDeque::with_capacity(gpu_lookahead + 1);
+            // (frame_idx, completion of that frame's submission, slot) for frames the
+            // GPU is rendering or has rendered but that have not been submitted to NVENC
+            // yet. Oldest first. The token is the proof the frame is finished — a
+            // submission index was not one, see `src/export/gpu_wait.rs`.
+            let mut inflight: std::collections::VecDeque<(
+                usize,
+                crate::export::gpu_wait::WorkToken,
+                usize,
+            )> = std::collections::VecDeque::with_capacity(gpu_lookahead + 1);
 
             for frame_idx in segment.frame_start..segment.frame_end {
                 // ── Check cancellation & pause ───────────────────────────────
@@ -1242,27 +1259,38 @@ impl ExportRenderer {
                 }
 
                 // Submit — non-blocking.  The GPU starts executing immediately and
-                // this thread moves on.
-                let sid = self.device.submit(encoder);
+                // this thread moves on. Registering the completion callback is the
+                // second half of the submit: the token is what says this frame is
+                // finished, not the index `submit` hands back.
+                self.device.submit(encoder);
+                let ready = crate::export::gpu_wait::record_submitted_work(&self.device);
 
                 // Non-blocking poll: lets the driver queue the work without a CPU stall.
                 self.device.device.poll(wgpu::Maintain::Poll);
 
-                inflight.push_back((frame_idx, sid, slot));
+                inflight.push_back((frame_idx, ready, slot));
 
                 // ── Submit finished renders to NVENC ──────────────────────────
                 // Only once more than `gpu_lookahead` are outstanding, so the GPU
                 // stays ahead of the encoder rather than being paced by it.
                 while inflight.len() > gpu_lookahead {
-                    let (done_idx, done_sid, done_slot) = inflight
+                    let (done_idx, ready, done_slot) = inflight
                         .pop_front()
                         .expect("inflight is non-empty: len > gpu_lookahead >= 1");
                     // The one unavoidable GPU wait: NVENC must not read a texture
-                    // the GPU is still writing.  It is the OLDEST submission, so by
-                    // now it has usually completed already and this returns at once.
-                    self.device
-                        .device
-                        .poll(wgpu::Maintain::WaitForSubmissionIndex(done_sid));
+                    // the GPU is still writing.  It is the OLDEST frame, so the poll
+                    // above has usually delivered its token already and this costs one
+                    // more poll and no sleep. Bounded, and it fails the export instead
+                    // of handing the encoder a frame that is still being written.
+                    crate::export::gpu_wait::wait_for_submitted_work(
+                        &ready,
+                        &self.device,
+                        crate::export::gpu_wait::GPU_WAIT,
+                    )
+                    .map_err(|e| {
+                        log::error!("[export] GPU frame {done_idx} never completed: {e}");
+                        RenderError::GpuTimeout(format!("frame {done_idx}: {e}"))
+                    })?;
                     let queued =
                         self.push_gpu_frame(queue, progress.control(), done_idx, done_slot)?;
                     if !queued {
@@ -1278,10 +1306,16 @@ impl ExportRenderer {
             // Their bitstreams are written by the worker, and whatever NVENC is still
             // holding after the last one by the worker's EOS flush, after the last
             // segment has been handed over.
-            while let Some((done_idx, done_sid, done_slot)) = inflight.pop_front() {
-                self.device
-                    .device
-                    .poll(wgpu::Maintain::WaitForSubmissionIndex(done_sid));
+            while let Some((done_idx, ready, done_slot)) = inflight.pop_front() {
+                crate::export::gpu_wait::wait_for_submitted_work(
+                    &ready,
+                    &self.device,
+                    crate::export::gpu_wait::GPU_WAIT,
+                )
+                .map_err(|e| {
+                    log::error!("[export] GPU frame {done_idx} never completed (drain): {e}");
+                    RenderError::GpuTimeout(format!("frame {done_idx} (drain): {e}"))
+                })?;
                 let queued = self.push_gpu_frame(queue, progress.control(), done_idx, done_slot)?;
                 if !queued {
                     return Ok(());
@@ -1315,7 +1349,12 @@ pub enum RenderError {
     GraphOutput,
     ReadbackInit(String),
     ScheduleFailure,
-    GpuTimeout,
+    /// The GPU did not hand back a frame the export needed, or the device went while
+    /// the readback was waiting for one. The text is the reason - a wait that reached
+    /// [`crate::export::gpu_wait::GPU_WAIT`], a failed map, a recorded device loss -
+    /// and it is carried because `engine.rs`'s `describe_failure` reads device-loss
+    /// wording out of the message it is given.
+    GpuTimeout(String),
     /// The encoder worker was already gone when a rendered frame was handed over. The
     /// dispatch thread joins that worker, so this error does not replace the encoder's own
     /// failure - it is what lets the render stop early enough for that failure to be

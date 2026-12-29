@@ -450,6 +450,16 @@ impl GpuDevice {
     /// Submit a completed CommandEncoder to the GPU queue. Returns the
     /// submission index so callers can use `poll(WaitForSubmissionIndex(idx))`
     /// to wait only for this specific batch of work rather than all pending work.
+    ///
+    /// **The export must not use that wait.** `wgpu-core` reports the submission as done
+    /// after its own 5 s fence timeout whether or not the GPU ran it, so the index is the
+    /// wrong instrument for a wait whose answer becomes file contents; use
+    /// [`crate::export::gpu_wait::record_submitted_work`] instead, which waits on the
+    /// submission's completion callback and gives up on a bound of its own. The import
+    /// decode path (`src/io/interop_decode.rs`) still uses the index for a
+    /// read-after-write guard and is named as remaining scope there; besides that, the
+    /// other users are profiling and benchmarks, where the blocking poll is the thing
+    /// being measured.
     pub fn submit(&self, encoder: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
         self.queue.submit(std::iter::once(encoder.finish()))
     }
