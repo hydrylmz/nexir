@@ -1984,3 +1984,150 @@ different shape; three things had not. They are PR #24,
   `Cargo.toml`, `ui/Cargo.toml` and `.cargo/config.toml` (the only `rustflags` there are
   `/DELAYLOAD`). No run forced an abort to show the guard not running, so the unwinding the
   queue tests depend on is a build-configuration fact, not an observed one.
+
+## Checkpoint - 2026-12-29 (PR #27 and #28: Cancel reaches a parked `push`, and a worker that never comes back is detached instead of waited for)
+
+**Why two PRs share one entry**
+
+- Issue #25 was opened by the entry above as "a worker that hangs instead of exiting", without
+  a fix. Its two halves landed on `main` a day apart and only the second one had been
+  described anywhere: **#27** (`fix/export-cancel-reaches-parked-push`, merged as `92bac91`)
+  freed the render thread, **#28** (`fix/export-detach-hung-worker`, merged as `7fe1209`) freed
+  the dispatch thread. Both are recorded here, in this appended entry; nothing above it was
+  edited. #28's branch was deleted once its `main` CI was green.
+
+**What #27 changed: `push` is no longer deaf to Cancel**
+
+- `EncoderQueue::push` was a blocking `SyncSender::send`, so a render thread parked on a full
+  queue could not observe cancellation - Cancel latched a flag that is only read at the
+  per-frame checks, and the loop never got back to one. `push` now loops on `try_send` with a
+  5 ms wait (`PUSH_RETRY_WAIT`) between attempts and re-reads `ExportControl::is_cancelled`
+  each time; on `Full` the same item is retried, so no frame is dropped or reordered.
+  `Disconnected` still means `PushFailed::WorkerFinished`, and Cancel is its own
+  `PushFailed::Cancelled`, which the renderer turns into the same graceful stop as its
+  per-frame cancel check. Terminal reporting stayed on the dispatch thread; pause is
+  unchanged.
+- That was the first half only, and the entry says so in its own commit message: with a truly
+  hung worker, `queue.finish()` (itself a blocking `send(AllDone)`) and the two worker joins
+  still parked the dispatch thread, so the user still saw `Cancelling...` forever.
+
+**What #28 changed: a cancelled export gets an ending even if a worker never returns**
+
+- **One deadline, only after a cancel.** When the teardown starts with `is_cancelled()`
+  already true, `CANCELLED_WORKER_GRACE` (10 s) is turned into a single `Instant` shared by the
+  queue's stop signal **and** both worker waits, so the three steps cannot add up to more than
+  the grace. An export that was not cancelled keeps the old unbounded `queue.finish()` and
+  unbounded joins: a slow flush or a slow finalise is never cut off, and
+  `an_uncancelled_teardown_waits_for_a_slow_worker_past_the_grace` pins that.
+- **`EncoderQueue::finish_by(deadline)`** applies `push`'s retry shape to `AllDone` and returns
+  whether it was handed over. `finish()` keeps its blocking form for exports that ran to the
+  end.
+- **Each worker became a `Worker`**: a thread plus a completion channel (the closure sends as
+  its last act, so the wait is a `recv_timeout` rather than a poll; a panic drops the sender,
+  which reads as "gone" and leaves the payload for `join`) and a `WorkerLease`. Past the
+  deadline the `JoinHandle` is simply dropped - std's detach, no signal, no kill, no new
+  `unsafe`.
+- **Nothing a detached worker may still use is touched.** `packet_stats()`, `finalise_sync()`
+  and `commit_output()` are skipped and dispatch drops only its own `Arc` clones, so
+  `MuxerInner::drop` cannot run while that worker may still be inside `write_packet`, and the
+  partial stays at `<stem>.incomplete<ext>` and is never committed. Dispatch reports the
+  terminal phase itself: the detach sets `first_error`, `terminal_phase` weighs `error` before
+  `cancelled`, and the user gets a `Failed` naming the worker and the 10 s it waited. That the
+  detached worker still owns a `ProgressSender` is exactly why `Abandoned` could never have
+  arrived on its own.
+- **A second export while a detached worker is alive is refused, not attempted.** It still owns
+  the `AVCodecContext` and the hardware session, and it holds the abandoned container open
+  while a new export to the same target stages to the same name. `DetachedRegistry` stores
+  `Weak` leases only - it cannot keep a worker alive - and hands back the refusal sentence;
+  `ExportEngine::start` fails with `ExportError::WorkerDetached`, and the UI asks the same
+  registry before the save dialog so the refusal is a dialog rather than a late error line.
+  The block ends when the worker's closure returns, or when Nexir is restarted: it is
+  process-wide, and that is the scope of the encoder session and the open file.
+- Ownership needed no restructuring: the muxer, the queue and the encoders were already
+  `Arc`-plus-worker-stack, so detaching meant "do not join, do not finalise, do not commit, do
+  not drop anything shared". The GPU device and `ExportRenderer` belong to dispatch and no
+  worker touches them, so they still drop normally.
+
+**Numbers, before and after, same machine, same commands**
+
+- Parent `92bac91`: `cargo fmt --all -- --check` exit 0;
+  `cargo clippy --workspace --all-targets` exit 0 with `nexir (lib)` 19 and
+  `nexir (lib test)` 41; `cargo test --workspace` **524 passed, 0 failed, 0 ignored**
+  (lib 476, `ui` 40, plus the 3 + 4 + 1 benches and probes).
+- Head `1152e0c`, re-measured on the PR head before merging: fmt exit 0; clippy exit 0 with
+  **the same 19 and 41**; `cargo test --workspace` **537 passed, 0 failed, 0 ignored** (lib 488,
+  `ui` 41) - thirteen tests more than the parent: three in `export::detached`, three in
+  `export::queue::finish_by`, five in `export::engine::tests::cancelled_workers`, one in
+  `tests::export_validation`, one in `ui`. NVENC is live on this machine, so the export
+  tests ran rather than skipping.
+- CI `Format, build, GPU-free tests` passed on both PR heads: 8m45s on `a3a0f01` (run
+  52460111309) and 9m33s on `1152e0c` (run 52470532924). CI still runs neither clippy nor
+  `export_validation`, so every clippy and export number here is a local measurement.
+- The push run on `main` came back green as well: the same job passed in 11m48s on the merge
+  commit `7fe1209` (run 52472455410), and #28's branch - local and remote - was deleted after
+  that, not before.
+
+**Tests that fail forward instead of hanging**
+
+- The first version of these tests proved the fix only by hanging: with the teardown reverted
+  to the old blocking shape, the two parked-worker tests were still parked after five minutes.
+  They now run `stop_workers` on a helper thread and wait with `recv_timeout`, and the queue
+  and lease tests read a signal from a channel with a timeout instead of joining. The timeout
+  path releases the fake workers **and** closes the queue before panicking - closing drops the
+  `Receiver`, the only thing that wakes a `finish` parked on a slot that will never free - so a
+  failure does not inherit the hang it reports. `EncoderQueue::close` is `pub(crate)` for that
+  one caller and says so in its doc.
+- Measured negative controls, all thirteen new tests: with `stop_workers` reverted to blocking
+  `finish()` plus unbounded joins, `a_cancelled_teardown_gives_up_on_parked_workers_and_names_them`
+  and `a_full_queue_and_parked_workers_share_one_deadline` **fail** on their 2 s trip-wire and
+  the run finishes in **4.34 s**; the other eleven pass, because they do not go through
+  `stop_workers` - that control cannot catch their regressions. With `finish_by` reduced to the
+  old blocking `finish`, the deadline test fails on its trip-wire and the delivery test fails
+  on its assertion, in **2.13 s**; the closed-queue test passes on both shapes because it
+  behaves the same on both.
+- Stability, measured: the eleven threaded tests were run six times under the default parallel
+  harness and the two lease tests and the `start()` refusal fifteen times each, no failures.
+  That pass exposed a real flake **in the tests** - a fake worker signalled its exit while
+  still holding the lease clone, so "the refusal cleared" raced the thread's unwinding - and
+  the clone is dropped before the signal now.
+- There is still **no fault hook in production code**. Every hung worker here is a fake in a
+  test; what is proven is the teardown contract, not a driver actually wedging.
+
+**Chosen or reasoned, not measured**
+
+- **10 s is a policy value**, not a measurement. It is injected as a parameter, so the tests
+  run on 80 ms and nothing in the suite waits for the real grace.
+- The claim that a second export is unsafe while a detached worker lives is an **ownership
+  argument**, not a reproduction: a wedged NVENC call cannot be produced on demand, which is
+  also why the failure had to be faked. Measured is only that the refusal appears while a
+  lease is alive and clears when the worker exits.
+- The end of the exit story - the process tearing down with a wedged worker thread still
+  alive, and the driver reclaiming its session - is platform behaviour that was not observed
+  here. What is measured is the wait in front of it: `ExportDispatch::wait` is asserted to give
+  up on a dispatch thread that never returns, and that is the only wait
+  `stop_export_for_exit` performs, with 15 s on window close and 3 s on device loss. The app
+  never joins an encoder worker, so a detached worker does not block closing.
+
+**What is still unprotected, and why #25 stays open**
+
+- **The inline NVENC / zero-copy path has no worker to detach.** `render_segment` calls
+  `nvenc_submit_frame` and the dispatch thread calls `video_enc.flush()` itself, so a wedged
+  driver call there parks **dispatch**, every timeout in this design is owned by dispatch, and
+  none of them can fire. `ENCODE_WAIT_TIMEOUT_MS` bounds our waits on completion events, not
+  the driver call. The bounded exit waits in `main.rs` are what stands between that state and
+  a hung window close - the user gets a late exit and no terminal report, which is the
+  original #25 symptom. Fixing it means moving the NVENC encode and flush onto a worker that
+  owns the `EncodeInterop` session and `param_enc`, giving it the same lease and completion
+  discipline, keeping that worker's CUDA context, registered resources, NV12 buffers and
+  completion events owned by its own thread so nothing frees them while it may touch them, and
+  removing dispatch's inline flush and finalise from that path. **That work is deliberately not
+  started.**
+- **The muxer's mutex is avoided, not bounded.** After a cancel dispatch never calls into it,
+  which is stronger than a timeout on a lock that could not be cancelled anyway; but a worker
+  blocked in `av_interleaved_write_frame` on a stalled or removable volume is still blocked for
+  the life of the process, and the partial file stays where it is. A condvar instead of the
+  5 ms `try_send` step is likewise still open.
+- Issue **#25 therefore stays open**, with a comment on it listing exactly these two remainders
+  (#28's own text carries the same list). A repro of a genuinely wedged encoder is still
+  nobody's; the evidence the issue asked for has not been produced, only bounded teardown
+  around a faked one.
