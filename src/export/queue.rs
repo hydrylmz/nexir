@@ -1,9 +1,12 @@
 use crate::export::progress::ExportControl;
 use crate::export::renderer::RawFrame;
 use std::sync::{mpsc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const QUEUE_DEPTH: usize = 8;
+/// How many items the queue holds before a producer has to wait for a slot.
+///
+/// `pub(crate)` so the export teardown tests can fill it without hardcoding the depth.
+pub(crate) const QUEUE_DEPTH: usize = 8;
 
 /// How long [`EncoderQueue::push`] waits between attempts on a full queue.
 ///
@@ -110,8 +113,39 @@ impl EncoderQueue {
     }
 
     /// Stop the encoder worker without panicking if it has already failed.
+    ///
+    /// Blocks until a slot frees. That is correct for an export that ran to the end - the
+    /// worker is reading, and it has to be told to flush - and wrong for a cancelled one,
+    /// where the thread this waits for may be the one that will never read again. A
+    /// cancelled export calls [`Self::finish_by`] instead.
     pub fn finish(&self) {
         let _ = self.tx.send(QueueItem::AllDone);
+    }
+
+    /// [`Self::finish`], but giving up at `deadline` rather than waiting for a slot forever.
+    ///
+    /// Returns `false` when `AllDone` was not handed over - either the worker had already
+    /// gone, or the queue was still full when the deadline passed. Either way the caller has
+    /// a worker that is not going to come back on the strength of this call alone, which is
+    /// what the deadline was for.
+    pub fn finish_by(&self, deadline: Instant) -> bool {
+        let mut item = QueueItem::AllDone;
+        loop {
+            match self.tx.try_send(item) {
+                Ok(()) => return true,
+                Err(mpsc::TrySendError::Disconnected(_)) => return false,
+                Err(mpsc::TrySendError::Full(returned)) => {
+                    item = returned;
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return false;
+                    }
+                    // Never sleep past the deadline: a caller that allowed 10 ms must not
+                    // wait `PUSH_RETRY_WAIT` for it.
+                    std::thread::sleep(PUSH_RETRY_WAIT.min(deadline - now));
+                }
+            }
+        }
     }
 
     /// Drop the `Receiver`, which is what disconnects every parked and future `push`.
@@ -399,6 +433,126 @@ mod tests {
             received,
             (0..=QUEUE_DEPTH).collect::<Vec<_>>(),
             "every frame must arrive exactly once, in order, with the parked frame at the end"
+        );
+    }
+
+    /// `finish` is a blocking `send`, so a full queue with a worker that never reads keeps the
+    /// dispatch thread parked forever. `finish_by` is the cancelled path's way out: it has to
+    /// give up at the deadline rather than wait for a slot.
+    ///
+    /// The call is made on a helper thread and bounded from the test thread, so even a
+    /// regression to the blocking `finish` fails this test after `BOUND` instead of hanging
+    /// the suite. If it does fail that way, the test closes the queue to release the stuck
+    /// helper before panicking.
+    #[test]
+    fn finish_by_gives_up_at_the_deadline_when_the_worker_stops_reading() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        const BOUND: Duration = Duration::from_secs(2);
+
+        let queue = Arc::new(EncoderQueue::new());
+        let control = ExportControl::new();
+        for i in 0..QUEUE_DEPTH {
+            queue
+                .push(frame(i), &control)
+                .expect("the queue has room before anything is drained");
+        }
+
+        let returned = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&returned);
+        let finishing = Arc::clone(&queue);
+        let start = Instant::now();
+        let helper = std::thread::Builder::new()
+            .name("queue-finish-by-test".into())
+            .spawn(move || {
+                let outcome = finishing.finish_by(Instant::now() + Duration::from_millis(80));
+                flag.store(true, Ordering::SeqCst);
+                outcome
+            })
+            .expect("spawn the finish_by helper");
+
+        while !returned.load(Ordering::SeqCst) && start.elapsed() < BOUND {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !returned.load(Ordering::SeqCst) {
+            // Release the (regressed) blocking send so the helper can be joined before the
+            // panic: closing drops the Receiver and wakes it with Disconnected.
+            queue.close();
+            let _ = helper.join();
+            panic!(
+                "finish_by did not return within {BOUND:?} on a full queue with a worker that \
+                 never reads; it is blocking past its deadline"
+            );
+        }
+
+        let delivered = helper.join().expect("the finish_by helper must not panic");
+        assert!(
+            !delivered,
+            "finish_by must report that AllDone was not delivered when it gave up"
+        );
+        assert!(
+            start.elapsed() < BOUND,
+            "finish_by took {:?}, past the {BOUND:?} bound",
+            start.elapsed()
+        );
+    }
+
+    /// The other half: a worker that keeps reading still gets `AllDone`, so a cancelled
+    /// export whose worker is merely busy ends normally instead of being reported hung.
+    #[test]
+    fn finish_by_delivers_all_done_to_a_worker_that_keeps_reading() {
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let queue = Arc::new(EncoderQueue::new());
+        let control = ExportControl::new();
+        for i in 0..QUEUE_DEPTH {
+            queue
+                .push(frame(i), &control)
+                .expect("the queue has room before anything is drained");
+        }
+
+        let draining = Arc::clone(&queue);
+        let worker = std::thread::spawn(move || {
+            // Slow enough that the queue stays full long enough for finish_by to retry at
+            // least once, fast enough to be well inside the deadline.
+            std::thread::sleep(Duration::from_millis(120));
+            let mut saw_all_done = false;
+            while let Some(item) = draining.pop() {
+                if matches!(item, QueueItem::AllDone) {
+                    saw_all_done = true;
+                    break;
+                }
+            }
+            saw_all_done
+        });
+
+        let delivered = queue.finish_by(Instant::now() + Duration::from_secs(5));
+        let saw_all_done = worker.join().expect("the fake worker must not panic");
+        assert!(
+            delivered,
+            "AllDone should be delivered while the worker drains"
+        );
+        assert!(saw_all_done, "the worker must observe AllDone");
+    }
+
+    /// A queue the worker has already closed says so immediately rather than sleeping out
+    /// the deadline.
+    #[test]
+    fn finish_by_returns_immediately_on_a_closed_queue() {
+        use std::time::Instant;
+
+        let queue = EncoderQueue::new();
+        queue.close();
+        let started = Instant::now();
+        let delivered = queue.finish_by(started + Duration::from_secs(10));
+        assert!(!delivered, "a closed queue cannot take AllDone");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "finish_by must not wait on a closed queue: took {:?}",
+            started.elapsed()
         );
     }
 }

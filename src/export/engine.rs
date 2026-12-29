@@ -1,6 +1,7 @@
 use crate::audio::effects::{AudioEffectChain, AudioEffectChainConfig, ProcessSpec};
 use crate::audio::ffi::avresample::{swr_free, SwrContext};
 use crate::export::audio_encoder::AudioMuxEncoder;
+use crate::export::detached::{DetachedRegistry, WorkerLease};
 use crate::export::job::ExportJob;
 use crate::export::muxer::Muxer;
 use crate::export::partitioner::SegmentPartitioner;
@@ -22,7 +23,222 @@ use crate::timeline::source::SourceRegistry;
 use crate::timeline::store::TimelineStore;
 use crate::timeline::track::TrackList;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// How long a cancelled export waits for its workers to wind down before detaching them.
+///
+/// A chosen policy value, not a measured one: ten seconds is far longer than any encoder
+/// needs to finish its last frame and flush, and short enough that a wedged driver does not
+/// leave the Export window saying "Cancelling..." for the rest of the session.
+///
+/// It applies only after a cancel. A normal export keeps its unbounded waits, so a slow
+/// finalisation is never cut off. See [`stop_workers`].
+const CANCELLED_WORKER_GRACE: Duration = Duration::from_secs(10);
+
+/// Which encoder worker the dispatch coordinator is stopping.
+#[derive(Clone, Copy, Debug)]
+enum WorkerRole {
+    Video,
+    Audio,
+}
+
+impl WorkerRole {
+    /// The name in the user-facing messages: what a user has to recognise as stuck.
+    fn label(self) -> &'static str {
+        match self {
+            WorkerRole::Video => "video encoder",
+            WorkerRole::Audio => "audio encoder",
+        }
+    }
+
+    /// The thread name, unchanged from before the coordinator learned to stop waiting,
+    /// because it is what the existing log lines are keyed on.
+    fn thread_name(self) -> &'static str {
+        match self {
+            WorkerRole::Video => "ve-encoder",
+            WorkerRole::Audio => "ve-audio-enc",
+        }
+    }
+}
+
+/// What asking a worker to stop came back with.
+#[derive(Debug)]
+enum WorkerOutcome {
+    /// The worker returned without an error, so its stack frame is gone and everything it
+    /// owned with it.
+    Clean,
+    /// The worker's own report, or its panic message.
+    Failed(String),
+    /// The worker was still inside its closure when the grace ran out, so its `JoinHandle`
+    /// was dropped, which detaches the thread, and its lease was registered to refuse a new
+    /// export until it exits.
+    ///
+    /// It is never killed, and nothing it owns is touched from here. std cannot stop a thread
+    /// that is inside a driver call, and the alternative - freeing an encoder session or a
+    /// container that the worker may still be writing to - is a crash rather than a failed
+    /// export. See [`crate::export::detached`].
+    Detached,
+}
+
+/// One stopped worker: which one it was, and what came back from it.
+struct StoppedWorker {
+    role: WorkerRole,
+    outcome: WorkerOutcome,
+}
+
+/// An encoder worker, plus the two things the coordinator needs to wait for it without
+/// blocking forever.
+///
+/// `done` is the worker's own completion signal: the closure sends on it as its last act, so
+/// a bounded wait can use `recv_timeout` instead of polling, and a panic drops the sender
+/// instead, which reads as "no more signals coming" and still leaves the panic payload for
+/// `join`.
+///
+/// `lease` is the proof of life the rest of the process checks before starting another
+/// export. The worker's closure owns one strong clone for exactly as long as it runs, so the
+/// count says whether that frame is still on the stack; see [`crate::export::detached`].
+struct Worker {
+    role: WorkerRole,
+    handle: JoinHandle<Result<(), String>>,
+    done: mpsc::Receiver<()>,
+    lease: Arc<WorkerLease>,
+}
+
+impl Worker {
+    fn spawn(
+        role: WorkerRole,
+        staging: &Path,
+        work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let lease = WorkerLease::new(role.label(), staging);
+        let lease_for_worker = Arc::clone(&lease);
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name(role.thread_name().into())
+            .spawn(move || {
+                let _lease = lease_for_worker;
+                let result = work();
+                // Deliberately the last statement: a worker that has said it is done is one
+                // non-blocking `join` away, and a worker that panicked never gets here, which
+                // `stop` reads as a closed channel rather than a timeout.
+                let _ = done_tx.send(());
+                result
+            })?;
+        Ok(Self {
+            role,
+            handle,
+            done: done_rx,
+            lease,
+        })
+    }
+
+    /// Wait for this worker, bounded by `deadline` when the export was cancelled.
+    ///
+    /// Without a deadline the wait is unbounded, as it has always been: an export that ran to
+    /// the end has a worker that is reading, and a slow finalisation is not a hung one.
+    fn stop(self, deadline: Option<Instant>, detached: &DetachedRegistry) -> WorkerOutcome {
+        let Worker {
+            role,
+            handle,
+            done,
+            lease,
+        } = self;
+        if let Some(deadline) = deadline {
+            match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                // Returned, or panicked and dropped the sender. Either way that thread is on
+                // its way out, so `join` below cannot park this one.
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    log::error!(
+                        "[export] {} did not stop within the grace period; detaching it and \
+                         leaving everything it owns alone",
+                        role.label()
+                    );
+                    // Registered while this thread still holds its own strong clone, which is
+                    // dropped on the way out of `stop`: the entry therefore dies exactly when
+                    // the worker's closure returns, and never keeps the worker alive itself.
+                    detached.register(&lease);
+                    // Dropping a `JoinHandle` is std's detach: no signal, no kill, no join.
+                    drop(handle);
+                    return WorkerOutcome::Detached;
+                }
+            }
+        }
+        match handle.join() {
+            Ok(Ok(())) => WorkerOutcome::Clean,
+            Ok(Err(error)) => WorkerOutcome::Failed(error),
+            Err(payload) => WorkerOutcome::Failed(format!(
+                "{} worker panicked: {}",
+                role.label(),
+                ExportEngine::panic_message(payload)
+            )),
+        }
+    }
+}
+
+/// Tell the queue to stop, then stop every worker, all inside one deadline.
+///
+/// Only a cancelled export is bounded, and this is why: a worker parked inside a driver call
+/// would otherwise keep the dispatch thread from ever reporting an ending, which is the whole
+/// user-visible symptom of a wedged encoder. The deadline is shared rather than one per step,
+/// so the stop signal plus the joins cannot add up to more than `grace` in total.
+///
+/// A worker that was never started - the NVENC path has no video worker - is simply absent
+/// from `workers`, which is in stop order.
+fn stop_workers(
+    queue: &EncoderQueue,
+    workers: Vec<Worker>,
+    cancelled: bool,
+    grace: Duration,
+    detached: &DetachedRegistry,
+) -> Vec<StoppedWorker> {
+    let deadline = cancelled.then(|| Instant::now() + grace);
+    match deadline {
+        Some(deadline) => {
+            if !queue.finish_by(deadline) {
+                log::warn!(
+                    "[export] the encoder queue did not take the stop signal before the grace \
+                     ran out"
+                );
+            }
+        }
+        None => queue.finish(),
+    }
+
+    workers
+        .into_iter()
+        .map(|worker| {
+            let role = worker.role;
+            StoppedWorker {
+                role,
+                outcome: worker.stop(deadline, detached),
+            }
+        })
+        .collect()
+}
+
+/// What it costs the user when a worker never stopped: an ending they can act on, and no file.
+///
+/// The partial is deliberately described as unusable. Without a worker that came back, nothing
+/// could write the container's trailer, and closing it from here would mean finalising a
+/// `AVFormatContext` the detached worker may still be writing to.
+///
+/// Where the partial is comes from [`staged_note`], which `terminal_phase` appends to every
+/// failure that left one behind.
+fn detached_worker_message(role: WorkerRole, grace: Duration) -> String {
+    format!(
+        "The export was cancelled, but the {} did not respond within {}s, so Nexir stopped \
+         waiting for it and left it running. Nothing was written to the path you asked for, and \
+         the unfinished file left behind cannot be played, because Nexir could not close it while \
+         that worker might still be writing to it. Nexir refuses a new export until that worker \
+         exits; if it does not come back on its own, restart Nexir.",
+        role.label(),
+        grace.as_secs()
+    )
+}
 
 struct AudioDecodeResources {
     frame: *mut AVFrame,
@@ -103,6 +319,13 @@ impl ExportEngine {
         shaders: Arc<ShaderRegistry>,
         compute_cache: Arc<ComputePipelineCache>,
     ) -> Result<ProgressReceiver, ExportError> {
+        // A worker detached from an earlier cancelled export is still running: it may hold
+        // an encoder session (NVENC/AMF/QSV) and the abandoned `<stem>.incomplete<ext>`
+        // container open, so a second export could collide with both. Refuse until it has
+        // exited. See `crate::export::detached`.
+        if let Some(reason) = DetachedRegistry::global().reason() {
+            return Err(ExportError::WorkerDetached(reason));
+        }
         self.job.validate().map_err(ExportError::JobInvalid)?;
 
         let (prog_tx, mut prog_rx) = progress_channel(self.job.total_frames());
@@ -211,18 +434,17 @@ impl ExportEngine {
         let compute_cache_clone = Arc::clone(&compute_cache);
 
         // Spawn encoder thread (video) if FfmpegEncoder is active. The dispatch
-        // coordinator joins this worker before finalising the shared muxer.
-        let video_handle = if !is_gpu {
+        // coordinator stops this worker before finalising the shared muxer, and detaches it
+        // if a cancelled export's grace runs out first. See `Worker` and `stop_workers`.
+        let video_worker = if !is_gpu {
             let video_enc = video_enc_opt.take().unwrap();
             let muxer_for_video = Arc::clone(&muxer);
             let prog_tx_video = prog_tx.clone();
             Some(
-                std::thread::Builder::new()
-                    .name("ve-encoder".into())
-                    .spawn(move || {
-                        Self::encoder_thread(queue_clone, video_enc, muxer_for_video, prog_tx_video)
-                    })
-                    .map_err(ExportError::ThreadSpawn)?,
+                Worker::spawn(WorkerRole::Video, &staging_path, move || {
+                    Self::encoder_thread(queue_clone, video_enc, muxer_for_video, prog_tx_video)
+                })
+                .map_err(ExportError::ThreadSpawn)?,
             )
         } else {
             None
@@ -236,21 +458,19 @@ impl ExportEngine {
         let sources_audio = Arc::clone(&self.sources);
         let prog_tx_audio = prog_tx.clone();
         let master_audio_effects = self.master_audio_effects.clone();
-        let audio_handle = std::thread::Builder::new()
-            .name("ve-audio-enc".into())
-            .spawn(move || {
-                Self::audio_thread(
-                    job_clone2,
-                    timeline_audio,
-                    tracks_audio,
-                    sources_audio,
-                    audio_enc,
-                    muxer_for_audio,
-                    prog_tx_audio,
-                    master_audio_effects,
-                )
-            })
-            .map_err(ExportError::ThreadSpawn)?;
+        let audio_worker = Worker::spawn(WorkerRole::Audio, &staging_path, move || {
+            Self::audio_thread(
+                job_clone2,
+                timeline_audio,
+                tracks_audio,
+                sources_audio,
+                audio_enc,
+                muxer_for_audio,
+                prog_tx_audio,
+                master_audio_effects,
+            )
+        })
+        .map_err(ExportError::ThreadSpawn)?;
 
         // Spawn render/dispatch thread. This coordinator owns completion: every
         // producer is stopped and joined before the muxer is finalized once.
@@ -324,14 +544,17 @@ impl ExportEngine {
                     },
                 ));
 
-                // The CPU encoder must always be released, including render errors,
-                // cancellation, and panics. A failed worker may already be gone.
-                queue.finish();
-
                 let mut first_error = None;
                 // Set when the render stopped only because the encoder worker had gone. See
-                // the join below, which prefers the worker's own reason over this message.
+                // the `StoppedWorker` loop below, which prefers the worker's own reason over
+                // this message.
                 let mut render_stopped_at_dead_worker = false;
+                if !is_gpu && video_worker.is_none() {
+                    // Unreachable through `start`, which opens a CPU encoder for every job
+                    // that does not use the NVENC backend. Kept because a missing worker would
+                    // otherwise read as an export that finished with no video in it.
+                    first_error.get_or_insert_with(|| "missing CPU video worker".to_string());
+                }
                 let mut renderer = match render_result {
                     Ok(Ok(renderer)) => Some(renderer),
                     Ok(Err(RenderStop::Failed(error))) => {
@@ -377,47 +600,84 @@ impl ExportEngine {
                             }
                         }
                     }
-                } else if let Some(handle) = video_handle {
-                    let video_result = match handle.join() {
-                        Ok(result) => result,
-                        Err(payload) => Err(format!(
-                            "video worker panicked: {}",
-                            Self::panic_message(payload)
-                        )),
-                    };
-                    if let Err(e) = video_result {
-                        if render_stopped_at_dead_worker {
-                            // The render could only say the worker had gone; this is the
-                            // reason the worker gave for going, and it is the one worth
-                            // reporting. It replaces rather than joins the list because
-                            // `first_error` is exactly that render message here, and the two
-                            // describe one failure seen from either end of the queue.
-                            first_error = Some(e);
-                        } else {
-                            first_error.get_or_insert(e);
+                }
+
+                // The CPU encoder must always be told to stop, including after render errors,
+                // cancellation, and panics, and a worker that already failed may be gone.
+                //
+                // A cancelled export must not wait for that stop forever: the thread whose
+                // queue slot it needs may be the one that is never going to read again, which is
+                // what left the Export window saying "Cancelling..." with no ending at all.
+                // `stop_workers` bounds the whole teardown by the grace in that case - one
+                // deadline shared by the stop signal and both joins - and reports which workers
+                // it had to leave behind.
+                let stopped = stop_workers(
+                    &queue,
+                    video_worker.into_iter().chain([audio_worker]).collect(),
+                    prog_tx.control().is_cancelled(),
+                    CANCELLED_WORKER_GRACE,
+                    DetachedRegistry::global(),
+                );
+
+                // The workers that were still inside their closures, in stop order. Empty for
+                // every export that has not lost a worker, which is the condition the shared
+                // muxer is guarded by below.
+                let mut detached_workers: Vec<WorkerRole> = Vec::new();
+                for StoppedWorker { role, outcome } in stopped {
+                    match outcome {
+                        WorkerOutcome::Clean => {}
+                        WorkerOutcome::Failed(error) => {
+                            if matches!(role, WorkerRole::Video) && render_stopped_at_dead_worker {
+                                // The render could only say the worker had gone; this is the
+                                // reason the worker gave for going, and it is the one worth
+                                // reporting. It replaces rather than joins the list because
+                                // `first_error` is exactly that render message here, and the two
+                                // describe one failure seen from either end of the queue.
+                                first_error = Some(error);
+                            } else {
+                                first_error.get_or_insert(error);
+                            }
+                        }
+                        WorkerOutcome::Detached => {
+                            // This thread's report is the only ending that will ever come: the
+                            // worker keeps its own progress sender alive for as long as it runs,
+                            // so the channel never reads as abandoned either. Setting an error is
+                            // also what makes `terminal_phase` below report a failure rather than
+                            // a plain cancel - it checks `error` before `cancelled`.
+                            first_error.get_or_insert_with(|| {
+                                detached_worker_message(role, CANCELLED_WORKER_GRACE)
+                            });
+                            detached_workers.push(role);
                         }
                     }
+                }
+
+                if detached_workers.is_empty() {
+                    let (video_packets, audio_packets) = muxer_for_dispatch.packet_stats();
+                    log::info!(
+                        "[export] encoded packets: video={video_packets}, audio={audio_packets}"
+                    );
+                    if let Err(e) = muxer_for_dispatch.finalise_sync() {
+                        first_error.get_or_insert_with(|| format!("muxer finalise failed: {e:?}"));
+                    }
                 } else {
-                    first_error.get_or_insert_with(|| "missing CPU video worker".to_string());
-                }
-
-                let audio_result = match audio_handle.join() {
-                    Ok(result) => result,
-                    Err(payload) => Err(format!(
-                        "audio worker panicked: {}",
-                        Self::panic_message(payload)
-                    )),
-                };
-                if let Err(e) = audio_result {
-                    first_error.get_or_insert(e);
-                }
-
-                let (video_packets, audio_packets) = muxer_for_dispatch.packet_stats();
-                log::info!(
-                    "[export] encoded packets: video={video_packets}, audio={audio_packets}"
-                );
-                if let Err(e) = muxer_for_dispatch.finalise_sync() {
-                    first_error.get_or_insert_with(|| format!("muxer finalise failed: {e:?}"));
+                    // The names are for the log; the user already has the first worker's message.
+                    let names = detached_workers
+                        .iter()
+                        .map(|role| role.label())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    log::error!(
+                        "[export] leaving the muxer alone: {names} still running; the staged \
+                         file stays where it is and is not committed"
+                    );
+                    // Not `packet_stats`, not `finalise_sync`, and no `commit_output`: a detached
+                    // worker may still be inside `write_packet` on this same `Arc<Muxer>`, and the
+                    // queue it is parked on still holds its buffered frames. Dropping this
+                    // thread's own `Arc` clones is safe and happens as usual - the worker's clones
+                    // keep the refcount above zero, so nothing it could touch is freed, the
+                    // container stays open at the staging name, and `MuxerInner::drop` waits for
+                    // the owner that is still using it.
                 }
 
                 // A loss recorded on the shared `GpuDevice` is invisible to this
@@ -1135,6 +1395,10 @@ pub enum ExportError {
     EncoderOpen(crate::export::video_encoder::EncodeError),
     MuxerOpen(crate::export::muxer::MuxError),
     ThreadSpawn(std::io::Error),
+    /// A worker detached from an earlier cancelled export is still running, so starting
+    /// another one would collide with whatever it may still hold. Carries the sentence for
+    /// the user; see [`crate::export::detached`].
+    WorkerDetached(String),
 }
 
 /// One line a UI can show as-is.
@@ -1150,6 +1414,7 @@ impl std::fmt::Display for ExportError {
             Self::EncoderOpen(error) => write!(f, "{error}"),
             Self::MuxerOpen(error) => write!(f, "could not open the output file: {error:?}"),
             Self::ThreadSpawn(error) => write!(f, "could not start the export worker: {error}"),
+            Self::WorkerDetached(reason) => write!(f, "{reason}"),
         }
     }
 }
@@ -1673,6 +1938,299 @@ mod tests {
         }
         for (actual, expected) in export_right.iter().zip(&expected_right) {
             assert!((actual - expected).abs() <= 1e-6);
+        }
+    }
+
+    /// A cancelled export with a worker that never returns (issue #25).
+    ///
+    /// The workers are fakes: a real encoder cannot be made to park inside a driver call on
+    /// demand, and the production code has no fault hook for it. What is under test is the
+    /// coordinator's teardown - the bounded stop signal, the bounded waits, the detach, and the
+    /// terminal failure built from it - and that is exactly what `stop_workers` is. The grace is
+    /// a parameter so these tests can use a few dozen milliseconds instead of the production
+    /// ten seconds; every wait is also bounded by a hard ceiling so a regression that parks the
+    /// teardown fails the test instead of hanging the suite.
+    mod cancelled_workers {
+        use super::super::{
+            detached_worker_message, incomplete_path, stop_workers, terminal_phase,
+            DetachedRegistry, ExportPhase, Worker, WorkerOutcome, WorkerRole,
+            CANCELLED_WORKER_GRACE,
+        };
+        use crate::export::progress::ExportControl;
+        use crate::export::queue::{EncoderQueue, QueueItem, QUEUE_DEPTH};
+        use crate::export::renderer::RawFrame;
+        use std::path::Path;
+        use std::sync::mpsc;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        const STAGING: &str = "C:/out/movie.incomplete.mp4";
+
+        /// How long a test waits before declaring that the code under test never came back.
+        /// The grace these tests pass in is much shorter, so hitting this means the teardown
+        /// blocked rather than giving up.
+        const BOUND: Duration = Duration::from_secs(2);
+
+        /// Stands in for `CANCELLED_WORKER_GRACE`; that value is a policy choice, not a
+        /// measurement, and it is too long to spend per test.
+        const TEST_GRACE: Duration = Duration::from_millis(80);
+
+        fn staging() -> &'static Path {
+            Path::new(STAGING)
+        }
+
+        /// A worker that stays inside its closure until the test drops or signals the returned
+        /// sender - a worker parked in a driver call, as far as the coordinator can tell.
+        fn parked_worker(role: WorkerRole) -> (Worker, mpsc::Sender<()>) {
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            let worker = Worker::spawn(role, staging(), move || {
+                let _ = release_rx.recv();
+                Ok(())
+            })
+            .expect("spawn the fake worker");
+            (worker, release_tx)
+        }
+
+        /// A worker that comes back normally after `delay`: a slow frame or a flush in flight.
+        fn slow_worker(role: WorkerRole, delay: Duration) -> Worker {
+            Worker::spawn(role, staging(), move || {
+                std::thread::sleep(delay);
+                Ok(())
+            })
+            .expect("spawn the fake worker")
+        }
+
+        /// A queue no worker is draining: the stop signal cannot be delivered into it.
+        fn full_queue() -> Arc<EncoderQueue> {
+            let queue = Arc::new(EncoderQueue::new());
+            let control = ExportControl::new();
+            for index in 0..QUEUE_DEPTH {
+                queue
+                    .push(
+                        QueueItem::Frame(RawFrame {
+                            frame_index: index,
+                            pts: 0,
+                            data: vec![0u8; 8],
+                        }),
+                        &control,
+                    )
+                    .expect("the queue has room until its depth is reached");
+            }
+            queue
+        }
+
+        fn wait_until_clear(registry: &DetachedRegistry) -> bool {
+            let started = Instant::now();
+            while registry.reason().is_some() && started.elapsed() < BOUND {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            registry.reason().is_none()
+        }
+
+        /// The symptom this exists to end: with a worker parked inside a driver call, Cancel
+        /// used to leave the window on "Cancelling..." forever, because dispatch stopped at the
+        /// joins and never reported an ending. The teardown must come back inside the grace and
+        /// name the worker it left running, so dispatch can report a terminal phase.
+        #[test]
+        fn a_cancelled_teardown_gives_up_on_parked_workers_and_names_them() {
+            let registry = DetachedRegistry::new();
+            let queue = EncoderQueue::new();
+            let (video, video_release) = parked_worker(WorkerRole::Video);
+            let (audio, audio_release) = parked_worker(WorkerRole::Audio);
+
+            let started = Instant::now();
+            let stopped = stop_workers(&queue, vec![video, audio], true, TEST_GRACE, &registry);
+            let elapsed = started.elapsed();
+
+            assert!(
+                elapsed >= TEST_GRACE,
+                "the workers are parked, so the wait must last the grace: {elapsed:?}"
+            );
+            assert!(
+                elapsed < BOUND,
+                "the teardown blocked instead of giving up after {TEST_GRACE:?}: {elapsed:?}"
+            );
+            assert_eq!(stopped.len(), 2);
+            for worker in &stopped {
+                assert!(
+                    matches!(worker.outcome, WorkerOutcome::Detached),
+                    "{:?} should have been detached, not reported as finished",
+                    worker.role.label()
+                );
+            }
+            let reason = registry
+                .reason()
+                .expect("detaching must block a new export until the workers exit");
+            assert!(
+                reason.contains("video encoder") && reason.contains("audio encoder"),
+                "the refusal must name both parked workers: {reason}"
+            );
+            assert!(
+                reason.contains("movie.incomplete.mp4"),
+                "and the file they may still hold: {reason}"
+            );
+
+            // Let the fake workers finish: the block has to clear on its own when their
+            // closures return, which is the only proof that nothing else keeps it alive.
+            drop(video_release);
+            drop(audio_release);
+            assert!(
+                wait_until_clear(&registry),
+                "the refusal did not clear after the workers returned"
+            );
+        }
+
+        /// A full queue and workers that never read must not turn one grace into several. The
+        /// stop signal and both joins share one deadline, so a deadline that has already passed
+        /// detaches at once rather than waiting a grace per step.
+        #[test]
+        fn a_full_queue_and_parked_workers_share_one_deadline() {
+            let registry = DetachedRegistry::new();
+            let queue = full_queue();
+            let (video, video_release) = parked_worker(WorkerRole::Video);
+            let (audio, audio_release) = parked_worker(WorkerRole::Audio);
+
+            let started = Instant::now();
+            let stopped = stop_workers(&queue, vec![video, audio], true, Duration::ZERO, &registry);
+            let elapsed = started.elapsed();
+
+            assert!(
+                elapsed < BOUND,
+                "a zero grace means no waiting at any step: {elapsed:?}"
+            );
+            assert!(
+                stopped
+                    .iter()
+                    .all(|worker| matches!(worker.outcome, WorkerOutcome::Detached)),
+                "an unfillable queue must not turn the workers into false successes"
+            );
+            drop((video_release, audio_release));
+        }
+
+        /// The limit applies only after Cancel. An export that ran to the end waits for a slow
+        /// worker however long it takes, so a slow flush is never reported as a hung one.
+        #[test]
+        fn an_uncancelled_teardown_waits_for_a_slow_worker_past_the_grace() {
+            let registry = DetachedRegistry::new();
+            let queue = EncoderQueue::new();
+            // Longer than the grace passed in: if the deadline were applied without a cancel,
+            // this worker would be detached instead of joined.
+            let delay = TEST_GRACE * 4;
+            let video = slow_worker(WorkerRole::Video, delay);
+            let audio = slow_worker(WorkerRole::Audio, Duration::ZERO);
+
+            let started = Instant::now();
+            let stopped = stop_workers(&queue, vec![video, audio], false, TEST_GRACE, &registry);
+
+            assert!(
+                started.elapsed() >= delay,
+                "the slow worker must have been waited for: {:?} < {delay:?}",
+                started.elapsed()
+            );
+            for worker in &stopped {
+                assert!(
+                    matches!(worker.outcome, WorkerOutcome::Clean),
+                    "{:?} returned on its own, so it must be joined and not detached",
+                    worker.role.label()
+                );
+            }
+            assert!(
+                registry.reason().is_none(),
+                "nothing was detached, so nothing may block a new export"
+            );
+        }
+
+        /// A worker that fails, or panics, is still joined: it dropped its completion sender, so
+        /// its own reason reaches the coordinator and it does not consume the grace. Detaching
+        /// is only for a worker that is genuinely still running.
+        #[test]
+        fn a_failed_or_panicking_worker_is_joined_and_keeps_its_reason() {
+            let registry = DetachedRegistry::new();
+            let queue = EncoderQueue::new();
+            let failing = Worker::spawn(WorkerRole::Video, staging(), || {
+                Err("encoder said no".to_string())
+            })
+            .expect("spawn the failing fake worker");
+            let panicking = Worker::spawn(WorkerRole::Audio, staging(), || {
+                panic!("boom");
+            })
+            .expect("spawn the panicking fake worker");
+
+            let grace = TEST_GRACE * 4;
+            let stopped = stop_workers(&queue, vec![failing, panicking], true, grace, &registry);
+
+            match &stopped[0].outcome {
+                WorkerOutcome::Failed(message) => assert_eq!(
+                    message, "encoder said no",
+                    "the worker's own reason must be what the coordinator reports"
+                ),
+                other => panic!("a failed worker must be joined, got {other:?}"),
+            }
+            match &stopped[1].outcome {
+                WorkerOutcome::Failed(message) => assert!(
+                    message.contains("audio encoder worker panicked") && message.contains("boom"),
+                    "the panic message must survive: {message}"
+                ),
+                other => panic!("a panicking worker must be joined, got {other:?}"),
+            }
+            assert!(
+                registry.reason().is_none(),
+                "neither worker is still running, so neither may block a new export"
+            );
+        }
+
+        /// The ending the dispatch thread reports on its own when it detached a worker: a
+        /// terminal failure naming the worker, with the partial left at the staging name and
+        /// never committed to the path the user asked for.
+        #[test]
+        fn a_detached_worker_ends_the_export_as_a_failure_and_never_commits_the_file() {
+            let dir = std::env::temp_dir().join("nexir_export_detached_terminal");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let output = dir.join("movie.mp4");
+            let staging = incomplete_path(&output);
+            std::fs::write(&staging, b"partial").unwrap();
+
+            let message = detached_worker_message(WorkerRole::Video, CANCELLED_WORKER_GRACE);
+            // Cancel was requested too: the error has to win over the plain cancel, or the user
+            // would be told the export was cancelled while a worker is still running.
+            let (frames, phase) =
+                terminal_phase(Some(message), true, None, 4, 100, &staging, &output);
+
+            let ExportPhase::Failed(reported) = &phase else {
+                panic!("a detached worker must end as Failed, got {phase:?}");
+            };
+            assert!(
+                reported.contains("video encoder did not respond"),
+                "the failure must name the worker that did not respond: {reported}"
+            );
+            assert!(
+                reported.contains("10s"),
+                "it must say how long the user actually waited: {reported}"
+            );
+            assert!(
+                reported.contains("cannot be played"),
+                "nothing wrote the trailer, so the partial must not be implied to be usable: \
+                 {reported}"
+            );
+            assert!(
+                reported.contains("movie.incomplete.mp4"),
+                "and where the partial file is: {reported}"
+            );
+            assert_eq!(
+                frames, 0,
+                "no frame count is claimed for an unfinished export"
+            );
+            assert!(
+                !output.exists(),
+                "the partial must never be committed to the requested path"
+            );
+            assert!(
+                staging.is_file(),
+                "the partial stays at its staging name: {staging:?}"
+            );
+
+            std::fs::remove_dir_all(&dir).ok();
         }
     }
 }
