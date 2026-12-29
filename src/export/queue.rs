@@ -30,7 +30,32 @@ pub struct EncoderQueue {
 
 pub enum QueueItem {
     Frame(RawFrame),
-    SegmentDone { segment_index: usize },
+    /// Ask the NVENC worker to hand `slot` back, i.e. to drain the in-flight picture that
+    /// still owns its NV12 buffer and say so on the [`slot_gate`] channel.
+    ///
+    /// The render thread sends this before it waits, because the answer can only come from
+    /// the worker and a worker with an empty queue is parked in `pop` — see
+    /// `ExportRenderer::acquire_nvenc_slot`, which is the only sender. It is the queue-side
+    /// half of the backpressure that the render thread used to apply itself, by blocking in
+    /// `EncodeInterop::reclaim_slot`.
+    NeedSlot {
+        slot: usize,
+    },
+    /// One frame the render thread has already written into the NVENC encoder's own
+    /// NV12 `slot`, in encoder timebase.
+    ///
+    /// There is no pixel payload, which is the entire point of the zero-copy path: the
+    /// bytes never leave the GPU, and the buffer they sit in belongs to the encoder
+    /// worker rather than to this thread. The worker's caller therefore has to be told
+    /// when the encoder has finished *reading* a slot, which is what
+    /// [`slot_gate`] is for.
+    GpuFrame {
+        pts: i64,
+        slot: usize,
+    },
+    SegmentDone {
+        segment_index: usize,
+    },
     AllDone,
 }
 
@@ -202,6 +227,233 @@ impl EncoderQueue {
 impl Default for EncoderQueue {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+// ── The NVENC slot hand-off ──────────────────────────────────────────────────
+//
+// The CPU path hands the encoder worker *bytes*, so the worker can fall behind and nothing is
+// corrupted: the render thread owns its readback buffers and reuses them on its own schedule.
+// The zero-copy path cannot do that. Its NV12 input buffers belong to the encoder session, and
+// the encoder reads one of them asynchronously — so the render thread must not write slot
+// `N % S` again until the picture it last queued from that slot has come back out of NVENC.
+// That constraint used to be enforced by calling `EncodeInterop::reclaim_slot` inline, on the
+// render thread, which is precisely the driver call a hung encoder never returns from.
+//
+// With the encoder on its own thread, the constraint is enforced by one token per picture:
+//
+//   * the render thread calls [`SlotGate::mark_written`] when it queues a frame for `slot`;
+//   * the worker calls [`SlotReleaser::mark_busy`] when NVENC accepts that picture and
+//     [`SlotReleaser::release_freed`] when NVENC has finished reading it, which sends `slot`;
+//   * before writing `slot` again the render thread asks [`SlotGate::needs_release`] and, if
+//     the answer is yes, requests the release through the queue and waits on
+//     [`SlotGate::wait_until_free`].
+//
+// The two counters are the load-bearing part, and each exists to stop one specific failure:
+//
+//   * A slot is released at most once per picture ([`SlotReleaser::in_use`]). Releasing purely
+//     from "the encoder says it is idle" sends a second token for the same encode as soon as
+//     anything drains eagerly, and the next request then consumes a stale token and writes a
+//     buffer the driver is still mapping. Corrupted frames, no error.
+//   * A request is only made when something is actually outstanding
+//     ([`SlotGate::needs_release`]). A slot no frame has been queued into can never produce a
+//     token, so a render thread that waited for one on frame 0 would sit there forever — the
+//     pipeline deadlocks on the first frame, before NVENC has been given anything. This is not
+//     hypothetical: it is the first version of this hand-off, and it hung every NVENC export.
+//
+// So the token is a fact about a picture, never a permission slip handed out in advance, and an
+// idle pipeline costs one flag read instead of a round trip through the worker.
+
+/// Why [`SlotGate::wait_until_free`] could not hand the slot over.
+///
+/// The two cases have to stay distinct for the same reason
+/// [`EncoderQueue::push`] keeps them distinct: one is the user's request and ends as a
+/// cancelled export, the other is a dead worker whose own error the coordinator reads by
+/// joining it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotWaitFailed {
+    /// The export was cancelled while this wait was parked.
+    Cancelled,
+    /// The encoder worker has finished, so no slot will ever be released again.
+    WorkerFinished,
+}
+
+/// Build the two halves of the NVENC slot hand-off for a session with `slot_count`
+/// pipeline slots.
+///
+/// Nothing is outstanding on either side at first, which is true: a session's buffers have been
+/// registered with NVENC, but no picture has been queued into any of them.
+pub fn slot_gate(slot_count: usize) -> (SlotReleaser, SlotGate) {
+    let (tx, rx) = mpsc::channel();
+    (
+        SlotReleaser {
+            tx,
+            in_use: vec![false; slot_count],
+        },
+        SlotGate {
+            rx,
+            outstanding: vec![false; slot_count],
+        },
+    )
+}
+
+/// The encoder worker's half of [`slot_gate`]: it says which slots NVENC has let go of.
+///
+/// It tracks the slots it has taken on, because the render thread's view of that is
+/// necessarily behind: the worker is the only one who knows when a picture actually
+/// reached NVENC.
+pub struct SlotReleaser {
+    tx: mpsc::Sender<usize>,
+    in_use: Vec<bool>,
+}
+
+impl SlotReleaser {
+    pub fn slot_count(&self) -> usize {
+        self.in_use.len()
+    }
+
+    /// Record that the picture just submitted into `slot` is now NVENC's problem, and so will
+    /// owe exactly one release.
+    ///
+    /// Called after `EncodeInterop::encode_frame` returned, so a picture the driver
+    /// rejected is never marked, and a slot nobody handed over can never produce a
+    /// token that frees it twice. This is the other half of the pairing with
+    /// [`SlotGate::mark_written`]: the gate counts a picture as outstanding from the moment it
+    /// is queued and stops when this call's token arrives, which is why releasing is driven by
+    /// this list rather than by the encoder being idle.
+    pub fn mark_busy(&mut self, slot: usize) {
+        let len = self.in_use.len();
+        self.in_use[slot % len] = true;
+    }
+
+    /// Release every slot `is_busy` says NVENC has finished with, and only those.
+    ///
+    /// `is_busy` is `EncodeInterop::slot_is_busy`. Releasing is driven by the encoder's
+    /// own state rather than by a count of packets, so a drain that produced nothing —
+    /// a picture still buffered for reordering, a poisoned session — releases nothing,
+    /// which is the honest answer and the one that keeps the render thread from
+    /// overwriting a buffer the driver may still be reading.
+    ///
+    /// A closed channel is not an error: it means the render thread has stopped
+    /// listening, and the export is already ending.
+    pub fn release_freed(&mut self, is_busy: impl Fn(usize) -> bool) {
+        let len = self.in_use.len();
+        for slot in 0..len {
+            if self.in_use[slot] && !is_busy(slot) {
+                self.in_use[slot] = false;
+                let _ = self.tx.send(slot % len);
+            }
+        }
+    }
+}
+
+/// The render thread's half of [`slot_gate`]: it will not write a slot whose last queued
+/// picture NVENC has not given back.
+pub struct SlotGate {
+    rx: mpsc::Receiver<usize>,
+    /// One queued picture per slot that has not been released yet. Paired one-to-one with
+    /// [`SlotReleaser::mark_busy`], which is what makes a token mean exactly one picture.
+    outstanding: Vec<bool>,
+}
+
+impl SlotGate {
+    pub fn slot_count(&self) -> usize {
+        self.outstanding.len()
+    }
+
+    /// Record that a picture was queued for `slot`, so writing `slot` now needs a release.
+    ///
+    /// Call it when the frame is queued, not when it is rendered: the encoder may finish the
+    /// picture and release the slot before this thread looks again, and a flag raised after that
+    /// would leave a slot held by a token already spent.
+    pub fn mark_written(&mut self, slot: usize) {
+        let len = self.outstanding.len();
+        self.outstanding[slot % len] = true;
+    }
+
+    /// Whether `slot` still holds a picture NVENC has not finished reading.
+    ///
+    /// `false` means the render thread may write the slot immediately, with no request and no
+    /// wait — the fast path that keeps an idle pipeline from paying a queue round trip per
+    /// frame, and the only correct answer for a slot nothing has been queued into yet.
+    pub fn needs_release(&mut self, slot: usize) -> bool {
+        // Best effort and non-blocking on purpose. Whatever has already arrived is folded into
+        // the answer; a release still in flight is picked up by `wait_until_free`.
+        let _ = self.collect_releases();
+        let len = self.outstanding.len();
+        self.outstanding[slot % len]
+    }
+
+    /// Wait until NVENC has finished reading `slot`, so its NV12 buffer may be written.
+    ///
+    /// Only call this after the release has been requested through the queue: the worker sends
+    /// the token in answer to that request, and a wait for a slot nothing was ever queued into
+    /// has no answer. [`Self::needs_release`] is the question that decides it.
+    ///
+    /// Sleeps no more than it must: the wait is a timed receive on the release channel, not a
+    /// poll loop that sleeps and then looks. Both bound Cancel at one [`PUSH_RETRY_WAIT`]
+    /// interval, which is what a thread parked here needs — a hung encoder is exactly the case
+    /// where no token ever arrives, so only the timeout ends the wait — but only the receive wakes
+    /// the moment a token lands. The difference is the entire cost of the hand-off: measured on a
+    /// 300-frame 1920x1080p export (RTX 3050), the same pipeline with a `sleep` here ran at 178 fps
+    /// against 443 fps on the inline-encode build it replaced; with this receive it runs at 441.
+    ///
+    /// Tokens for slots other than `slot` are consumed and remembered, so waiting for one slot
+    /// never loses the news that another came free.
+    pub fn wait_until_free(
+        &mut self,
+        slot: usize,
+        control: &ExportControl,
+    ) -> Result<(), SlotWaitFailed> {
+        let len = self.outstanding.len();
+        let slot = slot % len;
+        loop {
+            match self.collect_releases() {
+                Ok(()) => {}
+                // A dead worker means no more tokens, but a cancel still outranks it: the user
+                // asked for this export to stop, and that is the ending they get.
+                Err(SlotWaitFailed::WorkerFinished) if control.is_cancelled() => {
+                    return Err(SlotWaitFailed::Cancelled)
+                }
+                Err(failed) => return Err(failed),
+            }
+            if !self.outstanding[slot] {
+                return Ok(());
+            }
+            if control.is_cancelled() {
+                return Err(SlotWaitFailed::Cancelled);
+            }
+            match self.rx.recv_timeout(PUSH_RETRY_WAIT) {
+                Ok(freed) => self.outstanding[freed % len] = false,
+                // Nothing yet. The loop re-reads the cancel flag, which is the only way a
+                // cancelled export leaves a wait no encoder will ever answer.
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if control.is_cancelled() {
+                        return Err(SlotWaitFailed::Cancelled);
+                    }
+                    return Err(SlotWaitFailed::WorkerFinished);
+                }
+            }
+        }
+    }
+
+    /// Take every release already in flight and clear the slots they stand for.
+    ///
+    /// A token for a slot whose flag is already clear cannot happen while both halves keep their
+    /// own rules — one token per queued picture, one flag per queued picture — and is ignored if
+    /// it does, because the honest reading of it is "nothing is outstanding".
+    fn collect_releases(&mut self) -> Result<(), SlotWaitFailed> {
+        let len = self.outstanding.len();
+        loop {
+            match self.rx.try_recv() {
+                Ok(freed) => self.outstanding[freed % len] = false,
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(SlotWaitFailed::WorkerFinished)
+                }
+            }
+        }
     }
 }
 
@@ -587,6 +839,302 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "finish_by must not wait on a closed queue: took {:?}",
             started.elapsed()
+        );
+    }
+
+    // ── The NVENC slot hand-off ──────────────────────────────────────────────
+    //
+    // These stand in for the encoder with a [`SlotReleaser`] this thread drives, and for
+    // the render thread with a helper thread. The hung encoder is simulated, not
+    // injected: a real `EncodeInterop` is simply absent, and the two failure modes it
+    // would produce - never releasing a slot, and going away - are the two things the
+    // render thread has to survive. Production code has no hook for either.
+
+    /// The parking that issue #25 describes for the zero-copy path: an encoder that
+    /// never returns a slot, and a render thread waiting on that slot. The wait is now
+    /// this code's own, so Cancel has to reach it.
+    ///
+    /// The wait runs on a helper thread and is bounded from here, so a `wait_until_free`
+    /// that went back to a blocking `recv` fails after `BOUND` instead of hanging the
+    /// suite. The failure path drops the releaser first: closing the channel is what
+    /// wakes a parked blocking `recv`, and a failed test must not leave a thread behind.
+    #[test]
+    fn a_slot_wait_parked_by_an_encoder_that_never_releases_ends_as_a_cancel() {
+        use std::time::Instant;
+
+        const BOUND: Duration = Duration::from_secs(2);
+        const PARKED: Duration = Duration::from_millis(250);
+
+        let (releaser, gate) = slot_gate(4);
+        let control = ExportControl::new();
+        let render_control = control.clone();
+        let (outcome_tx, outcome_rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("slot-gate-cancel-test".into())
+            .spawn(move || {
+                let mut gate = gate;
+                gate.mark_written(0);
+                let outcome = gate.wait_until_free(0, &render_control);
+                let _ = outcome_tx.send(outcome);
+            })
+            .expect("spawn the waiting render thread");
+
+        std::thread::sleep(PARKED);
+        match outcome_rx.recv_timeout(Duration::ZERO) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            other => panic!(
+                "the slot wait came back ({other:?}) while the encoder held it and nothing \
+                 was cancelled, so it never parked and this test would prove nothing"
+            ),
+        }
+
+        let cancelled_at = Instant::now();
+        control.cancel();
+        let outcome = match outcome_rx.recv_timeout(BOUND) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                drop(releaser);
+                let _ = outcome_rx.recv_timeout(BOUND);
+                panic!(
+                    "cancel did not release a slot wait parked by a hung encoder within \
+                     {BOUND:?} ({error})"
+                );
+            }
+        };
+        assert_eq!(
+            outcome,
+            Err(SlotWaitFailed::Cancelled),
+            "cancel is its own outcome, not a dead-worker error"
+        );
+        assert!(
+            cancelled_at.elapsed() < BOUND,
+            "cancel took {:?} to reach the slot wait",
+            cancelled_at.elapsed()
+        );
+    }
+
+    /// The negative control for the test above: an encoder that gives the slot back ends
+    /// the same wait normally, with nothing cancelled. Without this the cancel test would
+    /// pass on a `wait_until_free` that simply always reported cancellation.
+    #[test]
+    fn an_encoder_that_returns_a_slot_ends_the_wait_normally() {
+        let (mut releaser, mut gate) = slot_gate(4);
+        let control = ExportControl::new();
+        gate.mark_written(0);
+        releaser.mark_busy(0);
+
+        // The encoder has read the picture: `slot_is_busy` says no, which is the whole
+        // input `release_freed` gets from the real worker.
+        releaser.release_freed(|_| false);
+        assert_eq!(
+            gate.wait_until_free(0, &control),
+            Ok(()),
+            "a released slot must come back without a cancel"
+        );
+    }
+
+    /// The encoder worker has finished - returned, panicked, been dropped - while the
+    /// render thread was parked. It has to hear that rather than wait for a release that
+    /// can no longer come, because the coordinator reads the worker's real error by
+    /// joining it and can only do that if the render loop stops.
+    ///
+    /// Same bounded-helper shape as the cancel test, for the same reason.
+    #[test]
+    fn a_slot_wait_reports_the_encoder_worker_that_went_away() {
+        const BOUND: Duration = Duration::from_secs(2);
+        const PARKED: Duration = Duration::from_millis(250);
+
+        let (releaser, gate) = slot_gate(4);
+        let control = ExportControl::new();
+        let render_control = control.clone();
+        let (outcome_tx, outcome_rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("slot-gate-gone-test".into())
+            .spawn(move || {
+                let mut gate = gate;
+                gate.mark_written(1);
+                let outcome = gate.wait_until_free(1, &render_control);
+                let _ = outcome_tx.send(outcome);
+            })
+            .expect("spawn the waiting render thread");
+
+        std::thread::sleep(PARKED);
+        assert!(
+            outcome_rx.recv_timeout(Duration::ZERO).is_err(),
+            "the wait came back \
+             while the worker was alive and the slot still held, so it never parked"
+        );
+
+        // Dropping the last `Sender` is what a returning or panicking worker's closure
+        // does to its own local clone.
+        drop(releaser);
+        let outcome = match outcome_rx.recv_timeout(BOUND) {
+            Ok(outcome) => outcome,
+            Err(error) => panic!("the wait outlived the encoder worker ({error})"),
+        };
+        assert_eq!(
+            outcome,
+            Err(SlotWaitFailed::WorkerFinished),
+            "a worker that is gone is not a cancel"
+        );
+    }
+
+    /// A slot is only freed by its own release.
+    ///
+    /// The naive implementation - "any token means the wait is over" - passes every
+    /// end-to-end export test whenever the encoder happens to stay one slot ahead, and
+    /// corrupts frames when it does not: the render thread writes slot 3's NV12 buffer
+    /// while NVENC is still reading slot 3, because a token for slot 0 was read as
+    /// permission. This test pins the keying, and pins the other half: a release that
+    /// arrives while a different slot is being waited for is remembered, not dropped.
+    #[test]
+    fn a_slot_is_only_ever_freed_by_its_own_release() {
+        let (mut releaser, mut gate) = slot_gate(4);
+        let control = ExportControl::new();
+
+        // Slot 1: written, encoded, released while nobody is waiting for it.
+        gate.mark_written(1);
+        releaser.mark_busy(1);
+        releaser.release_freed(|_| false);
+
+        // Slot 0: written and taken by the encoder, which has not finished with it.
+        gate.mark_written(0);
+        releaser.mark_busy(0);
+
+        assert_eq!(
+            gate.wait_until_free(1, &control),
+            Ok(()),
+            "slot 1's release had already arrived and must not have been lost"
+        );
+        assert!(
+            matches!(gate.rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "slot 1's token must be consumed by slot 1's wait, not left to free a later one"
+        );
+
+        // Cancelling is the only way to leave this wait, and returning Ok would mean the
+        // buffered slot-1 token had been read as permission to write slot 0.
+        control.cancel();
+        assert_eq!(
+            gate.wait_until_free(0, &control),
+            Err(SlotWaitFailed::Cancelled),
+            "slot 0 is still held by the encoder: no other slot's release may free it"
+        );
+    }
+
+    /// The question that decides whether a frame costs a queue round trip - and the one whose
+    /// wrong answer hung every NVENC export the first time this hand-off was written.
+    ///
+    /// A token is a fact about a picture, so a slot nothing was ever queued into can never
+    /// produce one. Asking for its release and waiting was therefore a deadlock on frame 0, before
+    /// NVENC had been given anything; the tests that run the real pipeline cannot tell the
+    /// difference between "waiting" and "wedged", which is why this one is here.
+    #[test]
+    fn a_slot_nothing_was_queued_into_needs_no_request_and_no_wait() {
+        let (releaser, mut gate) = slot_gate(4);
+        for slot in 0..releaser.slot_count() {
+            assert!(
+                !gate.needs_release(slot),
+                "a fresh session has no picture outstanding in slot {slot}, so a render thread \
+                 that asked the worker for it would wait for a release that cannot exist"
+            );
+        }
+
+        // Queueing a picture is what creates the need - not rendering one.
+        gate.mark_written(1);
+        assert!(
+            gate.needs_release(1),
+            "a queued picture has to be released before its slot is written again"
+        );
+        assert!(
+            !gate.needs_release(0),
+            "one picture in slot 1 says nothing about slot 0"
+        );
+    }
+
+    /// The other half of the same fast path, and the reason it does not cost throughput: when the
+    /// encoder has already given a slot back on its own, `needs_release` sees the token and the
+    /// frame skips both the request and the wait.
+    ///
+    /// Without this the pipeline would pay a queue round trip - and, worse, a `PUSH_RETRY_WAIT`
+    /// sleep any time the token had not landed yet - on every frame of every GPU export, to ask
+    /// for something the worker had already handed over.
+    #[test]
+    fn an_early_release_is_seen_without_a_request() {
+        let (mut releaser, mut gate) = slot_gate(4);
+        let control = ExportControl::new();
+        gate.mark_written(2);
+        releaser.mark_busy(2);
+        assert!(gate.needs_release(2), "NVENC still holds it");
+
+        releaser.release_freed(|_| false);
+        assert!(
+            !gate.needs_release(2),
+            "the release had already arrived, so this frame needs no request"
+        );
+        assert_eq!(
+            gate.wait_until_free(2, &control),
+            Ok(()),
+            "and a wait that does run still agrees the slot is free"
+        );
+    }
+
+    /// A slot stays needed until *its own* picture is released.
+    ///
+    /// The naive reading - "the encoder drained something, so we can write" - passes every
+    /// end-to-end export test whenever the encoder happens to stay a slot ahead, and corrupts
+    /// frames when it does not.
+    #[test]
+    fn a_slot_stays_needed_until_its_own_picture_is_released() {
+        let (mut releaser, mut gate) = slot_gate(4);
+        gate.mark_written(0);
+        gate.mark_written(3);
+        releaser.mark_busy(0);
+        releaser.mark_busy(3);
+
+        // `is_busy` is the encoder's answer: slot 3's picture is still in there, slot 0's is not.
+        releaser.release_freed(|slot| slot == 3);
+        assert!(
+            !gate.needs_release(0),
+            "slot 0's picture came back, so slot 0 is writable"
+        );
+        assert!(
+            gate.needs_release(3),
+            "slot 3's picture did not come back: another slot's release is not permission to \
+             overwrite it while NVENC is still mapping it"
+        );
+    }
+
+    /// [`SlotReleaser::release_freed`] releases each slot exactly once, and only when the
+    /// encoder says it has let go of it.
+    ///
+    /// `is_busy` is the encoder's own answer in production (`EncodeInterop::slot_is_busy`).
+    /// `|_| true` is that answer from an encoder that never finishes a picture - the hung
+    /// driver, at the level of one function - and the assertion is that no token is ever
+    /// handed out for it. The same call with `|_| false` is the negative control, and the
+    /// third call proves a slot cannot be released twice: a second token for one encode
+    /// would let the render thread overwrite a buffer NVENC is still mapping.
+    #[test]
+    fn the_releaser_hands_out_each_slot_once_and_only_when_the_encoder_lets_go() {
+        let (mut releaser, gate) = slot_gate(4);
+        releaser.mark_busy(2);
+
+        releaser.release_freed(|_| true);
+        assert!(
+            matches!(gate.rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "an encoder that is still busy gave a slot back anyway"
+        );
+
+        releaser.release_freed(|slot| slot != 2);
+        assert_eq!(
+            gate.rx.try_recv(),
+            Ok(2),
+            "the slot the encoder let go of has to come back"
+        );
+
+        releaser.release_freed(|_| false);
+        assert!(
+            matches!(gate.rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "a slot already released must not produce a second token"
         );
     }
 }

@@ -1,12 +1,11 @@
 // src/export/renderer.rs
 
 use crate::export::job::ExportJob;
-use crate::export::muxer::Muxer;
 use crate::export::partitioner::ExportSegment;
 use crate::export::progress::{ExportControl, ExportPhase, ProgressSender};
-use crate::export::queue::{EncoderQueue, PushFailed, QueueItem};
+use crate::export::queue::{EncoderQueue, PushFailed, QueueItem, SlotGate, SlotWaitFailed};
 use crate::export::readback::FrameReadback;
-use crate::export::video_encoder::VideoEncoderBackend;
+use crate::interop::encode_interop::Nv12SlotViews;
 use crate::interop::nv12_encode::Nv12EncodeNode;
 use crate::render::compute::ComputePipelineCache;
 use crate::render::device::GpuDevice;
@@ -38,9 +37,21 @@ pub enum ExportBackend {
     Cpu {
         readback: FrameReadback,
     },
+    /// Zero-copy NVENC: this thread writes NV12 into buffers the encoder worker owns.
+    ///
+    /// There is no encoder handle here, on purpose. `EncodeInterop` — the session, the
+    /// registered resources, the bitstream buffers, the completion events — lives on the
+    /// worker thread, which is what puts a hung `nvEncEncodePicture` under the same cancel
+    /// deadline and detach rules as the CPU encoder worker
+    /// ([`crate::export::engine`]). What is left for this thread is the two things that
+    /// are not driver state: where to write, and when it is allowed to.
     GpuNvenc {
-        video_enc: VideoEncoderBackend,
-        muxer: Arc<Muxer>,
+        /// Where to write: the NV12 destination buffer per pipeline slot, plus the pitch
+        /// the NVENC registration declared.
+        slots: Nv12SlotViews,
+        /// When it is allowed to: a slot may be written again only once the encoder worker
+        /// has said NVENC finished reading it. See [`crate::export::queue::slot_gate`].
+        gate: SlotGate,
         /// RGB → NV12 conversion, writing straight into the NVENC input buffer.
         ///
         /// Replaced `Abgr10RepackNode` in P1.9 step 3: converting here rather than
@@ -774,97 +785,154 @@ impl ExportRenderer {
         }
     }
 
-    /// Hand a batch of NVENC bitstreams to the muxer, in the order NVENC produced
-    /// them (decode order).  Called for every packet the encoder returns, wherever
-    /// it came from — submission, slot reclaim, or the final drain.
-    fn mux_nvenc_packets(
-        &self,
-        packets: Vec<crate::interop::encode_interop::EncodedPacket>,
-        context: &str,
-    ) -> Result<(), RenderError> {
-        if packets.is_empty() {
-            return Ok(());
-        }
-        let ExportBackend::GpuNvenc { muxer, .. } = &self.backend else {
-            return Ok(());
+    /// Get `slot` back from the encoder worker so its NV12 buffer may be written again.
+    ///
+    /// Must be called before recording GPU work that overwrites that buffer — that is the
+    /// resource-lifetime guarantee of the async pipeline, and the reason this thread cannot
+    /// also own the encoder session. It used to be `EncodeInterop::reclaim_slot` called
+    /// right here, which blocked inside the driver: with the encoder on a worker of its own,
+    /// the driver wait happens there and what is left here is a wait this code owns, so a
+    /// cancel ends it.
+    ///
+    /// Two things it deliberately does not do on every frame:
+    ///
+    /// * *Ask for a slot that is already free.* Nothing is outstanding for a slot no picture has
+    ///   been queued into, and the worker has no answer for such a request, so waiting on it
+    ///   would hang the export on frame 0. [`SlotGate::needs_release`] is the same question the
+    ///   inline `reclaim_slot` used to answer by doing nothing, and it is also what stops an
+    ///   encoder that is keeping up from costing a queue round trip per frame.
+    /// * *Wait without asking.* A token only comes from the worker draining NVENC, and a worker
+    ///   with an empty queue is parked in `pop`. The request goes through the queue before this
+    ///   thread parks, so the worker is always awake and working on it.
+    ///
+    /// Returns `Ok(false)` when the user cancelled while the slot was still held, or while
+    /// the request waited for queue space: nothing was written, and the caller stops the
+    /// segment the same way the per-frame cancel check does.
+    fn acquire_nvenc_slot(
+        &mut self,
+        queue: &EncoderQueue,
+        control: &ExportControl,
+        slot: usize,
+        frame_index: usize,
+    ) -> Result<bool, RenderError> {
+        let request_needed = match &mut self.backend {
+            ExportBackend::GpuNvenc { gate, .. } => gate.needs_release(slot),
+            _ => false,
         };
-        let muxer_ref = &**muxer;
-        for packet in &packets {
-            if packet.bytes.is_empty() {
-                continue;
-            }
-            let mut sink = |pkt: *mut crate::io::ffi::avutil::AVPacket| {
-                if let Err(e) = muxer_ref.write_packet(pkt, true) {
-                    log::error!("[export] NVENC mux write_packet failed ({context}): {e:?}");
-                }
-            };
-            crate::export::video_encoder::write_nvenc_packet(packet, &mut sink).map_err(|e| {
-                log::error!("[export] packet hand-off failed ({context}): {e:?}");
-                RenderError::GpuTimeout
-            })?;
+        if !request_needed {
+            return Ok(true);
         }
-        Ok(())
+        match queue.push(QueueItem::NeedSlot { slot }, control) {
+            Ok(()) => {}
+            Err(PushFailed::Cancelled) => {
+                log::info!(
+                    "[export] cancelled by user while asking for NVENC slot {slot} for \
+                     frame {frame_index}"
+                );
+                return Ok(false);
+            }
+            Err(failed @ PushFailed::WorkerFinished) => {
+                return Err(Self::encoder_gone(frame_index, &format!("{failed:?}")))
+            }
+        }
+        let ExportBackend::GpuNvenc { gate, .. } = &mut self.backend else {
+            return Ok(true);
+        };
+        Self::slot_release_outcome(gate.wait_until_free(slot, control), slot, frame_index)
     }
 
-    /// Free one pipeline slot: block until NVENC has finished with every in-flight
-    /// picture that still owns it, muxing whatever comes out.
+    /// Turns the result of a slot release wait into what the render loop does next.
     ///
-    /// Must be called before recording GPU work that overwrites the slot's ABGR10
-    /// texture — that is the resource-lifetime guarantee of the async pipeline.
-    fn nvenc_reclaim_slot(&mut self, slot: usize) -> Result<(), RenderError> {
-        let packets = match &mut self.backend {
-            ExportBackend::GpuNvenc { video_enc, .. } => {
-                let interop = video_enc
-                    .nvenc_interop_mut()
-                    .expect("nvenc_interop_mut: invariant — GpuNvenc arm");
-                interop.reclaim_slot(slot).map_err(|e| {
-                    log::error!("[export] reclaim_slot({slot}) failed: {e:?}");
-                    RenderError::GpuTimeout
-                })?
+    /// The two failures look identical from here — the slot did not come free — and mean opposite
+    /// things. A cancel is the user stopping the export, so the segment ends the way the per-frame
+    /// cancel check ends it and the export is reported as cancelled. A worker that has finished is
+    /// an encoder that died mid-export, and the export has to report *its* error, which is what
+    /// joining it gives the dispatch thread. Collapsing the two would either turn a dead encoder
+    /// into a silent "user cancelled" or hand the user's cancel to the coordinator as a failure.
+    fn slot_release_outcome(
+        waited: Result<(), SlotWaitFailed>,
+        slot: usize,
+        frame_index: usize,
+    ) -> Result<bool, RenderError> {
+        match waited {
+            Ok(()) => Ok(true),
+            Err(SlotWaitFailed::Cancelled) => {
+                log::info!(
+                    "[export] cancelled by user while waiting for NVENC to release slot \
+                     {slot} for frame {frame_index}"
+                );
+                Ok(false)
             }
-            _ => Vec::new(),
-        };
-        self.mux_nvenc_packets(packets, "slot reclaim")
+            Err(SlotWaitFailed::WorkerFinished) => Err(Self::encoder_gone(
+                frame_index,
+                "waiting for a slot release",
+            )),
+        }
     }
 
-    /// Submit one rendered frame to NVENC and mux anything that came back.
+    /// Hand one rendered frame to the encoder worker.
     ///
-    /// Non-blocking with respect to *this* frame: it returns as soon as the driver
-    /// has accepted the picture.  The packets it yields belong to earlier frames.
+    /// The pixels do not travel: they are already in the encoder's own NV12 buffer for
+    /// `slot`, which is the whole point of zero-copy, so the queue carries the timestamp
+    /// and the slot index. This is the same hand-off [`Self::push_frame`] is for the CPU
+    /// path, including its outcomes.
     ///
-    /// **PTS units:** `pts` must be in encoder timebase (1/frame_rate), i.e. one tick
-    /// per frame.  This matches `enc_video_tb = { fps.den, fps.num }` declared to the
-    /// muxer in `engine.rs`.  Do NOT pass `job.frame_pts(frame_idx)` here — that value
-    /// is in the 90 kHz project timebase and would make every timestamp ~3 000 × too
-    /// large, producing an hours-long output file.
-    fn nvenc_submit_frame(&mut self, frame_idx: usize, slot: usize) -> Result<(), RenderError> {
-        // Encoder timebase is 1/frame_rate (one tick per frame), matching enc_video_tb
-        // declared to the muxer.  frame_idx is already in those units.
-        let pts = frame_idx as i64;
-        let packets = match &mut self.backend {
-            ExportBackend::GpuNvenc { video_enc, .. } => {
-                let interop = video_enc
-                    .nvenc_interop_mut()
-                    .expect("nvenc_interop_mut: invariant — GpuNvenc arm");
-                interop.encode_frame(pts, slot).map_err(|e| {
-                    log::error!("[export] encode_frame failed for frame {frame_idx}: {e:?}");
-                    RenderError::GpuTimeout
-                })?
+    /// Marking the slot written here — at the moment the picture leaves this thread — is what
+    /// makes [`Self::acquire_nvenc_slot`] ask the right question later. Marking it when the
+    /// frame is *rendered* instead would be wrong in both directions: the slot is not yet
+    /// NVENC's, and a release that arrives between the render and the queue would be spent on a
+    /// picture nobody had counted.
+    ///
+    /// Returns `Ok(false)` when the user cancelled while the push waited for a queue slot.
+    ///
+    /// **PTS units:** `pts` must be in encoder timebase (1/frame_rate), i.e. one tick per
+    /// frame. This matches `enc_video_tb = { fps.den, fps.num }` declared to the muxer in
+    /// `engine.rs`. Do NOT pass `job.frame_pts(frame_idx)` here — that value is in the
+    /// 90 kHz project timebase and would make every timestamp ~3 000 × too large,
+    /// producing an hours-long output file.
+    fn push_gpu_frame(
+        &mut self,
+        queue: &EncoderQueue,
+        control: &ExportControl,
+        frame_index: usize,
+        slot: usize,
+    ) -> Result<bool, RenderError> {
+        if let ExportBackend::GpuNvenc { gate, .. } = &mut self.backend {
+            gate.mark_written(slot);
+        }
+        match queue.push(
+            // Encoder timebase is 1/frame_rate (one tick per frame), matching
+            // enc_video_tb declared to the muxer. frame_index is already in those units.
+            QueueItem::GpuFrame {
+                pts: frame_index as i64,
+                slot,
+            },
+            control,
+        ) {
+            Ok(()) => Ok(true),
+            Err(PushFailed::Cancelled) => {
+                log::info!(
+                    "[export] cancelled by user while waiting to queue frame {frame_index} \
+                     for the NVENC worker"
+                );
+                Ok(false)
             }
-            _ => Vec::new(),
-        };
-        self.mux_nvenc_packets(packets, "encode submit")
+            Err(failed @ PushFailed::WorkerFinished) => {
+                Err(Self::encoder_gone(frame_index, &format!("{failed:?}")))
+            }
+        }
     }
 
     /// Reports a frame the encoder never received, in the form the coordinator expects.
     ///
     /// The queue's error can only say the worker was gone; the frame number is the part
     /// worth having in a log when an export dies halfway through, because it says how much
-    /// of the timeline the encoder got through.
-    fn encoder_gone(frame_index: usize, failed: PushFailed) -> RenderError {
+    /// of the timeline the encoder got through. `context` says which half of the hand-off it
+    /// was: the frame push, or the wait for an encoder buffer.
+    fn encoder_gone(frame_index: usize, context: &str) -> RenderError {
         let reason = format!(
-            "the video encoder worker had already finished when frame {frame_index} was queued \
-             ({failed:?})"
+            "the video encoder worker had already finished while frame {frame_index} was being \
+             handed over ({context})"
         );
         log::error!("[export] {reason}");
         RenderError::EncoderGone(reason)
@@ -888,8 +956,8 @@ impl ExportRenderer {
                 log::info!("[export] cancelled by user while waiting to queue frame {frame_index}");
                 Ok(false)
             }
-            Err(PushFailed::WorkerFinished) => {
-                Err(Self::encoder_gone(frame_index, PushFailed::WorkerFinished))
+            Err(failed @ PushFailed::WorkerFinished) => {
+                Err(Self::encoder_gone(frame_index, &format!("{failed:?}")))
             }
         }
     }
@@ -1058,29 +1126,34 @@ impl ExportRenderer {
             //
             // Three stages run concurrently, each on its own resources:
             //
-            //   GPU:    F0 ── F1 ── F2 ── F3 ── F4 …      (renders into slot N % S)
-            //   NVENC:       F0 ── F1 ── F2 ── F3 …       (encodes from slot N % S)
-            //   Muxer:            P0 ── P1 ── P2 …        (writes packets, decode order)
+            //   GPU:      F0 ── F1 ── F2 ── F3 ── F4 …   (renders into slot N % S)
+            //   NVENC:             F0 ── F1 ── F2 ── F3 … (its own worker thread)
+            //   Muxer:                P0 ── P1 ── P2 …    (packets, decode order)
             //
             // What used to serialise this was `encode_frame` waiting on the frame's
             // own completion event before returning, so the CPU could never get
             // ahead of the encoder.  Now submission is non-blocking and the only
             // waits are the two that correctness actually requires:
             //
-            //   * `WaitForSubmissionIndex(sid)` before handing a slot to NVENC —
-            //     the GPU must have finished writing that ABGR10 texture.
-            //   * `reclaim_slot(slot)` before rendering into a slot again — NVENC
+            //   * `WaitForSubmissionIndex(sid)` before handing a frame to the encoder
+            //     worker — the GPU must have finished writing that NV12 buffer.
+            //   * the slot's release token before rendering into a slot again — NVENC
             //     must have finished reading it.  This is the backpressure: it
             //     blocks only when the encoder has fallen `S` frames behind.
             //
-            // `S` = `EncodeInterop::slot_count()`.  Each slot owns its own interop
-            // texture, registered resource, bitstream buffer and completion event,
-            // so nothing is shared between frames in flight.
+            // Both waits are this thread's to make. The slot wait is bounded by Cancel,
+            // which is the whole point of issue #25: a driver call that never returns can
+            // no longer park the thread that renders, muxes and reports the export,
+            // because every NVENC call — `nvEncEncodePicture`, its completion events, the
+            // EOS flush — now happens on the worker. The GPU wait is unchanged and is
+            // still an unbounded `poll`: a wedged *GPU* (as opposed to a wedged encoder)
+            // remains outside this fix, and is called out as remaining scope.
+            //
+            // `S` = the session's slot count.  Each slot owns its own interop buffer,
+            // registered resource, bitstream buffer and completion event, so nothing is
+            // shared between frames in flight, and the worker owns all of them.
             let slot_count = match &self.backend {
-                ExportBackend::GpuNvenc { video_enc, .. } => video_enc
-                    .nvenc_interop()
-                    .expect("nvenc_interop: invariant — GpuNvenc arm")
-                    .slot_count(),
+                ExportBackend::GpuNvenc { slots, .. } => slots.count(),
                 _ => 1,
             };
 
@@ -1114,9 +1187,13 @@ impl ExportRenderer {
                 let slot = frame_idx % slot_count;
 
                 // ── Backpressure: make sure NVENC is done with this slot ───────
-                // No-op until the pipeline is full; after that it blocks on the
-                // OLDEST in-flight picture, which is the correct thing to wait for.
-                self.nvenc_reclaim_slot(slot)?;
+                // No-op until the pipeline is full; after that it waits for the encoder
+                // worker to hand the slot back. The worker can only do that once it has
+                // drained the picture that owned the slot, which is the oldest one in
+                // flight — the same picture `reclaim_slot` used to block on here.
+                if !self.acquire_nvenc_slot(queue, progress.control(), slot, frame_idx)? {
+                    return Ok(());
+                }
 
                 // ── Render: record and submit GPU work for this frame ──────────
                 let pts = self.job.frame_pts(frame_idx);
@@ -1137,19 +1214,13 @@ impl ExportRenderer {
 
                 let graph = self.cached_graph.as_mut().unwrap();
 
-                if let ExportBackend::GpuNvenc {
-                    video_enc, nv12, ..
-                } = &mut self.backend
-                {
-                    let interop = video_enc
-                        .nvenc_interop()
-                        .expect("nvenc_interop: invariant — GpuNvenc arm");
-                    // The pitch comes from the encoder, not from a second
-                    // computation here: the shader must write at exactly the
-                    // stride the NVENC registration declared, or the chroma plane
-                    // lands where the driver does not read it.
-                    let pitch = interop.pitch();
-                    let nv12_buffer = interop.nv12_buffer_for_slot(slot);
+                if let ExportBackend::GpuNvenc { slots, nv12, .. } = &mut self.backend {
+                    // The pitch comes from the encoder's registration, not from a second
+                    // computation here: the shader must write at exactly the stride NVENC
+                    // was told about, or the chroma plane lands where the driver does not
+                    // read it.
+                    let pitch = slots.pitch();
+                    let nv12_buffer = slots.buffer(slot);
 
                     graph.execute_with_callback(
                         &mut encoder,
@@ -1192,21 +1263,29 @@ impl ExportRenderer {
                     self.device
                         .device
                         .poll(wgpu::Maintain::WaitForSubmissionIndex(done_sid));
-                    self.nvenc_submit_frame(done_idx, done_slot)?;
+                    let queued =
+                        self.push_gpu_frame(queue, progress.control(), done_idx, done_slot)?;
+                    if !queued {
+                        return Ok(());
+                    }
 
                     self.frames_done += 1;
                     progress.report(self.frames_done, ExportPhase::Rendering);
                 }
             }
 
-            // ── Drain: submit every remaining rendered frame ───────────────────
-            // Their bitstreams are collected here or, for whatever NVENC is still
-            // holding, by the EOS flush in `ExportEngine` after the last segment.
+            // ── Drain: hand every remaining rendered frame to the worker ───────
+            // Their bitstreams are written by the worker, and whatever NVENC is still
+            // holding after the last one by the worker's EOS flush, after the last
+            // segment has been handed over.
             while let Some((done_idx, done_sid, done_slot)) = inflight.pop_front() {
                 self.device
                     .device
                     .poll(wgpu::Maintain::WaitForSubmissionIndex(done_sid));
-                self.nvenc_submit_frame(done_idx, done_slot)?;
+                let queued = self.push_gpu_frame(queue, progress.control(), done_idx, done_slot)?;
+                if !queued {
+                    return Ok(());
+                }
 
                 self.frames_done += 1;
                 progress.report(self.frames_done, ExportPhase::Rendering);
@@ -1370,5 +1449,46 @@ mod tests {
                  the text identity triggered the recompile"
             );
         }
+    }
+
+    /// The cancel contract of the zero-copy pipeline, as the render loop sees it.
+    ///
+    /// A slot hand-off is the only place the GPU path can be stopped by the user, so its outcomes
+    /// decide what a cancelled export looks like. A real encoder cannot be hung from a test
+    /// without a fault hook in production code, so this covers the decision the render loop makes
+    /// from a wait result; `export::queue`'s tests cover the waits that produce those results,
+    /// including the encoder that never releases a slot.
+    #[test]
+    fn a_cancelled_slot_release_wait_stops_the_segment_without_failing_the_export() {
+        let cancelled =
+            ExportRenderer::slot_release_outcome(Err(SlotWaitFailed::Cancelled), 2, 137);
+        assert!(
+            matches!(cancelled, Ok(false)),
+            "a cancel must end the segment the way the per-frame cancel check ends it, not by \
+             failing an export the user stopped on purpose ({cancelled:?})"
+        );
+        let released = ExportRenderer::slot_release_outcome(Ok(()), 2, 137);
+        assert!(
+            matches!(released, Ok(true)),
+            "a slot that came back means render on ({released:?})"
+        );
+    }
+
+    /// The negative control above needs its counterpart: the *other* way this wait fails is not a
+    /// cancel, and must not be allowed to look like one.
+    ///
+    /// `SlotWaitFailed::WorkerFinished` and `Cancelled` both mean "the slot did not come back". If
+    /// they mapped to the same thing, an encoder that died mid-export would end the export as
+    /// user-cancelled: no error, a partial file under the staging name, and the driver's actual
+    /// failure thrown away unread.
+    #[test]
+    fn a_slot_release_wait_that_lost_its_encoder_reports_the_encoder() {
+        let gone =
+            ExportRenderer::slot_release_outcome(Err(SlotWaitFailed::WorkerFinished), 2, 137);
+        assert!(
+            matches!(gone, Err(RenderError::EncoderGone(_))),
+            "an encoder that went away during the wait has to surface as EncoderGone so the \
+             coordinator reports its error ({gone:?})"
+        );
     }
 }
