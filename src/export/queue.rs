@@ -1,7 +1,16 @@
+use crate::export::progress::ExportControl;
 use crate::export::renderer::RawFrame;
 use std::sync::{mpsc, Mutex};
+use std::time::Duration;
 
 const QUEUE_DEPTH: usize = 8;
+
+/// How long [`EncoderQueue::push`] waits between attempts on a full queue.
+///
+/// The wait keeps the retry loop from spinning a core while the encoder is keeping
+/// up, and bounds how long a cancelled export can stay parked: one poll interval.
+/// Five milliseconds is short enough that Cancel feels immediate.
+const PUSH_RETRY_WAIT: Duration = Duration::from_millis(5);
 
 /// The frame queue between the render thread and the CPU encoder worker.
 ///
@@ -25,6 +34,12 @@ pub enum QueueItem {
 /// Why [`EncoderQueue::push`] could not hand an item over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushFailed {
+    /// The export was cancelled while this push was waiting for a queue slot.
+    ///
+    /// Kept distinct from [`PushFailed::WorkerFinished`]: a cancel is the user's
+    /// request and has to end as a normal cancelled export, while a disconnected
+    /// queue is a dead worker whose own error the dispatcher reports instead.
+    Cancelled,
     /// The encoder worker has finished, so nothing queued from here on would be encoded.
     ///
     /// This is `mpsc`'s disconnection, which is only reachable through `close`: the
@@ -63,13 +78,35 @@ impl EncoderQueue {
 
     /// Hand one item to the encoder worker, waiting for a slot if the queue is full.
     ///
-    /// Fails once the worker has closed the queue. `mpsc` disconnects a channel when its
-    /// `Receiver` drops, and a `send` already parked on a full queue is woken by that same
-    /// drop, so the blocked case and the later case fail the same way. Before this
-    /// returned `()` and logged at `debug`, a dead worker left the render thread rendering
-    /// the rest of the timeline into a queue nobody read.
-    pub fn push(&self, item: QueueItem) -> Result<(), PushFailed> {
-        self.tx.send(item).map_err(|_| PushFailed::WorkerFinished)
+    /// Retries with the same item via `try_send` rather than parking in a blocking
+    /// `send`, so a render thread waiting on a full queue still notices cancellation:
+    /// a blocking `send` never returned when the user hit Cancel, leaving the export
+    /// stuck in "Cancelling..." with the render thread unreachable. On `Full` the same
+    /// item is retried after [`PUSH_RETRY_WAIT`]; nothing is dropped or reordered.
+    ///
+    /// Fails once the worker has closed the queue (`WorkerFinished`). `mpsc` disconnects
+    /// a channel when its `Receiver` drops, and the worker closes it via `close_on_exit`
+    /// on every exit path. Before this returned `()` and logged at `debug`, a dead
+    /// worker left the render thread rendering the rest of the timeline into a queue
+    /// nobody read.
+    pub fn push(&self, mut item: QueueItem, control: &ExportControl) -> Result<(), PushFailed> {
+        loop {
+            if control.is_cancelled() {
+                return Err(PushFailed::Cancelled);
+            }
+            match self.tx.try_send(item) {
+                Ok(()) => return Ok(()),
+                // `try_send` hands the item back when the queue is full, which is what
+                // lets the retry keep the exact same frame in the exact same order.
+                Err(mpsc::TrySendError::Full(returned)) => {
+                    item = returned;
+                    std::thread::sleep(PUSH_RETRY_WAIT);
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    return Err(PushFailed::WorkerFinished);
+                }
+            }
+        }
     }
 
     /// Stop the encoder worker without panicking if it has already failed.
@@ -141,7 +178,8 @@ mod tests {
     #[test]
     fn a_queued_frame_is_popped_once_and_nothing_comes_after_the_queue_is_closed() {
         let queue = EncoderQueue::new();
-        assert!(queue.push(frame(0)).is_ok());
+        let control = ExportControl::new();
+        assert!(queue.push(frame(0), &control).is_ok());
         assert!(matches!(queue.pop(), Some(QueueItem::Frame(_))));
         assert!(queue.try_pop().is_none(), "one item in, one item out");
 
@@ -151,7 +189,7 @@ mod tests {
 
         assert!(queue.pop().is_none(), "a closed queue has no receiver");
         assert_eq!(
-            queue.push(frame(1)),
+            queue.push(frame(1), &control),
             Err(PushFailed::WorkerFinished),
             "a push after the worker finished must say so, not be logged and dropped"
         );
@@ -169,9 +207,10 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let queue = std::sync::Arc::new(EncoderQueue::new());
+        let control = ExportControl::new();
         for i in 0..QUEUE_DEPTH {
             queue
-                .push(frame(i))
+                .push(frame(i), &control)
                 .expect("the queue has room before anything is drained");
         }
 
@@ -183,10 +222,11 @@ mod tests {
         let returned = std::sync::Arc::new(AtomicBool::new(false));
         let flag = std::sync::Arc::clone(&returned);
         let rendering = std::sync::Arc::clone(&queue);
+        let render_control = control.clone();
         let render = std::thread::Builder::new()
             .name("queue-push-test-render".into())
             .spawn(move || {
-                let outcome = rendering.push(frame(QUEUE_DEPTH));
+                let outcome = rendering.push(frame(QUEUE_DEPTH), &render_control);
                 flag.store(true, Ordering::SeqCst);
                 outcome
             })
@@ -216,6 +256,7 @@ mod tests {
     #[test]
     fn the_guard_closes_the_queue_when_the_worker_panics() {
         let queue = std::sync::Arc::new(EncoderQueue::new());
+        let control = ExportControl::new();
         let panicking = std::sync::Arc::clone(&queue);
         let handle = std::thread::spawn(move || {
             let _closed_on_exit = panicking.close_on_exit();
@@ -225,10 +266,139 @@ mod tests {
 
         assert!(panicked, "the test thread must actually panic");
         assert_eq!(
-            queue.push(frame(0)),
+            queue.push(frame(0), &control),
             Err(PushFailed::WorkerFinished),
             "a panic has to disconnect the queue as reliably as a return does, or the \
              render thread waits for a worker that is gone"
+        );
+    }
+
+    /// Cancel has to reach a render thread that is already parked on a full queue.
+    ///
+    /// Nothing reads from this queue, so the ninth push cannot complete on its own.
+    /// The bounded wait below is the point: if `push` went back to a blocking `send`,
+    /// this test fails after the deadline instead of hanging the whole test suite.
+    #[test]
+    fn cancel_releases_a_push_parked_on_a_full_queue() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+
+        let queue = std::sync::Arc::new(EncoderQueue::new());
+        let control = ExportControl::new();
+        for i in 0..QUEUE_DEPTH {
+            queue
+                .push(frame(i), &control)
+                .expect("the queue has room before anything is drained");
+        }
+
+        let returned = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&returned);
+        let rendering = std::sync::Arc::clone(&queue);
+        let render_control = control.clone();
+        let render = std::thread::Builder::new()
+            .name("queue-cancel-test-render".into())
+            .spawn(move || {
+                let outcome = rendering.push(frame(QUEUE_DEPTH), &render_control);
+                flag.store(true, Ordering::SeqCst);
+                outcome
+            })
+            .expect("spawn the pushing render thread");
+
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(
+            !returned.load(Ordering::SeqCst),
+            "the ninth push came back before cancel while the queue was still full, so \
+             it never parked and this test would prove nothing"
+        );
+
+        let cancel_at = Instant::now();
+        control.cancel();
+
+        let deadline = Duration::from_secs(2);
+        while !returned.load(Ordering::SeqCst) && cancel_at.elapsed() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !returned.load(Ordering::SeqCst) {
+            // Free one slot so the (broken) blocking push can return before we panic;
+            // otherwise the failure would leave a thread parked for the whole process.
+            let _ = queue.pop();
+            let _ = render.join();
+            panic!("cancel did not release a push parked on a full queue within {deadline:?}");
+        }
+
+        let outcome = render
+            .join()
+            .expect("the render thread must not panic on the way out");
+        assert_eq!(
+            outcome,
+            Err(PushFailed::Cancelled),
+            "cancel is its own outcome, not a dead-worker error"
+        );
+        assert!(
+            cancel_at.elapsed() < deadline,
+            "cancel took {:?}, longer than the bounded wait",
+            cancel_at.elapsed()
+        );
+    }
+
+    /// A push that waited on a full queue still delivers its frame exactly once, and the
+    /// queue stays in order once a consumer starts draining it.
+    #[test]
+    fn a_push_waiting_on_a_full_queue_lands_once_and_in_order_when_it_drains() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+
+        let queue = std::sync::Arc::new(EncoderQueue::new());
+        let control = ExportControl::new();
+        for i in 0..QUEUE_DEPTH {
+            queue
+                .push(frame(i), &control)
+                .expect("the queue has room before anything is drained");
+        }
+
+        let returned = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&returned);
+        let rendering = std::sync::Arc::clone(&queue);
+        let render_control = control.clone();
+        let render = std::thread::Builder::new()
+            .name("queue-drain-test-render".into())
+            .spawn(move || {
+                let outcome = rendering.push(frame(QUEUE_DEPTH), &render_control);
+                flag.store(true, Ordering::SeqCst);
+                outcome
+            })
+            .expect("spawn the pushing render thread");
+
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(
+            !returned.load(Ordering::SeqCst),
+            "the ninth push must wait for a slot while the queue is full"
+        );
+
+        let mut received = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while received.len() < QUEUE_DEPTH + 1 {
+            if let Some(QueueItem::Frame(f)) = queue.try_pop() {
+                received.push(f.frame_index);
+            } else if Instant::now() >= deadline {
+                panic!(
+                    "expected {} frames in order, got {:?} within {deadline:?}",
+                    QUEUE_DEPTH + 1,
+                    received
+                );
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let outcome = render
+            .join()
+            .expect("the render thread must not panic on the way out");
+        assert!(outcome.is_ok());
+        assert_eq!(
+            received,
+            (0..=QUEUE_DEPTH).collect::<Vec<_>>(),
+            "every frame must arrive exactly once, in order, with the parked frame at the end"
         );
     }
 }
