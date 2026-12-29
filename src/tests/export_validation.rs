@@ -2048,6 +2048,173 @@ mod export_validation {
         }
     }
 
+    /// Cancelling a zero-copy export must still end it, with the real driver mid-flight.
+    ///
+    /// Issue #25 moved `encode_frame`, `reclaim_slot` and the end-of-stream flush onto a worker of
+    /// their own. What the render thread kept is `SlotGate::wait_until_free` — a wait this code
+    /// owns, which is the only reason a cancelled GPU export can end at all now that the driver
+    /// calls are elsewhere. `export::queue`'s unit tests cover that wait against a simulated
+    /// encoder that never releases a slot; this one runs the real pipeline — NVENC session, four
+    /// registered buffers, worker encoding — and cancels while both threads are busy. It pins the
+    /// two things the user would notice:
+    ///
+    /// * the export ends, once, as `Cancelled`, and
+    /// * the dispatch thread finishes. `wait_for_dispatch` is the assertion that can see the #25
+    ///   symptom: a dispatch thread parked inside a driver call leaves the Export window saying
+    ///   "Cancelling…" forever, and no phase ever arrives.
+    ///
+    /// Both waits are bounded here, so a regression that hands the render thread back a wait
+    /// Cancel cannot reach fails this test instead of hanging the suite.
+    ///
+    /// **What this does not prove**: that a *wedged* driver recovers. NVENC cannot be made to hang
+    /// on demand — that reproduction is still nobody's, which `docs/plans` records. When this
+    /// cancels, the encoder is busy, not hung.
+    #[test]
+    fn cancelling_a_zero_copy_nvenc_export_ends_it_and_frees_the_dispatch_thread() {
+        init_logging();
+        let _guard = export_lock();
+        let png = scratch("cancel_nvenc").with_extension("png");
+        let mp4 = scratch("cancel_nvenc").with_extension("mp4");
+        write_test_pattern(&png);
+
+        // 600 frames: several seconds of GPU work even on the fastest machine this suite runs on,
+        // so the cancel is asking for a stop in the middle of an export rather than after it.
+        let duration_pts = 600 * (TB.den / FPS.num);
+        let harness = build_harness(&png, duration_pts);
+        if !nvenc_available_or_skip(&harness.device, "cancelling_a_zero_copy_nvenc_export") {
+            let _ = std::fs::remove_file(&png);
+            return;
+        }
+        let job = make_job(mp4.clone(), duration_pts);
+        assert!(
+            job.nvenc_zero_copy_is_colour_safe(),
+            "a job that is not zero-copy eligible would cancel the FFmpeg path under a GPU name"
+        );
+
+        // Which backend the engine is about to pick, asked the same way `run_export` asks: NVENC
+        // allows only a few concurrent sessions, so the probe's session is dropped first.
+        let capability = InteropCapability::probe(&harness.device);
+        let cuda_ctx = shared_cuda_ctx(&capability);
+        let backend_is_nvenc = match crate::export::video_encoder::VideoEncoderBackend::select(
+            &job,
+            &capability,
+            cuda_ctx.as_ref(),
+            &harness.device,
+        ) {
+            Ok(backend) => {
+                let is_gpu = matches!(
+                    backend,
+                    crate::export::video_encoder::VideoEncoderBackend::CudaNvenc { .. }
+                );
+                drop(backend);
+                is_gpu
+            }
+            Err(e) => panic!("the backend probe failed, so nothing could be cancelled: {e:?}"),
+        };
+        assert!(
+            backend_is_nvenc,
+            "the engine would pick the FFmpeg backend here, so this test would cancel the CPU \
+             path while claiming to cancel the GPU path"
+        );
+
+        let engine = ExportEngine::new(
+            Arc::clone(&harness.device),
+            job,
+            Arc::clone(&harness.scheduler),
+            Arc::clone(&harness.timeline),
+            Arc::clone(&harness.tracks),
+            Arc::clone(&harness.sources),
+            capability,
+            cuda_ctx,
+            false,
+        );
+        let mut rx = engine
+            .start(Arc::clone(&harness.shaders), Arc::clone(&harness.compute))
+            .expect("ExportEngine::start failed");
+
+        // Past the slot ring (4) and the queue depth (8): the worker is inside NVENC and the
+        // render thread is paced by the slot gate rather than by an empty queue.
+        const IN_FLIGHT: usize = 16;
+        let started = std::time::Instant::now();
+        let mut queued = 0usize;
+        while queued < IN_FLIGHT {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "only {queued}/{IN_FLIGHT} frame(s) were handed over in 60 s, so the pipeline \
+                 never got going and there was nothing in flight to cancel"
+            );
+            let (update, disconnected) = rx.poll();
+            if let Some(update) = update {
+                match update.phase {
+                    ExportPhase::Rendering | ExportPhase::Encoding => {
+                        queued = queued.max(update.frames_done);
+                    }
+                    ExportPhase::Done | ExportPhase::Cancelled(_) | ExportPhase::Failed(_) => {
+                        panic!(
+                        "the export ended by itself ({:?}) after {queued} frame(s), before the \
+                         cancel was asked for",
+                        update.phase
+                    )
+                    }
+                    ExportPhase::Paused | ExportPhase::Muxing => {}
+                }
+            } else if disconnected {
+                panic!("the progress channel closed after {queued} frame(s) with no terminal phase")
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
+        let cancelled_at = std::time::Instant::now();
+        rx.cancel();
+        // Generous on purpose: an export whose worker really is stuck is meant to be DETACHED
+        // after `CANCELLED_WORKER_GRACE`, and a test that fired before that could not tell
+        // "cancelled" from "abandoned". It is still a bound, not a wait.
+        const BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+        let terminal = loop {
+            let (update, disconnected) = rx.poll();
+            if let Some(update) = update {
+                if matches!(
+                    update.phase,
+                    ExportPhase::Done | ExportPhase::Cancelled(_) | ExportPhase::Failed(_)
+                ) {
+                    break (update.phase, cancelled_at.elapsed());
+                }
+            } else if disconnected {
+                break (
+                    ExportPhase::Failed(
+                        "the progress channel closed with no terminal phase".into(),
+                    ),
+                    cancelled_at.elapsed(),
+                );
+            }
+            assert!(
+                cancelled_at.elapsed() < BOUND,
+                "no terminal phase within {BOUND:?} of Cancel, which is the #25 symptom: the \
+                 dispatch thread is parked somewhere Cancel cannot reach"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(
+            matches!(terminal.0, ExportPhase::Cancelled(_)),
+            "a cancelled zero-copy export ended as {:?} after {:?}",
+            terminal.0,
+            terminal.1
+        );
+        assert!(
+            rx.wait_for_dispatch(BOUND),
+            "the export reported a terminal phase but its dispatch thread was still running \
+             after {BOUND:?} — the user would still be looking at \"Cancelling…\""
+        );
+        assert!(
+            !mp4.exists(),
+            "a cancelled export left a file at the requested path: {mp4:?}"
+        );
+
+        let _ = std::fs::remove_file(&png);
+        let _ = std::fs::remove_file(&mp4);
+    }
+
     /// Whether this machine can run the zero-copy NVENC path at all.
     ///
     /// Returns `false` (and explains why on stderr) when CUDA interop is absent —

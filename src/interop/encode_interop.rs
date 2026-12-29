@@ -332,6 +332,46 @@ struct EncodeSlot {
     event: *mut std::ffi::c_void,
 }
 
+/// The render thread's half of an [`EncodeInterop`]'s pipeline slots.
+///
+/// One cloned `wgpu::Buffer` per slot plus the pitch the NVENC registration
+/// declared — the whole of what the thread that *writes* NV12 needs, and none of
+/// what only the thread that *encodes* it needs. `EncodeInterop` itself owns the
+/// session, the registered resources, the bitstream buffers and the completion
+/// events, so it lives on exactly one thread; this is the piece that is allowed to
+/// live on another. See `crate::export::engine`'s NVENC worker.
+///
+/// **The clone is an `Arc<wgpu::Buffer>` handle clone, and that is the
+/// load-bearing part.** D3D12 owns the memory these buffers name (CUDA only
+/// imports it), so every holder keeps the shared resource alive: the thread
+/// rendering into a slot can never free memory an encoder is still reading, and
+/// the other way round — an encoder worker that a cancelled export had to detach
+/// keeps its input alive by owning it, whatever the renderer does afterwards. See
+/// [`crate::export::detached`] and `SharedBuffer`'s `Drop` for the one-time release
+/// this ordering guarantees.
+pub struct Nv12SlotViews {
+    buffers: Vec<std::sync::Arc<wgpu::Buffer>>,
+    pitch: u32,
+}
+
+impl Nv12SlotViews {
+    /// Number of pipeline slots, i.e. the modulus to use when choosing one.
+    pub fn count(&self) -> usize {
+        self.buffers.len()
+    }
+
+    /// Row stride in bytes of both NV12 planes, exactly as
+    /// [`EncodeInterop::pitch`]. Pass this to `Nv12EncodeNode::record`.
+    pub fn pitch(&self) -> u32 {
+        self.pitch
+    }
+
+    /// The destination buffer for one slot, for `Nv12EncodeNode::record`.
+    pub fn buffer(&self, slot: usize) -> &wgpu::Buffer {
+        &self.buffers[slot % self.buffers.len()]
+    }
+}
+
 /// Holds the NVENC session and its [`NVENC_INFLIGHT_SLOTS`] interop-imported
 /// NV12 buffers.
 pub struct EncodeInterop {
@@ -1203,6 +1243,36 @@ impl EncodeInterop {
     /// sheared image, not an error.
     pub fn pitch(&self) -> u32 {
         self.pitch
+    }
+
+    /// Hand out the render side's view of this session's slots.
+    ///
+    /// Call this before moving the session onto the thread that will encode with it:
+    /// the returned value is what that other thread's caller keeps writing into, and
+    /// it needs no borrow of `self`.
+    pub fn slot_views(&self) -> Nv12SlotViews {
+        Nv12SlotViews {
+            buffers: self
+                .slots
+                .iter()
+                .map(|slot| slot.shared.buffer.clone())
+                .collect(),
+            pitch: self.pitch,
+        }
+    }
+
+    /// True while NVENC still holds an input mapping for `slot` — that is, until the
+    /// picture last submitted into it has had its bitstream read and its input
+    /// unmapped. Until then the slot's NV12 buffer must not be written again.
+    ///
+    /// This is the same condition [`Self::reclaim_slot`] drains until, exposed as a
+    /// question instead of a blocking call so a different thread can pace itself
+    /// against it. Reading `pending` is the whole implementation: an accepted picture
+    /// is in that queue, and a rejected one never became a mapping.
+    pub fn slot_is_busy(&self, slot: usize) -> bool {
+        self.pending
+            .iter()
+            .any(|entry| entry.slot == slot % self.slots.len())
     }
 
     /// Return the NVENC registered resource handle for the given pipeline slot.

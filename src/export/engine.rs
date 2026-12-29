@@ -8,11 +8,12 @@ use crate::export::partitioner::SegmentPartitioner;
 use crate::export::progress::{
     progress_channel, ExportDispatch, ExportPhase, ProgressReceiver, ProgressSender,
 };
-use crate::export::queue::{EncoderQueue, QueueItem};
+use crate::export::queue::{slot_gate, EncoderQueue, QueueItem, SlotReleaser};
 use crate::export::renderer::{ExportRenderer, RenderError};
 use crate::export::video_encoder::{VideoEncoder, VideoEncoderBackend};
 use crate::interop::capability::InteropCapability;
 use crate::interop::cuda_context::CudaContext;
+use crate::interop::encode_interop::EncodeInterop;
 use crate::io::ffi::avutil::AVRational;
 use crate::io::ffi::avutil::{av_frame_free, AVFrame};
 use crate::render::compute::ComputePipelineCache;
@@ -392,6 +393,23 @@ impl ExportEngine {
         let is_gpu = matches!(video_enc, VideoEncoderBackend::CudaNvenc { .. });
         let mut video_enc_opt = Some(video_enc);
 
+        // The worker's half of the slot hand-off, taken out here and moved into the worker
+        // below. `None` on the CPU path, which does not need it.
+        let mut slot_releaser: Option<SlotReleaser> = None;
+
+        // The zero-copy path's NVENC session goes to a worker thread of its own (issue #25),
+        // so the two threads that touch a pipeline slot each hold only their half of it:
+        //
+        //   worker:  `EncodeInterop` — the session, the registered NV12 buffers, the
+        //            bitstream buffers, the completion events. Every driver call.
+        //   renderer: `Nv12SlotViews` — a cloned `wgpu::Buffer` per slot plus the pitch, and
+        //            a `SlotGate` that says when the worker has let a slot go.
+        //
+        // The split works because a cloned `wgpu::Buffer` keeps the shared D3D12 allocation
+        // alive, so whichever thread outlives the other cannot free memory the survivor is
+        // still using. That is what lets a worker a cancelled export had to detach keep its
+        // encoder buffers, instead of having them freed underneath it. See
+        // `crate::export::detached` and `crate::export::queue::slot_gate`.
         let backend = if is_gpu {
             // RGB → NV12 in our own shader.  Built from the JOB's output colour
             // description, which is the whole point: NVENC receives YUV that
@@ -404,11 +422,14 @@ impl ExportEngine {
                 self.job.width,
                 self.job.height,
             );
-            crate::export::renderer::ExportBackend::GpuNvenc {
-                video_enc: video_enc_opt.take().unwrap(),
-                muxer: Arc::clone(&muxer),
-                nv12,
-            }
+            let session = match video_enc_opt.as_ref() {
+                Some(VideoEncoderBackend::CudaNvenc { enc, .. }) => enc,
+                _ => unreachable!("is_gpu is only true for the CudaNvenc backend"),
+            };
+            let slots = session.slot_views();
+            let (releaser, gate) = slot_gate(slots.count());
+            slot_releaser = Some(releaser);
+            crate::export::renderer::ExportBackend::GpuNvenc { slots, gate, nv12 }
         } else {
             let readback = crate::export::readback::FrameReadback::new(
                 &self.device,
@@ -434,21 +455,51 @@ impl ExportEngine {
         let shaders_clone = Arc::clone(&shaders);
         let compute_cache_clone = Arc::clone(&compute_cache);
 
-        // Spawn encoder thread (video) if FfmpegEncoder is active. The dispatch
-        // coordinator stops this worker before finalising the shared muxer, and detaches it
-        // if a cancelled export's grace runs out first. See `Worker` and `stop_workers`.
-        let video_worker = if !is_gpu {
+        // Spawn the video encoder worker. Both paths get one, and the difference is only what
+        // it owns: the CPU worker takes bytes out of the queue and encodes them, the zero-copy
+        // worker takes slot numbers and drives `EncodeInterop`. In both cases the coordinator
+        // stops this worker before finalising the shared muxer, and detaches it if a cancelled
+        // export's grace runs out first. See `Worker` and `stop_workers`.
+        let mut param_enc_for_dispatch: Option<VideoEncoder> = None;
+        let muxer_for_video = Arc::clone(&muxer);
+        let prog_tx_video = prog_tx.clone();
+        let video_worker = if is_gpu {
+            let (enc, param_enc) = match video_enc_opt.take() {
+                Some(VideoEncoderBackend::CudaNvenc { enc, param_enc }) => (enc, param_enc),
+                _ => unreachable!("is_gpu is only true for the CudaNvenc backend"),
+            };
+            // `param_enc` is a second, parameter-only libavcodec context whose sole job was to
+            // give `Muxer::open` an `AVCodecContext` to copy stream parameters from. It is not
+            // driver state the encoder needs, so it does not travel with the session: binding
+            // it in the dispatch closure instead keeps the point it is freed exactly where it
+            // always was, at the end of the export, rather than whenever the worker happens to
+            // return — including after a detach, where that would be an unrelated thread's
+            // business.
+            param_enc_for_dispatch = Some(param_enc);
+            let releaser = slot_releaser
+                .take()
+                .expect("the GPU path builds a slot releaser with its backend");
+            let queue_for_nvenc = Arc::clone(&queue);
+            Some(
+                Worker::spawn(WorkerRole::Video, &staging_path, move || {
+                    Self::nvenc_encoder_thread(
+                        queue_for_nvenc,
+                        enc,
+                        muxer_for_video,
+                        prog_tx_video,
+                        releaser,
+                    )
+                })
+                .map_err(ExportError::ThreadSpawn)?,
+            )
+        } else {
             let video_enc = video_enc_opt.take().unwrap();
-            let muxer_for_video = Arc::clone(&muxer);
-            let prog_tx_video = prog_tx.clone();
             Some(
                 Worker::spawn(WorkerRole::Video, &staging_path, move || {
                     Self::encoder_thread(queue_clone, video_enc, muxer_for_video, prog_tx_video)
                 })
                 .map_err(ExportError::ThreadSpawn)?,
             )
-        } else {
-            None
         };
 
         // Spawn audio encode thread — decodes audio from source clips and muxes it.
@@ -489,6 +540,11 @@ impl ExportEngine {
                     "[export] dispatch thread started, {} segment(s)",
                     segments.len()
                 );
+
+                // Keeps the parameter-only libavcodec context alive for exactly as long as it
+                // lived before the NVENC session moved to a worker of its own: to the end of
+                // this thread. Bound, never read — `Muxer::open` copied what it needed.
+                let _param_enc = param_enc_for_dispatch;
 
                 /// Why the render stopped, carrying the one fact the coordinator still
                 /// needs after it has joined the encoder worker.
@@ -550,13 +606,13 @@ impl ExportEngine {
                 // the `StoppedWorker` loop below, which prefers the worker's own reason over
                 // this message.
                 let mut render_stopped_at_dead_worker = false;
-                if !is_gpu && video_worker.is_none() {
-                    // Unreachable through `start`, which opens a CPU encoder for every job
-                    // that does not use the NVENC backend. Kept because a missing worker would
-                    // otherwise read as an export that finished with no video in it.
-                    first_error.get_or_insert_with(|| "missing CPU video worker".to_string());
+                if video_worker.is_none() {
+                    // Unreachable through `start`, which spawns a video worker for both
+                    // backends. Kept because a missing worker would otherwise read as an
+                    // export that finished with no video in it.
+                    first_error.get_or_insert_with(|| "missing video worker".to_string());
                 }
-                let mut renderer = match render_result {
+                let renderer = match render_result {
                     Ok(Ok(renderer)) => Some(renderer),
                     Ok(Err(RenderStop::Failed(error))) => {
                         first_error = Some(error);
@@ -576,34 +632,15 @@ impl ExportEngine {
                     }
                 };
 
-                if is_gpu {
-                    if let Some(renderer) = renderer.as_mut() {
-                        if let crate::export::renderer::ExportBackend::GpuNvenc {
-                            ref mut video_enc,
-                            ..
-                        } = renderer.backend
-                        {
-                            let mut mux_error = None;
-                            let mut sink = |pkt: *mut crate::io::ffi::avutil::AVPacket| {
-                                if mux_error.is_none() {
-                                    if let Err(e) = muxer_for_dispatch.write_packet(pkt, true) {
-                                        mux_error =
-                                            Some(format!("NVENC flush mux write failed: {e:?}"));
-                                    }
-                                }
-                            };
-                            if let Err(e) = video_enc.flush(&mut sink) {
-                                first_error
-                                    .get_or_insert_with(|| format!("NVENC flush failed: {e:?}"));
-                            }
-                            if let Some(e) = mux_error {
-                                first_error.get_or_insert(e);
-                            }
-                        }
-                    }
-                }
-
-                // The CPU encoder must always be told to stop, including after render errors,
+                // There is no NVENC end-of-stream flush here any more, and that is the point of
+                // issue #25. It used to run on this thread, which is the thread that also
+                // renders, muxes and reports the export: one `nvEncEncodePicture` or
+                // `WaitForSingleObject` that never returned parked the whole export with no
+                // cancel and no ending. The flush now happens in `nvenc_encoder_thread`, as the
+                // answer to `QueueItem::AllDone`, so it is covered by the stop signal, the
+                // grace below, and the detach rules like every other worker's last act.
+                //
+                // The encoder must always be told to stop, including after render errors,
                 // cancellation, and panics, and a worker that already failed may be gone.
                 //
                 // A cancelled export must not wait for that stop forever: the thread whose
@@ -765,6 +802,16 @@ impl ExportEngine {
                     prog_tx.report(frames_encoded, ExportPhase::Encoding);
                 }
                 Some(QueueItem::SegmentDone { .. }) => {}
+                Some(QueueItem::NeedSlot { .. }) | Some(QueueItem::GpuFrame { .. }) => {
+                    // Zero-copy items belong to `Self::nvenc_encoder_thread`. A CPU encoder
+                    // cannot encode them and cannot release a slot it never had, so reporting
+                    // the mismatch beats dropping frames from the middle of a file.
+                    return Err(
+                        "the CPU encoder worker was handed a zero-copy queue item — backend \
+                         mismatch"
+                            .to_string(),
+                    );
+                }
                 Some(QueueItem::AllDone) | None => {
                     let mut mux_error = None;
                     let mut sink = |pkt: *mut crate::io::ffi::avutil::AVPacket| {
@@ -784,6 +831,152 @@ impl ExportEngine {
                 }
             }
         }
+    }
+
+    /// The zero-copy NVENC encoder worker: the only thread that talks to the encoder session.
+    ///
+    /// This is issue #25. Before it, the dispatch thread owned `EncodeInterop` and called
+    /// `encode_frame` / `reclaim_slot` / `flush` inline between rendering frames, so every
+    /// NVENC driver call was a call the thread that renders, muxes and reports the export had
+    /// to survive. A driver that never returned parked the whole export: no cancel, no ending,
+    /// no progress. Here the same three calls happen on a worker with a role, a lease and a
+    /// queue, which puts them under the stop signal, the cancelled-export grace and the detach
+    /// rules the CPU encoder has always been under — and it means the failure mode of a wedged
+    /// encoder is a reported `WorkerDetached` instead of a frozen window.
+    ///
+    /// # What the two threads hold
+    ///
+    /// The worker owns the session and every driver resource in the pipeline: the registered
+    /// NV12 buffers, the bitstream buffers, the completion events. The render thread holds only
+    /// `Nv12SlotViews` (one cloned `wgpu::Buffer` per slot, plus the pitch the registration
+    /// declared) and the `SlotGate` half of the hand-off below. Nothing else frees those buffers:
+    /// each side has its own strong reference, which is what keeps a worker that a cancelled
+    /// export had to detach from having its encoder input freed underneath it.
+    ///
+    /// # The protocol
+    ///
+    /// | item | meaning | what this thread does |
+    /// |---|---|---|
+    /// | [`QueueItem::NeedSlot`] | the render thread wants to write `slot` again | blocks in the driver until NVENC has released it, muxes what came out, hands the slot back |
+    /// | [`QueueItem::GpuFrame`] | NV12 for `pts` is ready in `slot` | submits it, muxes whatever came out, counts one encoded frame |
+    /// | [`QueueItem::AllDone`] / queue closed | no more frames | the end-of-stream flush, muxed, then exit |
+    ///
+    /// `NeedSlot` is not an optimisation. A slot only ever comes free because this thread drains
+    /// NVENC, and a thread with an empty queue is parked in `pop`; a render thread that merely
+    /// waited for its slot would therefore deadlock on the first frame that wrapped around the
+    /// slot ring, waiting for the release that its own not-yet-submitted frame was supposed to
+    /// cause.
+    ///
+    /// # Progress reporting
+    ///
+    /// `frames_encoded` counts pictures this thread handed to the driver, which is what the CPU
+    /// worker's counter has always meant. The render thread's own `Rendering` count now advances
+    /// when a frame is queued rather than when the driver accepted it; both phases report the
+    /// same total, as on the CPU path.
+    fn nvenc_encoder_thread(
+        queue: Arc<EncoderQueue>,
+        mut enc: EncodeInterop,
+        muxer: Arc<Muxer>,
+        prog_tx: ProgressSender,
+        mut release: SlotReleaser,
+    ) -> Result<(), String> {
+        // Runs on every path out of this function - `?`, `return`, or a panic - because it is
+        // what disconnects the queue. See `Self::encoder_thread` for the full argument; the GPU
+        // path needs it for the same reason, with `SlotGate` in place of a parked `push`.
+        let _queue_closed_on_exit = queue.close_on_exit();
+
+        let mut frames_encoded = 0usize;
+        loop {
+            match queue.pop() {
+                Some(QueueItem::NeedSlot { slot }) => {
+                    // The render thread is waiting on this, so this is the one place the
+                    // pipeline is allowed to block in the driver. It blocks on the OLDEST
+                    // in-flight picture, bounded by `ENCODE_WAIT_TIMEOUT_MS` inside
+                    // `EncodeInterop`, which poisons the session rather than waiting twice —
+                    // identical to what this call did when the render thread made it itself.
+                    let packets = enc
+                        .reclaim_slot(slot)
+                        .map_err(|e| format!("reclaim_slot({slot}) failed: {e:?}"))?;
+                    Self::mux_nvenc_packets(&muxer, packets, "slot reclaim")?;
+                    release.release_freed(|busy_slot| enc.slot_is_busy(busy_slot));
+                }
+                Some(QueueItem::GpuFrame { pts, slot }) => {
+                    let packets = enc
+                        .encode_frame(pts, slot)
+                        .map_err(|e| format!("encode_frame failed: {e:?}"))?;
+                    // Marked only after the driver took the picture. One it rejected never
+                    // became a mapping, so its slot must not sit marked busy waiting for a
+                    // release that can never be produced.
+                    release.mark_busy(slot);
+                    Self::mux_nvenc_packets(&muxer, packets, "encode submit")?;
+                    // `encode_frame` already drains whatever finished early, so this can hand
+                    // slots back before the render thread has to ask for them.
+                    release.release_freed(|busy_slot| enc.slot_is_busy(busy_slot));
+                    frames_encoded += 1;
+                    prog_tx.report(frames_encoded, ExportPhase::Encoding);
+                }
+                Some(QueueItem::Frame(_)) => {
+                    // A CPU readback frame here means the render thread and this worker disagree
+                    // about the backend. Failing loudly is the only honest option: encoding it
+                    // is impossible, dropping it silently is a file with frames missing.
+                    return Err(
+                        "the NVENC worker was handed a CPU readback frame — backend mismatch"
+                            .to_string(),
+                    );
+                }
+                Some(QueueItem::SegmentDone { .. }) => {}
+                Some(QueueItem::AllDone) | None => {
+                    // End of stream: everything NVENC buffered for reordering comes out here, in
+                    // decode order. This is the worker's last driver call, and the reason a hung
+                    // one is now a detachable worker rather than a hung export.
+                    let packets = enc
+                        .flush()
+                        .map_err(|e| format!("NVENC flush failed: {e:?}"))?;
+                    Self::mux_nvenc_packets(&muxer, packets, "NVENC flush")?;
+                    // NVENC holds nothing any more, so every slot really is free. Handing them
+                    // back on the way out means a render thread still finishing its last segment
+                    // is never left in a wait this thread can no longer answer.
+                    release.release_freed(|_| false);
+                    log::info!("[export] NVENC worker finished, {frames_encoded} frame(s) encoded");
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Hand a batch of NVENC bitstreams to the muxer, in the order NVENC produced them (decode
+    /// order).
+    ///
+    /// Only the encoder worker calls this; the audio worker writes interleaved packets to the
+    /// same container through its own `Arc<Muxer>`, which is why the muxer is shared and
+    /// internally locked.
+    ///
+    /// A failed write ends the export. The inline NVENC path this replaces logged and carried on
+    /// — a file with a hole in it, reported as a success.
+    fn mux_nvenc_packets(
+        muxer: &Muxer,
+        packets: Vec<crate::interop::encode_interop::EncodedPacket>,
+        context: &str,
+    ) -> Result<(), String> {
+        for packet in &packets {
+            if packet.bytes.is_empty() {
+                continue;
+            }
+            let mut mux_error = None;
+            let mut sink = |pkt: *mut crate::io::ffi::avutil::AVPacket| {
+                if mux_error.is_none() {
+                    if let Err(e) = muxer.write_packet(pkt, true) {
+                        mux_error = Some(format!("NVENC mux write failed ({context}): {e:?}"));
+                    }
+                }
+            };
+            crate::export::video_encoder::write_nvenc_packet(packet, &mut sink)
+                .map_err(|e| format!("NVENC packet hand-off failed ({context}): {e:?}"))?;
+            if let Some(e) = mux_error {
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     /// Decode audio from all clips in the export range, apply per-clip DSP, and
