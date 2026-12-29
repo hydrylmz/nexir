@@ -234,7 +234,8 @@ fn detached_worker_message(role: WorkerRole, grace: Duration) -> String {
          waiting for it and left it running. Nothing was written to the path you asked for, and \
          the unfinished file left behind cannot be played, because Nexir could not close it while \
          that worker might still be writing to it. Nexir refuses a new export until that worker \
-         exits; if it does not come back on its own, restart Nexir.",
+         exits; if it does not come back on its own, restart Nexir (close the app and open it \
+         again).",
         role.label(),
         grace.as_secs()
     )
@@ -1953,7 +1954,7 @@ mod tests {
     mod cancelled_workers {
         use super::super::{
             detached_worker_message, incomplete_path, stop_workers, terminal_phase,
-            DetachedRegistry, ExportPhase, Worker, WorkerOutcome, WorkerRole,
+            DetachedRegistry, ExportPhase, StoppedWorker, Worker, WorkerOutcome, WorkerRole,
             CANCELLED_WORKER_GRACE,
         };
         use crate::export::progress::ExportControl;
@@ -2027,28 +2028,79 @@ mod tests {
             registry.reason().is_none()
         }
 
+        /// Run `stop_workers` on a helper thread and hand back its result, or fail after `BOUND`.
+        ///
+        /// This is the call that used to park forever - a blocking `queue.finish()` on a full
+        /// queue, then a `join` on a worker inside a driver call - so running it on the test
+        /// thread would turn a regression in the teardown into a hung suite instead of a failed
+        /// test.
+        ///
+        /// On the timeout path everything the parked call could be waiting on is released before
+        /// the panic: the fake workers, and the queue, whose `close` drops the receiver and so
+        /// wakes a `finish` blocked on a slot that will never free. Otherwise the failure would
+        /// inherit the very hang it is reporting.
+        ///
+        /// `release` is handed back so a test can still decide when a parked worker returns.
+        fn stop_workers_under_test(
+            queue: Arc<EncoderQueue>,
+            workers: Vec<Worker>,
+            cancelled: bool,
+            grace: Duration,
+            registry: Arc<DetachedRegistry>,
+            release: Vec<mpsc::Sender<()>>,
+        ) -> (Vec<StoppedWorker>, Vec<mpsc::Sender<()>>) {
+            let (result_tx, result_rx) = mpsc::channel();
+            let releasable_queue = Arc::clone(&queue);
+            let helper = std::thread::Builder::new()
+                .name("teardown-under-test".into())
+                .spawn(move || {
+                    let stopped = stop_workers(&queue, workers, cancelled, grace, &registry);
+                    let _ = result_tx.send(stopped);
+                })
+                .expect("spawn the teardown helper thread");
+            match result_rx.recv_timeout(BOUND) {
+                Ok(stopped) => (stopped, release),
+                Err(error) => {
+                    drop(release);
+                    releasable_queue.close();
+                    // Give the released workers, the queue and the helper the same bound to
+                    // unwind, so a failure here leaves no thread behind to confuse the next test.
+                    let _ = result_rx.recv_timeout(BOUND);
+                    let _ = helper.join();
+                    panic!(
+                        "`stop_workers` did not return within {BOUND:?} ({error}) - the \
+                         teardown is blocking instead of giving up on a worker that never \
+                         stopped, which is the bug these tests exist to catch"
+                    );
+                }
+            }
+        }
+
         /// The symptom this exists to end: with a worker parked inside a driver call, Cancel
         /// used to leave the window on "Cancelling..." forever, because dispatch stopped at the
         /// joins and never reported an ending. The teardown must come back inside the grace and
         /// name the worker it left running, so dispatch can report a terminal phase.
         #[test]
         fn a_cancelled_teardown_gives_up_on_parked_workers_and_names_them() {
-            let registry = DetachedRegistry::new();
-            let queue = EncoderQueue::new();
+            let registry = Arc::new(DetachedRegistry::new());
+            let queue = Arc::new(EncoderQueue::new());
             let (video, video_release) = parked_worker(WorkerRole::Video);
             let (audio, audio_release) = parked_worker(WorkerRole::Audio);
 
             let started = Instant::now();
-            let stopped = stop_workers(&queue, vec![video, audio], true, TEST_GRACE, &registry);
+            let (stopped, release) = stop_workers_under_test(
+                queue,
+                vec![video, audio],
+                true,
+                TEST_GRACE,
+                Arc::clone(&registry),
+                vec![video_release, audio_release],
+            );
             let elapsed = started.elapsed();
 
             assert!(
                 elapsed >= TEST_GRACE,
                 "the workers are parked, so the wait must last the grace: {elapsed:?}"
-            );
-            assert!(
-                elapsed < BOUND,
-                "the teardown blocked instead of giving up after {TEST_GRACE:?}: {elapsed:?}"
             );
             assert_eq!(stopped.len(), 2);
             for worker in &stopped {
@@ -2072,8 +2124,7 @@ mod tests {
 
             // Let the fake workers finish: the block has to clear on its own when their
             // closures return, which is the only proof that nothing else keeps it alive.
-            drop(video_release);
-            drop(audio_release);
+            drop(release);
             assert!(
                 wait_until_clear(&registry),
                 "the refusal did not clear after the workers returned"
@@ -2083,15 +2134,26 @@ mod tests {
         /// A full queue and workers that never read must not turn one grace into several. The
         /// stop signal and both joins share one deadline, so a deadline that has already passed
         /// detaches at once rather than waiting a grace per step.
+        ///
+        /// The full queue is the half that used to park first: `queue.finish()` is a blocking
+        /// `send`, so with every slot taken and nobody reading, the dispatch thread never even
+        /// reached the joins.
         #[test]
         fn a_full_queue_and_parked_workers_share_one_deadline() {
-            let registry = DetachedRegistry::new();
+            let registry = Arc::new(DetachedRegistry::new());
             let queue = full_queue();
             let (video, video_release) = parked_worker(WorkerRole::Video);
             let (audio, audio_release) = parked_worker(WorkerRole::Audio);
 
             let started = Instant::now();
-            let stopped = stop_workers(&queue, vec![video, audio], true, Duration::ZERO, &registry);
+            let (stopped, release) = stop_workers_under_test(
+                queue,
+                vec![video, audio],
+                true,
+                Duration::ZERO,
+                Arc::clone(&registry),
+                vec![video_release, audio_release],
+            );
             let elapsed = started.elapsed();
 
             assert!(
@@ -2104,15 +2166,19 @@ mod tests {
                     .all(|worker| matches!(worker.outcome, WorkerOutcome::Detached)),
                 "an unfillable queue must not turn the workers into false successes"
             );
-            drop((video_release, audio_release));
+            assert!(
+                registry.reason().is_some(),
+                "both workers are still running, so a new export must be refused"
+            );
+            drop(release);
         }
 
         /// The limit applies only after Cancel. An export that ran to the end waits for a slow
         /// worker however long it takes, so a slow flush is never reported as a hung one.
         #[test]
         fn an_uncancelled_teardown_waits_for_a_slow_worker_past_the_grace() {
-            let registry = DetachedRegistry::new();
-            let queue = EncoderQueue::new();
+            let registry = Arc::new(DetachedRegistry::new());
+            let queue = Arc::new(EncoderQueue::new());
             // Longer than the grace passed in: if the deadline were applied without a cancel,
             // this worker would be detached instead of joined.
             let delay = TEST_GRACE * 4;
@@ -2120,7 +2186,14 @@ mod tests {
             let audio = slow_worker(WorkerRole::Audio, Duration::ZERO);
 
             let started = Instant::now();
-            let stopped = stop_workers(&queue, vec![video, audio], false, TEST_GRACE, &registry);
+            let (stopped, _nothing_to_release) = stop_workers_under_test(
+                queue,
+                vec![video, audio],
+                false,
+                TEST_GRACE,
+                Arc::clone(&registry),
+                vec![],
+            );
 
             assert!(
                 started.elapsed() >= delay,
@@ -2145,8 +2218,8 @@ mod tests {
         /// is only for a worker that is genuinely still running.
         #[test]
         fn a_failed_or_panicking_worker_is_joined_and_keeps_its_reason() {
-            let registry = DetachedRegistry::new();
-            let queue = EncoderQueue::new();
+            let registry = Arc::new(DetachedRegistry::new());
+            let queue = Arc::new(EncoderQueue::new());
             let failing = Worker::spawn(WorkerRole::Video, staging(), || {
                 Err("encoder said no".to_string())
             })
@@ -2157,7 +2230,14 @@ mod tests {
             .expect("spawn the panicking fake worker");
 
             let grace = TEST_GRACE * 4;
-            let stopped = stop_workers(&queue, vec![failing, panicking], true, grace, &registry);
+            let (stopped, _nothing_to_release) = stop_workers_under_test(
+                queue,
+                vec![failing, panicking],
+                true,
+                grace,
+                Arc::clone(&registry),
+                vec![],
+            );
 
             match &stopped[0].outcome {
                 WorkerOutcome::Failed(message) => assert_eq!(
@@ -2212,6 +2292,10 @@ mod tests {
                 reported.contains("cannot be played"),
                 "nothing wrote the trailer, so the partial must not be implied to be usable: \
                  {reported}"
+            );
+            assert!(
+                reported.to_lowercase().contains("restart nexir"),
+                "and it must say how the user gets out of it: {reported}"
             );
             assert!(
                 reported.contains("movie.incomplete.mp4"),

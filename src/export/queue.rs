@@ -155,11 +155,19 @@ impl EncoderQueue {
     /// it. The worker closes the queue from its own thread, after `pop` has returned, via
     /// `close_on_exit`.
     ///
+    ///
+    /// Not public on purpose: only the worker should close the queue, because `pop` holds this
+    /// mutex across a blocking `recv` and a `close` from another thread would wait behind
+    /// it. The worker closes the queue from its own thread, after `pop` has returned, via
+    /// `close_on_exit`. The one other caller is the export teardown test helper, which uses it
+    /// to release a queue whose worker is gone - the same situation a real worker's
+    /// `close_on_exit` produces.
+    ///
     /// Idempotent, and it does not send `AllDone`: it says "no worker is coming back", not
     /// "the render is over". Poison is recovered with `into_inner` because the guarded
     /// value is a plain `Option` around an `mpsc` type with no Rust-side invariant to
     /// break, and this must not be the thing that panics on the way out of a dying worker.
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         let mut guard = self
             .rx
             .lock()
@@ -501,10 +509,17 @@ mod tests {
 
     /// The other half: a worker that keeps reading still gets `AllDone`, so a cancelled
     /// export whose worker is merely busy ends normally instead of being reported hung.
+    ///
+    /// The worker's verdict arrives over a channel with a timeout rather than through `join`, so
+    /// a `finish_by` that stopped delivering `AllDone` fails this test instead of leaving the
+    /// worker parked in `pop` forever.
     #[test]
     fn finish_by_delivers_all_done_to_a_worker_that_keeps_reading() {
+        use std::sync::mpsc;
         use std::sync::Arc;
-        use std::time::Instant;
+        use std::time::{Duration, Instant};
+
+        const BOUND: Duration = Duration::from_secs(2);
 
         let queue = Arc::new(EncoderQueue::new());
         let control = ExportControl::new();
@@ -515,22 +530,41 @@ mod tests {
         }
 
         let draining = Arc::clone(&queue);
-        let worker = std::thread::spawn(move || {
-            // Slow enough that the queue stays full long enough for finish_by to retry at
-            // least once, fast enough to be well inside the deadline.
-            std::thread::sleep(Duration::from_millis(120));
-            let mut saw_all_done = false;
-            while let Some(item) = draining.pop() {
-                if matches!(item, QueueItem::AllDone) {
-                    saw_all_done = true;
-                    break;
+        let (verdict_tx, verdict_rx) = mpsc::channel::<bool>();
+        let worker = std::thread::Builder::new()
+            .name("queue-reads-test".into())
+            .spawn(move || {
+                // Slow enough that the queue stays full long enough for finish_by to retry at
+                // least once, fast enough to be well inside the deadline.
+                std::thread::sleep(Duration::from_millis(120));
+                let mut saw_all_done = false;
+                while let Some(item) = draining.pop() {
+                    if matches!(item, QueueItem::AllDone) {
+                        saw_all_done = true;
+                        break;
+                    }
                 }
-            }
-            saw_all_done
-        });
+                let _ = verdict_tx.send(saw_all_done);
+            })
+            .expect("spawn the fake worker");
 
         let delivered = queue.finish_by(Instant::now() + Duration::from_secs(5));
-        let saw_all_done = worker.join().expect("the fake worker must not panic");
+        let saw_all_done = match verdict_rx.recv_timeout(BOUND) {
+            Ok(saw) => {
+                worker.join().expect("the fake worker must not panic");
+                saw
+            }
+            Err(error) => {
+                // Release the worker before failing, so a regression fails the suite forward
+                // rather than leaving this thread parked in `pop`.
+                queue.close();
+                let _ = worker.join();
+                panic!(
+                    "the draining worker never reported back within {BOUND:?} ({error}), so \
+                     finish_by did not hand it AllDone"
+                );
+            }
+        };
         assert!(
             delivered,
             "AllDone should be delivered while the worker drains"

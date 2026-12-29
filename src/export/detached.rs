@@ -103,7 +103,7 @@ impl DetachedRegistry {
             "A previous export was cancelled, but its {} never stopped and is still running. \
              Nexir cannot start another export while it is alive, because it may still be using \
              the hardware encoder and the unfinished file. Wait for it to exit; if it does not, \
-             restart Nexir.",
+             restart Nexir (close the app and open it again).",
             stuck.join(", ")
         ))
     }
@@ -147,6 +147,10 @@ mod tests {
             reason.contains("movie.incomplete.mp4"),
             "and the file it may still hold: {reason}"
         );
+        assert!(
+            reason.to_lowercase().contains("restart nexir"),
+            "and the one thing the user can still do about it: {reason}"
+        );
 
         // Dropping the last strong clone is exactly what the worker closure's return (or panic)
         // does. The registry only holds a `Weak`, so it cannot keep it alive on its own.
@@ -159,16 +163,28 @@ mod tests {
 
     #[test]
     fn the_block_ends_when_the_detached_thread_returns() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
         let registry = DetachedRegistry::new();
         let lease = WorkerLease::new("audio encoder", Path::new("C:/out/movie.incomplete.mp4"));
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (finished_tx, finished_rx) = mpsc::channel::<()>();
 
         // The worker closure owns one strong clone for as long as it runs.
         let held = Arc::clone(&lease);
-        let worker = std::thread::spawn(move || {
-            let _lease = held;
-            let _ = release_rx.recv();
-        });
+        std::thread::Builder::new()
+            .name("detached-lease-test".into())
+            .spawn(move || {
+                let lease = held;
+                let _ = release_rx.recv();
+                // Dropped before the exit signal: the production worker likewise only stops
+                // blocking the registry when its closure unwinds, and a signal sent while the
+                // clone is still alive would make the assertion below race that unwinding.
+                drop(lease);
+                let _ = finished_tx.send(());
+            })
+            .expect("spawn the fake worker");
 
         // Dispatch registers the worker and drops its own clone, as it does on detach.
         registry.register(&lease);
@@ -179,7 +195,11 @@ mod tests {
         );
 
         release_tx.send(()).expect("release the fake worker");
-        worker.join().expect("the fake worker must not panic");
+        // The exit signal is waited for with a timeout rather than by joining, so a lease that
+        // somehow outlived its worker fails this test instead of parking the suite.
+        finished_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the fake worker must exit once it is released");
         assert!(
             registry.reason().is_none(),
             "a returning worker closure has dropped its clone, so the block is over"
