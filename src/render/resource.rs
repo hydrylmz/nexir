@@ -430,7 +430,7 @@ impl PoolStats {
     /// acquisition — a rate over zero attempts is not 0%, it is undefined.
     pub fn miss_rate(&self) -> Option<f64> {
         let total = self.hits + self.misses;
-        (total > 0).then(|| self.misses as f64 / total as f64)
+        (total > 0).then_some(self.misses as f64 / total as f64)
     }
 }
 

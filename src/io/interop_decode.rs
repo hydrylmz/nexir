@@ -234,12 +234,12 @@ impl InteropDecodeStats {
     /// `None` rather than 0.0 for zero decodes: a rate over nothing is undefined,
     /// the same rule [`crate::render::resource::PoolStats::miss_rate`] follows.
     pub fn wait_ms_per_decode(&self) -> Option<f64> {
-        (self.decodes > 0).then(|| self.wait_total.as_secs_f64() * 1000.0 / self.decodes as f64)
+        (self.decodes > 0).then_some(self.wait_total.as_secs_f64() * 1000.0 / self.decodes as f64)
     }
 
     /// Mean whole-decode cost in milliseconds, or `None` before any decode.
     pub fn decode_ms_per_frame(&self) -> Option<f64> {
-        (self.decodes > 0).then(|| self.decode_total.as_secs_f64() * 1000.0 / self.decodes as f64)
+        (self.decodes > 0).then_some(self.decode_total.as_secs_f64() * 1000.0 / self.decodes as f64)
     }
 
     /// Mean per-copy cost of the three phases, in milliseconds, or `None` before any

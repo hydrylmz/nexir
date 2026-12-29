@@ -206,7 +206,7 @@ impl GpuTimer {
         i.readback.unmap();
 
         let mut out = Vec::with_capacity(ticks.len() / 2);
-        for pair in ticks.chunks_exact(2) {
+        for pair in ticks.as_chunks::<2>().0 {
             // Saturating rather than checked: a timestamp pair can come back
             // equal (work below the counter's resolution) or, on some drivers,
             // out of order across a queue boundary. Reporting 0 ns for "too fast

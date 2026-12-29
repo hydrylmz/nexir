@@ -657,9 +657,11 @@ pub fn insert_clip_ripple(
     let track = params.track_id;
 
     // Identify primary clips on the target track that need shifting or splitting.
+    // `store.len()` is `store.track_ids.len()` by the structure-of-arrays invariant, so
+    // iterating the slice this loop indexes is the same range said out loud.
     let mut primary_indices = Vec::new();
-    for i in 0..store.len() {
-        if store.track_ids[i] == track {
+    for (i, &clip_track) in store.track_ids.iter().enumerate() {
+        if clip_track == track {
             primary_indices.push(i);
         }
     }

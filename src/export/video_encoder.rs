@@ -603,8 +603,8 @@ impl VideoEncoder {
         if self.rgb_buf.len() != target_len {
             self.rgb_buf.resize(target_len, 0);
         }
-        let src_chunks = data[..pixel_count * 8].chunks_exact(8);
-        let dst_chunks = self.rgb_buf.chunks_exact_mut(4);
+        let src_chunks = data[..pixel_count * 8].as_chunks::<8>().0.iter();
+        let dst_chunks = self.rgb_buf.as_chunks_mut::<4>().0.iter_mut();
         for (src, dst) in src_chunks.zip(dst_chunks) {
             // Read 4 f16 channels (R, G, B, A) from 8 bytes.
             let r = half::f16::from_le_bytes([src[0], src[1]]).to_f32();
@@ -633,8 +633,8 @@ impl VideoEncoder {
         if self.rgb_buf.len() != target_len {
             self.rgb_buf.resize(target_len, 0);
         }
-        let src_chunks = data[..pixel_count * 8].chunks_exact(8);
-        let dst_chunks = self.rgb_buf.chunks_exact_mut(8);
+        let src_chunks = data[..pixel_count * 8].as_chunks::<8>().0.iter();
+        let dst_chunks = self.rgb_buf.as_chunks_mut::<8>().0.iter_mut();
         for (src, dst) in src_chunks.zip(dst_chunks) {
             for c in 0..4 {
                 let v = half::f16::from_le_bytes([src[c * 2], src[c * 2 + 1]]).to_f32();

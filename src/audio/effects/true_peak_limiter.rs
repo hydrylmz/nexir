@@ -180,15 +180,9 @@ impl TruePeakLimiterProcessor {
     fn reset_state(&mut self) {
         self.history_left = [0.0; TAPS_PER_PHASE];
         self.history_right = [0.0; TAPS_PER_PHASE];
-        for sample in &mut self.audio_left {
-            *sample = 0.0;
-        }
-        for sample in &mut self.audio_right {
-            *sample = 0.0;
-        }
-        for gain in &mut self.control {
-            *gain = 1.0;
-        }
+        self.audio_left.fill(0.0);
+        self.audio_right.fill(0.0);
+        self.control.fill(1.0);
         self.audio_position = 0;
         self.control_position = 0;
         self.gain = 1.0;
@@ -412,9 +406,9 @@ mod tests {
         right: &[f32],
     ) -> (Vec<f32>, Vec<f32>) {
         let mut out_left = left.to_vec();
-        out_left.extend(std::iter::repeat(0.0).take(LATENCY_FRAMES));
+        out_left.extend(std::iter::repeat_n(0.0, LATENCY_FRAMES));
         let mut out_right = right.to_vec();
-        out_right.extend(std::iter::repeat(0.0).take(LATENCY_FRAMES));
+        out_right.extend(std::iter::repeat_n(0.0, LATENCY_FRAMES));
         process_repeated(processor, &mut out_left, &mut out_right, &[2_048]);
         (
             out_left.split_off(LATENCY_FRAMES),
@@ -580,8 +574,10 @@ mod tests {
             .is_err());
         assert_eq!(limiter.latency_frames(), LATENCY_FRAMES);
         assert_eq!(limiter.tail_frames(), 0);
-        let mut replacement = TruePeakLimiterConfig::default();
-        replacement.ceiling_dbtp = -3.0;
+        let replacement = TruePeakLimiterConfig {
+            ceiling_dbtp: -3.0,
+            ..Default::default()
+        };
         limiter
             .update_config(&AudioEffectConfig::TruePeakLimiter(replacement))
             .unwrap();
@@ -596,8 +592,10 @@ mod tests {
                 ..ProcessSpec::internal()
             })
             .is_err());
-        let mut invalid = TruePeakLimiterConfig::default();
-        invalid.ceiling_dbtp = 5.0;
+        let invalid = TruePeakLimiterConfig {
+            ceiling_dbtp: 5.0,
+            ..Default::default()
+        };
         assert!(prepared_default()
             .update_config(&AudioEffectConfig::TruePeakLimiter(invalid))
             .is_err());

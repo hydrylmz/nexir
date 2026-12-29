@@ -194,29 +194,19 @@ against `main`. Three bullets are open.
   that are imported (`nvcuda.dll` from `build/cuda.def`, `nvEncodeAPI64.dll`)
   stay delay-loaded, and `README.md` already documented only those two.
 - ⏳ A `CHANGELOG.md`, so release notes stop being reconstructed from tags.
-- ⏳ Decide whether to widen `.github/workflows/ci.yml` to a scoped `nexir` lib
-  gate. Both reasons for excluding the suite have now been retired by
-  measurement, so this item is a decision and not an investigation.
-  - The flake: the `Parent device is lost` failures of 2026-12-24 were a
-    test-only prefetch-worker leak. PR #13 fixed it; 29 clean full-suite runs,
-    0 failures (2026-12-26 checkpoint of `00-project-status.md`).
-  - The adapter: `new_headless` does not need a REAL GPU. A driver-less
-    `windows-2022` runner (only video controller `Microsoft Hyper-V Video`,
-    `System32\d3d10warp.dll` present) gets a WARP device and the suite runs
-    there. Measured 2026-12-26, PR #14 run 51994241218 at 266a2af, when the suite
-    held 439 tests: canary module `render::resource` 8 passed / 0 failed; full
-    suite 423 passed / 16 failed / exit 101 in 15.22 s. The 16 are 15
-    `HardwareEncoderRequired` (the H.264/H.265 fixtures and exports need NVENC,
-    AMF or QSV; a software encoder is declined on purpose) and 1 timing assertion
-    in `src/profiling.rs` that a shared VM cannot satisfy. With
-    `--skip export_validation --skip colour_plumbing --skip
-    a_consistent_latency_series_is_not_flagged`: 420 passed / 0 failed / exit 0
-    in 9.55 s.
-  - So the trade is one `cargo test` step plus a hand-maintained exclusion list,
-    against the risk that the list silently stops matching what actually needs
-    hardware. CI currently gates on formatting,
-    `cargo build --workspace --all-targets --locked`, and the two adapter-free
-    suites (`audio::effects` 118 tests, `ui` 27 tests) and nothing more.
+- ✅ Decide whether to widen `.github/workflows/ci.yml` to a scoped `nexir` lib
+  gate. Decided 2026-12-29 in PR #34, and the answer went further than "scoped": CI now
+  runs `cargo clippy --workspace --all-targets --locked -- -D warnings` and the whole
+  `cargo test --workspace --locked -- --nocapture`, and prints every ` SKIP ` line it saw
+  before propagating cargo's exit code. The trade this bullet described - a step against a
+  hand-maintained exclusion list - did not have to be paid, because the exclusion is not a
+  list here: the twenty-one tests that need an encoder ask `VideoEncoder::open` themselves
+  (`src/tests/mod.rs::hardware_encoder_or_skip`) and retire by name when it fails, and
+  `NEXIR_REQUIRE_NVENC=1` turns any such skip into a failure. The timing assertion that
+  made up the sixteenth failure is PR #33. The 2026-12-26 measurement itself is not repeated
+  here any more: it survives in the header of `.github/workflows/ci.yml`, which is where it
+  is acted on, and in the 2026-12-26 checkpoint of `00-project-status.md`, along with what
+  has been measured since, including the simulated driver-less run.
 - ⏳ The pinned FFmpeg archive is declared twice now, in `.github/workflows/release.yml`
   and in `.github/workflows/ci.yml` (URL, SHA-256, extraction into `C:\ffmpeg`). CI
   cannot build without the import libraries and no test binary starts without the

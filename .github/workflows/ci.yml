@@ -16,35 +16,66 @@
 #    bytes, so every run pays that download; caching is the first thing to add if
 #    that becomes the complaint.
 #
-# 2. It does not run the whole `nexir` lib suite. Neither reason this comment used
-#    to give still holds, so what is recorded here is what was measured on a
-#    runner on 2026-12-26 rather than what was assumed.
+# 2. It runs the whole suite, and it lists what it could not run. This used to be a
+#    scoped run with three hand-written filters, on the theory that a Windows runner has
+#    no GPU. Both halves of that were wrong in opposite directions.
 #
-#    - Adapters are not the obstacle. This runner has no GPU (its only video
-#      controller is `Microsoft Hyper-V Video`, driver 10.0.20348.1) and the suite
-#      still gets a device. Nothing on such a machine can serve the features these
-#      tests ask for except the software adapter, WARP, which ships as
-#      `System32\d3d10warp.dll` on the image. Measured by a throwaway workflow
-#      (PR #14, run 51994241218 at 266a2af), when the suite held 439 tests: the
-#      adapter-dependent canary module `render::resource` ran 8 passed / 0 failed,
-#      and the full suite ran 423 passed / 16 failed in 15.22 s, exit 101.
-#    - The flake is fixed. The `Parent device is lost` failures of 2026-12-24 were
-#      a test-only prefetch-worker leak; PR #13 fixed it and the 2026-12-26
-#      checkpoint of docs/plans/00-project-status.md has the 29-clean-run evidence.
+#    - A runner with no GPU still gets a device. Its only video controller is
+#      `Microsoft Hyper-V Video` (driver 10.0.20348.1), and the only thing that can serve
+#      these tests on such a machine is the software adapter, WARP, which ships as
+#      `System32\d3d10warp.dll` on the image. Measured by a throwaway workflow (PR #14,
+#      run 51994241218 at 266a2af), on a suite that then held 439 tests: the
+#      adapter-dependent canary module `render::resource` ran 8 passed / 0 failed. GPU
+#      tests are therefore not excluded by policy here. They run.
+#    - What cannot run is decided by the tests, not by this file. Twenty-one of them depend
+#      on an H.264 or HEVC encoder that opens, and this image has none: the pinned LGPL
+#      FFmpeg has no `libx264`/`libx265`, and `VideoCodec::requires_hardware_encoder`
+#      declines the `libopenh264` it does have, so those exports fail with
+#      `EncodeError::HardwareEncoderRequired` before a frame is rendered. That is 15 of
+#      the 16 failures in the 2026-12-26 measurement below; the 16th was a sleep-timing
+#      assertion in `src/profiling.rs`, fixed by handing the report its wall time instead
+#      of sleeping for it. Each of the twenty-one now asks the question the export itself
+#      asks - `VideoEncoder::open` on a probe job - and when that fails, prints
+#      `[<module>] SKIP <test>: <reason>` and returns. The test step collects those lines
+#      and prints them as a list, because a skip nobody lists is how a green check comes to
+#      mean nothing. `NEXIR_REQUIRE_NVENC=1` turns such a skip into a failure, which is how
+#      a machine that does have an encoder proves it exercised the encoder path rather than
+#      routing around it.
+#      Why the probe opens an encoder when it could look one up:
+#      `avcodec_find_encoder_by_name("h264_nvenc")` answers on a driver-less host too -
+#      the encoder is registered by the build, and it is `avcodec_open2` that cannot load
+#      `nvEncodeAPI64.dll` - so a name lookup reports "available" on exactly the hosts
+#      where the export then fails. See `crate::tests::hardware_encoder_or_skip`.
+#      Measured by simulation on a machine that does have NVENC, by emptying the encoder
+#      candidate list in `src/export/video_encoder.rs` and running the suite as this job
+#      would: with the guards in place the workspace suite finished with 0 failures and 21
+#      printed skip lines; with the probe forced to answer "available" the same simulated
+#      host produced 21 failures, which is what this job would look like without the guards;
+#      and with `NEXIR_REQUIRE_NVENC=1` on the same simulated host the same 21 tests failed
+#      with `NEXIR_REQUIRE_NVENC is set but no <codec> encoder opened here`. On this
+#      machine, where NVENC does open, `NEXIR_REQUIRE_NVENC=1 cargo test -p nexir --lib`
+#      ran 507 passed / 0 failed with no encoder-related skip, which is the other half of
+#      the proof - the guards do not hide a machine that could have run them. Every probe
+#      and export open runs under `tests::cuda_lock()`, because the driver's concurrent
+#      session cap is process-wide and a refused open is indistinguishable from an absent
+#      encoder.
 #
-#    What the 16 failures were: 15 tests that need a hardware video encoder
-#    (`HardwareEncoderRequired` - the H.264/H.265 fixtures and exports require
-#    NVENC, AMF or QSV, and a software encoder is declined on purpose) and 1
-#    timing assertion in `src/profiling.rs` that cannot hold on a shared VM. With
-#    `--skip export_validation --skip colour_plumbing --skip
-#    a_consistent_latency_series_is_not_flagged` the same suite reports 420
-#    passed / 0 failed, exit 0, in 9.55 s there. So a scoped lib gate is
-#    possible; it is not enabled because the exclusion list would be a second
-#    copy of which tests need what, maintained by hand, going stale without
-#    anything failing. Whether to take that on is an open decision, recorded in
-#    docs/plans/08-next-roadmap-draft.md. The workflow that produced these
-#    numbers was a throwaway and is on PR #14 only, so its run log is the
-#    surviving record.
+#    What the check therefore does not prove on this image: anything about an encoder, a
+#    muxer or exported pixels. Those twenty-one tests skip here, and the run log says so by
+#    name. They run on a developer machine with a vendor encoder.
+#
+#    The 2026-12-26 measurement that justified the old scoping, kept because it is the
+#    record of what was measured and where: a full run on this image reported 423 passed /
+#    16 failed in 15.22 s, and with `--skip export_validation --skip colour_plumbing
+#    --skip a_consistent_latency_series_is_not_flagged` it reported 420 passed / 0 failed
+#    in 9.55 s. The 16 were the fifteen encoder tests and the timing assertion, both now
+#    handled above rather than filtered here. The workflow that produced those numbers was
+#    a throwaway and lives on PR #14 only, so its run log is the surviving record.
+#
+#    The other reason this comment used to give - the `Parent device is lost` failures of
+#    2026-12-24 - was a test-only prefetch-worker leak; PR #13 fixed it and the
+#    2026-12-26 checkpoint of docs/plans/00-project-status.md has the 29-clean-run
+#    evidence.
 #
 # Nothing here is cached. The first runs compile wgpu, winit and egui from source
 # on a Windows runner, which is slow; if that becomes the complaint, add caching
@@ -69,7 +100,7 @@ env:
 
 jobs:
   checks:
-    name: Format, build, GPU-free tests
+    name: Format, clippy, build, full test suite
     # Same image as the release workflow, so the MSVC toolchain that builds the
     # shipped binary is the one being checked. The link flags in
     # .cargo/config.toml are MSVC-only (/DELAYLOAD, delayimp.lib), so a Linux
@@ -127,11 +158,33 @@ jobs:
       - name: Build all targets
         run: cargo build --workspace --all-targets --locked
 
-      # All of src/audio/effects: 118 tests, no adapter, no window, about 2 s
-      # once the crate is compiled.
-      - name: Audio DSP tests
-        run: cargo test -p nexir --lib audio::effects --locked
+      # `-D warnings`, so a warning fails the build instead of scrolling past. Nothing
+      # here was relaxed to get there and no module-level `allow` was added: the 41 sites
+      # are fixed, and the three that keep an `#[allow(clippy::drop_non_drop)]` each carry
+      # the reason on the statement (a closure `drop` that exists to end a borrow, which is
+      # exactly what that lint cannot see).
+      #
+      # The toolchain is `stable`, which floats, so a new clippy release can fail this step
+      # on code that passed the day before. Accepted deliberately - the remedy is to fix
+      # the site, or to allow one statement with a reason, and never to loosen the gate.
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # ui/src: history, self-update, layout. 19 tests, no adapter, no window.
-      - name: UI tests
-        run: cargo test -p ui --locked
+      # The whole workspace suite: every lib test, every bin test, every integration test.
+      # It replaces the two scoped steps this workflow used to run (`audio::effects` and
+      # `-p ui`), which are subsets of it.
+      #
+      # `--nocapture` so the skip lines described in the header survive: libtest captures a
+      # passing test's output, and a skip prints from a test that then passes. Everything
+      # the run could not exercise is printed again at the end as a list, and the exit code
+      # is cargo's, not the reporting's.
+      - name: Full test suite
+        shell: pwsh
+        run: |
+          cargo test --workspace --locked -- --nocapture 2>&1 | Tee-Object -FilePath test-log.txt
+          $code = $LASTEXITCODE
+          $skips = @(Select-String -Path test-log.txt -Pattern ' SKIP ' | ForEach-Object { $_.Line.Trim() })
+          ""
+          "=== Not exercised on this runner: $($skips.Count) test(s) skipped ==="
+          $skips | ForEach-Object { "  $_" }
+          exit $code

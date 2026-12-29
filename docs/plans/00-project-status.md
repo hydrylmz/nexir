@@ -2361,3 +2361,226 @@ reason this is a fix and not a suppression.
 **Still recorded elsewhere and now stale.** `.github/workflows/ci.yml`'s long comment counts this test
 among the 16 reasons it refuses to run the full suite. That claim is out of date; the comment is
 rewritten by the CI change rather than patched twice here.
+
+## Checkpoint - 2026-12-29 (PR #34: CI runs clippy at `-D warnings` and the whole suite, and the encoder tests now say so when they cannot run)
+
+Third of the five items in this chain, and it had to be third: a workflow cannot be
+trusted to run the whole suite while one of its tests fails about once in four runs, so
+PR #33 (the profiling report takes its wall time as an argument instead of sleeping for
+it) merged first, as `5a9f355`. This PR is one change with three parts, because each part
+is only honest with the others: the crate compiles clippy-clean, CI runs clippy at
+`-D warnings`, and CI runs the whole workspace suite and prints what it could not run.
+A clippy gate that nothing had ever run would be decoration; a full suite whose twenty-one
+encoder tests silently passed while encoding nothing would be worse than the scoped run it
+replaces.
+
+### Before, measured
+
+`clippy 0.1.98 (48a229ceae 2026-09-01)`, base `d21e81e`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`: **exit 101**.
+
+Without `-D warnings` the same command exits 0 and reports `nexir (lib)` **19 warnings**
+and `nexir (lib test)` **41 warnings (19 duplicates)** - 41 distinct sites:
+12 `field_reassign_with_default`, 11 `chunks_exact_to_as_chunks`, 4 `manual_slice_fill`,
+3 `unnecessary_map_or`, 3 `drop_non_drop`, 2 `manual_repeat_n`, 2 `doc_lazy_continuation`,
+and one each of `assertions_on_constants`, `items_after_test_module`, `let_and_return` and
+`while_let_loop`. `ui`, the examples and `src/bin/bench.rs` came in clean: those were
+PRs #22 and #23, and the 2026-12-28 checkpoint recorded the lib's own 19 and 41 as
+"deliberately untouched". This is that decision, taken.
+
+### After, same machine, same command
+
+**exit 0, 0 warnings**, and `cargo fmt --all -- --check` exit 0. Nothing was relaxed to
+get there: no crate-level or module-level `#[allow]` was added, and the only suppressions
+in the diff are three statement-level `#[allow(clippy::drop_non_drop)]` (`engine.rs:1401`,
+`engine.rs:1518`, `tests/export_validation.rs:348`), each with its reason on the statement.
+Those three are a closure or a sink being dropped so that its `&mut` borrow ends before
+the next call takes it again; `drop` on a type with no `Drop` impl is exactly what the lint
+sees, and the alternative it implies - letting the binding reach the end of its block -
+does not compile. Deleting the `drop` is not a style preference here, it is a borrow-check
+error.
+
+### Then CI's `stable` moved to 1.101, and it disagreed
+
+The first CI run of this PR failed at the new clippy step. Not on something this branch
+introduced: `dtolczyk/rustup@v1.2.3` installed `rustc 1.101.0 (2026-12-22)` where this
+machine has `1.98.1`, and that release tightened two lints that the 41 sites this PR
+already fixed had not included:
+
+- `unnecessary closure used with bool::then`, **10 sites**: `io/interop_decode.rs` (2),
+  `render/resource.rs` (1), `src/bin/bench.rs` (6), `examples/b_decode_split_probe.rs` (2).
+  `.then(|| <arithmetic>)` became `.then_some(<same arithmetic>)`. The bodies only read
+  fields and divide, so evaluating eagerly changes nothing; and because the divisions are
+  floating-point, a zero divisor in the branch that was not taken would produce `inf` or
+  `NaN` rather than a panic - and that value is discarded anyway.
+- `the loop variable i is used to index track_ids`, **1 site**: `timeline/mutation.rs:661`
+  in `insert_clip_ripple`. `for i in 0..store.len()` became
+  `for (i, &clip_track) in store.track_ids.iter().enumerate()`. Same index sequence,
+  because `store.len()` is `ids.len()` (`store.rs:134`) and `TimelineStore::assert_coherent`
+  (`store.rs:185`) asserts `track_ids.len() == ids.len()`; that is the SoA invariant the
+  file is built on, now said in the loop instead of in a comment.
+
+Still no `allow` of any kind added. Both toolchains are clean now - clippy 0.1.98 and
+0.1.101 each exit 0 on `--workspace --all-targets -- -D warnings`, and `cargo fmt --all
+-- --check` exits 0 under rustfmt 1.9.0 (from 1.98.1) and 1.12.0 (from 1.101.0). The full
+suite was re-run after these eleven fixes too: `cargo test --workspace --locked` again
+558 passed / 0 failed with no encoder skip line, which is the number quoted below.
+
+### The fixes are mechanical, and one file proves the claim
+
+`noise_reduction.rs` is the largest entry in the diff - 110 lines added, 111 deleted - and
+almost all of it is the `#[cfg(test)] mod tests` (231 lines) moving from the middle of the
+file to the end, which is what
+`items_after_test_module` asks for. Byte-precise proof, taken from the blobs rather than
+from a diff that cannot show a move: sorted non-blank lines of `origin/main`'s version
+against this head's differ by exactly five lines out and two in -
+`let wola = Self { … }; wola` becoming `Self { … }`, which is `let_and_return`. Nothing
+else in that file changed.
+
+The other classes are equivalences that do not need a proof of that size, but they are
+stated so a reviewer can check them:
+
+- **`chunks_exact(n)` / `chunks_exact_mut(n)` → `as_chunks::<n>().0` / `as_chunks_mut::<n>().0`**
+  (11 sites: `audio_decoder.rs`, `video_encoder.rs`, `gpu_timer.rs`, four audio effect
+  tests, `fused_grade.rs`). Same partition, same length (`len / n`), same panic-free
+  contract; where the original iterator was zipped or mapped, the replacement adds
+  `.iter()` / `.iter_mut()` on the `&[[T; N]]` slice. `gpu_timer.rs` needed no `.iter()`
+  because a `for` over a slice is already an `IntoIterator` over references.
+- **`x = Default::default(); x.field = v;` → a struct literal with `..Default::default()`**
+  (12 sites, all in `#[cfg(test)] mod` blocks in `chain.rs` and `compressor.rs`). Field
+  order in the literal matches the order the assignments happened in. One pair became
+  `CompressorConfig { detector: Rms, ..peak_config.clone() }` where the second config had
+  been built by cloning the first and mutating one field - same resulting value, and now
+  the field that differs is the only one written.
+- **`for s in &mut buf { *s = v }` → `buf.fill(v)`** (4), **`extend(std::iter::repeat(0.0, n))`
+  → `repeat_n(0.0, n)`** (2), **`map_or(true, f)` → `is_none_or(f)`** (3, in
+  `export/progress.rs`: those three predicates decide whether the export dispatch thread
+  has finished, and `Option::is_none_or` is the same truth table with the name of the
+  question).
+- **`assert!(!cfg!(windows), …)` → `if cfg!(windows) { panic!(…) }`** in
+  `render/device.rs`. `assert!` on a compile-time constant is a runtime check that can
+  never fail, which is what `assertions_on_constants` objects to. The arm is the
+  "no backend matched at all" arm; on a Windows build it must always fail, and the
+  rewritten form says that without pretending the condition is data. It cannot be
+  unit-tested: reaching it needs a host where no wgpu backend resolves, and this
+  repository has never had one.
+- **`while let Ok(…) = … { break unless … }` → the loop the condition already expresses** in
+  `tests/hw_decode_negotiation.rs`, and a blank `///` line before a continued sentence in
+  `bench_media.rs` for `doc_lazy_continuation`, which was making rustdoc swallow the
+  following paragraph.
+
+### CI: what `.github/workflows/ci.yml` does now
+
+Job renamed `Format, clippy, build, full test suite`. Two steps added, two replaced:
+
+- **`cargo clippy --workspace --all-targets --locked -- -D warnings`.** The workflow still
+  installs its pinned FFmpeg first, because nothing links without it. The toolchain is
+  still floating `stable`, which both workflows already chose; that is a real consequence
+  and it is written in the file - a new clippy release can redden CI on code that passed
+  the day before, and the remedy is to fix the site or allow one statement with a reason,
+  never to loosen the gate.
+- **`cargo test --workspace --locked -- --nocapture`**, piped through `Tee-Object`, followed
+  by a step-end list of every line containing ` SKIP `, then `exit $code` where `$code` is
+  cargo's exit code. It replaces the two scoped steps (`audio::effects`, `-p ui`), both of
+  which are subsets of it. `--nocapture` is not cosmetic: libtest captures the output of a
+  *passing* test, and a skip prints from a test that then passes, so without it the skip
+  list would be empty - which is the failure mode this whole section exists to prevent.
+- The header comment no longer argues for scoping. It records what the 2026-12-26
+  measurement actually showed (423 passed / 16 failed on a driver-less `windows-2022`
+  runner), what has since handled those 16 (fifteen encoder tests, plus the timing
+  assertion PR #33 fixed), and what a run on that image therefore does **not** prove:
+  nothing about an encoder, a muxer or exported pixels, named test by test in the log.
+
+### The guard: what "skipped" had to become
+
+Twenty-one tests depend on an H.264 or HEVC encoder that opens. They now ask, once per
+codec,
+by calling the thing the export calls - `VideoEncoder::open` on a probe job built from
+`ExportJob::preset_web_h264` (`src/tests/mod.rs::hardware_encoder_or_skip`) - and on
+failure print `[<module>] SKIP <test>: <reason>` and return. A cheaper question was
+rejected because it lies: `avcodec_find_encoder_by_name("h264_nvenc")` answers on a
+driver-less host, because the build registers the encoder and it is `avcodec_open2` that
+cannot load `nvEncodeAPI64.dll`; a name lookup reports "available" on exactly the machines
+where the export then fails. `NEXIR_REQUIRE_NVENC=1` turns a skip into an assertion
+failure, which is how a machine that does have an encoder proves it ran the encoder path
+instead of routing around it.
+
+Coverage, not "some tests skip now": 16 guard sites in `tests/export_validation.rs` (14
+test bodies and the two shared case helpers `run_nvenc_case` / `run_text_export_case`) and
+4 in `tests/colour_plumbing.rs`, which together cover 21 tests - the three NVENC matrix and
+zero-copy cases reach it through the helpers. Three of those tests previously relied on
+`nvenc_available_or_skip`, which asks about CUDA interop and so does not fail on a machine
+that has CUDA interop but no vendor encoder; each now carries its own guard, with the
+reason at the call site.
+
+**The probe has a control test, because a probe that leaked a session would be a lie of a
+different shape.** `the_encoder_probe_leaves_the_encoder_usable` runs both codec probes and
+then requires a real forced-CPU export to reach `Done` and write a file, so a leaked codec
+context fails by name instead of showing up as the next test in the suite failing for an
+unrelated reason.
+
+**Encoder opens are serialised suite-wide, and that was measured, not assumed.** With the
+probe added and four tests opening encoders without a lock, five full-suite runs on this
+machine lost two of them to `avcodec_open2` under parallel load
+(`encoder_context_carries_requested_color_description` and
+`node_decodes_the_pattern_using_the_signalled_matrix`, with `OpenEncodeSessionEx failed:
+invalid version (15)` and `No capable devices found` from `hevc_nvenc` in the same logs);
+six consecutive runs after every encoder open took `tests::cuda_lock()` reported no such
+failure. A refused open is otherwise indistinguishable from an absent encoder, which is the
+one question the probe is asking.
+
+### Verification
+
+All local, all on this machine (RTX 3050, driver 32.0.16.1088, `C:/ffmpeg` LGPL build):
+
+- `cargo fmt --all -- --check` exit 0. `cargo clippy --workspace --all-targets --locked --
+  -D warnings` exit 0.
+- `cargo test --workspace --locked -- --nocapture`: **558 passed / 0 failed** three times in
+  a row, and a fourth run of the same command without `--nocapture` reported the same 558
+  with exit 0 (lib 509, `ui` 41, `src/bin/bench.rs` 4, `handler_as_hal_probe` 1,
+  `audio_dsp_bench` 3, doc-tests 0). Includes the profiling test PR #33 fixed - none of
+  these runs carries a `--skip`.
+- `NEXIR_REQUIRE_NVENC=1 cargo test -p nexir --lib`: **509 passed / 0 failed**, no
+  encoder-related skip line printed, and the control test
+  `the_encoder_probe_leaves_the_encoder_usable` ran and passed rather than retiring. The
+  other half of the proof: the guards do not hide a machine that could have run the tests.
+- **Simulated CI host**, by emptying `hw_candidates` in `src/export/video_encoder.rs` (both
+  rows, H.264 and H.265) so `HardwareEncoderRequired` is what every export sees. All three
+  runs below were made after the merge of #33 and none of them carries a `--skip`:
+  - guards live: `cargo test --workspace --locked -- --nocapture` → **558 passed / 0
+    failed**, 21 encoder skip lines (29 ` SKIP ` lines in total, the other eight being
+    `media_compat`'s own pre-existing fixture skips). This is what the CI job should look
+    like on a driver-less runner.
+  - probe forced to answer "available", same simulated host: `cargo test -p nexir --lib` →
+    **488 passed / 21 failed**, and the twenty-one are named test by test in the log -
+    which is what this job would look like without the guards, and what it looked like in
+    the 2026-12-26 measurement.
+  - the same simulated host with `NEXIR_REQUIRE_NVENC=1`: the same twenty-one tests fail
+    with `NEXIR_REQUIRE_NVENC is set but no <codec> encoder opened here`.
+  `hw_candidates` and the probe were restored afterwards and verified unchanged against the
+  commit (`git status` shows neither file dirty).
+- CI's own run of the new job is what remains: this file has never claimed a Windows runner
+  result it did not read.
+
+### Reasoned, not measured
+
+- The claim that WARP serves the full suite on `windows-2022` rests on PR #14's throwaway
+  measurement at 439 tests, not on this suite at 509. What is new here - the guard -
+  removes the only known reason that suite failed there, and the guard path itself was
+  exercised here by simulation rather than by a driver-less run.
+- Which `media_compat` fixtures can be encoded on the runner. Those tests have their own
+  pre-existing skip and their own printed reason; eight of them skip on this machine
+  because the external `ffmpeg` cannot write the fixture, and CI's list will say which
+  happen there.
+- Whether floating `stable` breaks the clippy step next week. Not measurable; the file says
+  what to do if it does.
+
+### What this closes and what it does not
+
+Closes the open decision recorded in `docs/plans/08-next-roadmap-draft.md` as "Decide
+whether to widen `.github/workflows/ci.yml` to a scoped `nexir` lib gate": the gate is
+wider than scoped now, and there is no hand-maintained exclusion list, because the
+exclusions are per-test facts rather than filters in a workflow file. Does not close: the
+unbounded `poll(WaitForSubmissionIndex)` wait in `src/export/renderer.rs`, and the unbounded
+muxer lock in `src/export/engine.rs`. Those are the next two items, and neither is fixed by
+anything in this PR.

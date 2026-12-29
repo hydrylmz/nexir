@@ -33,7 +33,7 @@ impl ExportDispatch {
 
     /// Has the dispatch thread finished, by any route including a panic?
     pub fn is_finished(&self) -> bool {
-        self.handle.as_ref().map_or(true, JoinHandle::is_finished)
+        self.handle.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
     /// Wait up to `limit` for the dispatch thread to finish.
@@ -188,13 +188,13 @@ impl ProgressReceiver {
     pub fn dispatch_finished(&self) -> bool {
         self.dispatch
             .as_ref()
-            .map_or(true, ExportDispatch::is_finished)
+            .is_none_or(ExportDispatch::is_finished)
     }
 
     /// Ask the export's dispatch thread to finish, up to `limit`. Returns `false`
     /// if the thread was still running when the time ran out.
     pub fn wait_for_dispatch(&mut self, limit: Duration) -> bool {
-        self.dispatch.as_mut().map_or(true, |d| d.wait(limit))
+        self.dispatch.as_mut().is_none_or(|d| d.wait(limit))
     }
 
     pub fn try_recv(&self) -> Option<ProgressUpdate> {

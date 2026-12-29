@@ -210,17 +210,14 @@ mod hw_decode_negotiation {
         let mut dst = vec![0u8; w * h * 6 + 256];
         let mut frames = 0usize;
 
-        loop {
-            match demuxer
-                .next_video_packet()
-                .expect("next_video_packet failed")
-            {
-                Some(pkt) => match decoder.decode_into(&pkt, &mut dst, None) {
-                    Ok(Some(_)) => frames += 1,
-                    Ok(None) => {}
-                    Err(e) => panic!("decode_into failed with hw_type={hw:?}: {e:?}"),
-                },
-                None => break,
+        while let Some(pkt) = demuxer
+            .next_video_packet()
+            .expect("next_video_packet failed")
+        {
+            match decoder.decode_into(&pkt, &mut dst, None) {
+                Ok(Some(_)) => frames += 1,
+                Ok(None) => {}
+                Err(e) => panic!("decode_into failed with hw_type={hw:?}: {e:?}"),
             }
         }
         while frames < 30 {

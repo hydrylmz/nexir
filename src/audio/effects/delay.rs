@@ -37,9 +37,7 @@ impl FractionalDelayLine {
     }
 
     fn clear(&mut self) {
-        for sample in &mut self.buffer {
-            *sample = 0.0;
-        }
+        self.buffer.fill(0.0);
         self.write_index = 0;
     }
 

@@ -18,6 +18,9 @@
 // module that is absent fails nothing.
 #![allow(clippy::module_inception)]
 
+use crate::export::job::{ExportJob, VideoCodec};
+use crate::timeline::rational::Rational;
+
 // pub mod delta_e_tests;
 // pub mod lut_tests;
 pub mod abgr10_repack;
@@ -111,4 +114,106 @@ pub fn shared_cuda_ctx(
         }
     })
     .clone()
+}
+
+/// Whether this machine can open an H.264/HEVC encoder, and a printed skip when it
+/// cannot.
+///
+/// H.264 and HEVC are hardware-only on purpose: the pinned LGPL FFmpeg has no
+/// `libx264`/`libx265`, and [`VideoCodec::requires_hardware_encoder`] declines the
+/// `libopenh264` it does have. On a host with no vendor encoder - a GPU-less CI image,
+/// or a developer machine with the NVIDIA driver uninstalled - those exports therefore
+/// fail with `EncodeError::HardwareEncoderRequired` before a single frame is rendered,
+/// and a test that asserts on the exported file cannot pass here for any reason having to
+/// do with this crate. Skipping is the honest outcome; skipping *silently* would turn
+/// "nothing was encoded" into a green tick, so every skip names the caller, the test, the
+/// codec and what was not exercised, and `.github/workflows/ci.yml` collects those lines
+/// into a list it prints. `NEXIR_REQUIRE_NVENC=1` turns the skip into a failure, for a run
+/// that intends to prove the encoder path.
+///
+/// **The answer comes from [`VideoEncoder::open`] on a probe job - the call the export
+/// itself makes** - because every cheaper question lies.
+/// `avcodec_find_encoder_by_name("h264_nvenc")` answers on a driver-less host too: the
+/// encoder is registered by the build, and it is `avcodec_open2` that cannot load
+/// `nvEncodeAPI64.dll`. A name lookup would report "available" on exactly the machines
+/// where the export then fails. Whether a codec is registered and whether it opens are
+/// different questions, and only the second one decides the test.
+///
+/// Cached per codec because the probe opens a real encoder session and about twenty tests
+/// ask. `VideoEncoder`'s `Drop` frees the codec context, so the session does not outlive
+/// the call; `the_encoder_probe_leaves_the_encoder_usable` is the control that keeps that
+/// claim from rotting, since a probe that leaked a session would quietly fail the next
+/// export instead of this test.
+///
+/// **Callers hold `tests::cuda_lock()`** (`export_validation`'s `export_lock()` is that
+/// same lock). This is not a stylistic rule: NVENC's concurrent-session cap is
+/// process-wide, so an open refused because another test holds a session is
+/// indistinguishable from a host that has no encoder at all - and the second is the
+/// question being asked. Measured on this machine: in five full-suite runs with this probe
+/// in place, two tests that open encoders outside the lock failed `avcodec_open2` under
+/// parallel load (`encoder_context_carries_requested_color_description` once,
+/// `node_decodes_the_pattern_using_the_signalled_matrix` once, with
+/// `OpenEncodeSessionEx failed: invalid version (15)` and `No capable devices found` from
+/// `hevc_nvenc` in the same logs); three further runs of that set and six consecutive runs
+/// after every encoder open took the lock reported no such failure. Both tests hold the
+/// lock now, along with every other encoder open in the suite, and this probe runs under it
+/// too.
+pub fn hardware_encoder_or_skip(caller: &str, codec: VideoCodec, test: &str) -> bool {
+    use std::sync::OnceLock;
+
+    static H264: OnceLock<bool> = OnceLock::new();
+    static H265: OnceLock<bool> = OnceLock::new();
+
+    let cache = match codec {
+        VideoCodec::H264 => &H264,
+        VideoCodec::H265 => &H265,
+        _ => return true,
+    };
+    if *cache.get_or_init(|| open_encoder_probe(codec)) {
+        return true;
+    }
+
+    let require = std::env::var("NEXIR_REQUIRE_NVENC")
+        .map(|v| v != "0" && !v.is_empty())
+        .unwrap_or(false);
+    assert!(
+        !require,
+        "NEXIR_REQUIRE_NVENC is set but no {codec:?} encoder opened on this machine"
+    );
+    eprintln!(
+        "[{caller}] SKIP {test}: {codec:?} requires a hardware encoder (NVENC, AMF or QSV) \
+         and none opened here. Nothing was encoded, so the encoder, the muxer and the \
+         pixels were not exercised."
+    );
+    false
+}
+
+/// The probe behind [`hardware_encoder_or_skip`]: one `VideoEncoder::open`, no frames, no
+/// file. The job is a real preset rather than a struct literal so the probe cannot drift
+/// from an export by carrying a field combination no preset produces.
+fn open_encoder_probe(codec: VideoCodec) -> bool {
+    let mut job = ExportJob::preset_web_h264(
+        // Never written: `open` prepares an encoder context, it is the muxer that touches
+        // the path. It has to be a plausible path because that is what a job carries.
+        std::env::temp_dir().join("nexir-encoder-probe.mp4"),
+        0,
+        // One second of a 90 kHz timeline at 30 fps. The encoder is opened and dropped
+        // without a frame, so only the geometry and the depth decide anything.
+        90_000,
+        640,
+        360,
+        Rational { num: 30, den: 1 },
+        Rational {
+            num: 90_000,
+            den: 1,
+        },
+    );
+    job.video_codec = codec;
+    match crate::export::video_encoder::VideoEncoder::open(&job) {
+        Ok(_encoder) => true,
+        Err(e) => {
+            eprintln!("[tests] {codec:?} encoder probe: {e}");
+            false
+        }
+    }
 }
