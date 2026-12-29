@@ -1,5 +1,6 @@
 pub mod audio_encoder;
 pub mod decode_worker;
+pub mod detached;
 pub mod engine;
 pub mod ffi;
 pub mod job;

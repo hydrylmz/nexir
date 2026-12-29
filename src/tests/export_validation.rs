@@ -3240,4 +3240,96 @@ mod export_validation {
             cases.len()
         );
     }
+
+    /// A worker left running from an earlier cancelled export refuses the next one at `start`,
+    /// before a single frame is rendered: it still owns its encoder session and the abandoned
+    /// `<stem>.incomplete<ext>` container (issue #25).
+    ///
+    /// The detached worker here is a fake one - a real encoder cannot be parked inside a driver
+    /// call on demand - registered in the same process-wide registry the engine consults. The
+    /// test holds `export_lock`, which every test that calls `ExportEngine::start` holds, so the
+    /// few milliseconds a live detached lease is registered cannot refuse an unrelated export.
+    #[test]
+    fn a_detached_worker_refuses_a_new_export_until_it_exits() {
+        use crate::export::detached::{DetachedRegistry, WorkerLease};
+        use crate::export::engine::ExportError;
+
+        init_logging();
+        let _guard = export_lock();
+        let png = scratch("detached_refusal").with_extension("png");
+        let mp4 = scratch("detached_refusal").with_extension("mp4");
+        write_test_pattern(&png);
+        let duration_pts = 30 * (TB.den / FPS.num);
+        let harness = build_harness(&png, duration_pts);
+
+        let staging = mp4.with_file_name("detached_refusal.incomplete.mp4");
+        let lease = WorkerLease::new("video encoder", &staging);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
+        let worker_lease = Arc::clone(&lease);
+        std::thread::Builder::new()
+            .name("detached-refusal-test".into())
+            .spawn(move || {
+                let lease = worker_lease;
+                let _ = release_rx.recv();
+                // Dropped before the signal, so the test cannot observe a refusal that is only
+                // waiting for this thread to unwind.
+                drop(lease);
+                let _ = finished_tx.send(());
+            })
+            .expect("spawn the fake detached worker");
+        // Dispatch registers the lease and drops its own clone, as it does on detach.
+        DetachedRegistry::global().register(&lease);
+        drop(lease);
+
+        let capability = InteropCapability::probe(&harness.device);
+        let job = make_job(mp4.clone(), duration_pts);
+        // `start` is called with a live detached worker in the registry: it must refuse before
+        // it opens an encoder or touches the output, so this cannot block on anything.
+        let error = ExportEngine::new(
+            Arc::clone(&harness.device),
+            job,
+            Arc::clone(&harness.scheduler),
+            Arc::clone(&harness.timeline),
+            Arc::clone(&harness.tracks),
+            Arc::clone(&harness.sources),
+            capability,
+            None,
+            true,
+        )
+        .start(Arc::clone(&harness.shaders), Arc::clone(&harness.compute))
+        .err()
+        .expect("a live detached worker must refuse a new export");
+
+        assert!(
+            matches!(error, ExportError::WorkerDetached(_)),
+            "the refusal must be its own error, got {error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("video encoder") && text.contains("detached_refusal.incomplete.mp4"),
+            "the refusal must name the stuck worker and the file it may hold: {text}"
+        );
+        assert!(
+            text.to_lowercase().contains("restart nexir"),
+            "the refusal must tell the user how to get out of it: {text}"
+        );
+
+        // Once the detached worker returns, the refusal has to clear on its own. Bounded by a
+        // timeout rather than a `join`, so a lease that outlived its worker fails forward.
+        //
+        // The worker drops its own lease clone before signalling: the production worker sends
+        // its completion and only then unwinds, so a detached worker's lease can outlive that
+        // signal by an instant, and asserting after the signal would race the unwinding thread.
+        release_tx.send(()).expect("release the fake worker");
+        finished_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the fake detached worker must exit once it is released");
+        assert!(
+            DetachedRegistry::global().reason().is_none(),
+            "the refusal must end when the detached worker exits"
+        );
+
+        let _ = std::fs::remove_file(&png);
+    }
 }

@@ -2021,8 +2021,9 @@ impl NexirApp {
     fn open_export_settings(&mut self) {
         // Asked before the save dialog, so a second export cannot even choose a
         // target while one is running.
-        if let Some(why) = export_in_progress(self.export_progress.is_some()) {
-            self.refuse_export(why);
+        if let Some(why) = export_refusal(self.export_progress.is_some(), detached_worker_refusal())
+        {
+            self.refuse_export(&why);
             return;
         }
 
@@ -2046,8 +2047,9 @@ impl NexirApp {
 
         // The other guard is not enough on its own: the settings panel can already be
         // open, with a path chosen, by the time a first export is running.
-        if let Some(why) = export_in_progress(self.export_progress.is_some()) {
-            self.refuse_export(why);
+        if let Some(why) = export_refusal(self.export_progress.is_some(), detached_worker_refusal())
+        {
+            self.refuse_export(&why);
             self.export_settings_open = false;
             return;
         }
@@ -2263,7 +2265,10 @@ impl NexirApp {
     /// to hang closing the window; a timeout is logged and the exit continues.
     /// Cancelling is what makes the wait short in the normal case - the renderer
     /// checks the flag every frame and again inside the pause loop, and the encoder
-    /// worker is released by `queue.finish()` whatever the render loop returned.
+    /// worker is released by the queue's stop signal whatever the render loop returned.
+    /// Because the cancel flag is set first, the teardown the dispatch thread runs is the
+    /// bounded one: a worker wedged in a driver call is detached after the grace instead of
+    /// holding the dispatch thread, and the partial stays under the staging name.
     pub fn stop_export_for_exit(&mut self, limit: std::time::Duration) {
         let Some(progress) = self.export_progress.as_mut() else {
             return;
@@ -2573,6 +2578,29 @@ fn export_in_progress(running: bool) -> Option<&'static str> {
     )
 }
 
+/// Why the engine cannot take another export, for reasons this window cannot see.
+///
+/// A worker detached from an earlier cancelled export outlives that export: the dispatch thread
+/// has reported its ending and stopped waiting, but the worker still owns its encoder session
+/// and the abandoned container. So the engine's own state reads idle while a new export would
+/// still collide with it. `ExportEngine::start` refuses on the same registry; asking here first
+/// is what turns it into the refusal dialog instead of an error line after the save dialog.
+fn detached_worker_refusal() -> Option<String> {
+    nexir::export::detached::DetachedRegistry::global().reason()
+}
+
+/// The reason a new export request has to be refused, whichever of the two applies.
+///
+/// The running export is checked first because it is the nearer reason: it clears on its own in
+/// seconds, while a detached worker may need a restart.
+///
+/// It takes both answers as arguments rather than reading them from `self` for the same reason
+/// `guard_frame` and [`export_in_progress`] do: the policy stays testable without a window, a
+/// device, or an export thread.
+fn export_refusal(running: bool, detached: Option<String>) -> Option<String> {
+    export_in_progress(running).map(str::to_owned).or(detached)
+}
+
 /// How a terminal export phase changes the UI.
 #[derive(Debug, PartialEq, Eq)]
 enum ExportTerminal {
@@ -2681,7 +2709,7 @@ fn export_progress_line(
 mod tests {
     use super::{
         ExportPoll, ExportTerminal, classify_export_poll, export_abandoned_message,
-        export_cancelling_message, export_in_progress, export_progress_line,
+        export_cancelling_message, export_in_progress, export_progress_line, export_refusal,
         export_terminal_status,
     };
     use nexir::export::progress::ExportPhase;
@@ -2717,6 +2745,30 @@ mod tests {
             "and what to do about it: {refused}"
         );
         assert_eq!(export_in_progress(false), None);
+    }
+
+    /// A worker detached from an earlier cancelled export is invisible to this window's state:
+    /// no export is running, yet the engine would collide with the worker's encoder session and
+    /// its open container. The refusal has to carry the engine's own sentence, and a running
+    /// export is the one mentioned first when both apply.
+    #[test]
+    fn a_worker_left_running_from_an_earlier_cancel_refuses_a_new_export() {
+        assert_eq!(export_refusal(false, None), None);
+
+        let detached = export_refusal(false, Some("the video encoder never stopped".to_string()))
+            .expect("a detached worker must refuse a new export");
+        assert_eq!(
+            detached, "the video encoder never stopped",
+            "the refusal is the engine's own message, not a rewrite of it"
+        );
+
+        let running_and_detached =
+            export_refusal(true, Some("the video encoder never stopped".to_string()))
+                .expect("a running export refuses too");
+        assert!(
+            running_and_detached.contains("one export at a time"),
+            "the running export is the nearer reason: {running_and_detached}"
+        );
     }
 
     /// The state that matters is the flag, not the words: a phase that clears it lets

@@ -375,6 +375,23 @@ mod tests {
             "the same wait must report success once the thread ends"
         );
         assert!(rx.dispatch_finished());
+
+        // The case a detached worker produces: a thread that is not coming back at all. The
+        // app's exit path calls this same bounded wait, so closing the window must still be
+        // possible; the thread is released before the test ends so nothing outlives it.
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let wedged = std::thread::Builder::new()
+            .name("wedged-dispatch-test".into())
+            .spawn(move || {
+                let _ = release_rx.recv();
+            })
+            .expect("spawn the wedged dispatch stand-in");
+        rx.attach_dispatch(ExportDispatch::new(wedged));
+        assert!(
+            !rx.wait_for_dispatch(Duration::from_millis(60)),
+            "a dispatch thread that never returns must not block the exit"
+        );
+        drop(release_tx);
     }
 
     #[test]
