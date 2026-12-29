@@ -93,7 +93,16 @@ unsafe impl Send for ExternalBuffer {}
 pub struct SharedBuffer {
     /// The wgpu view of the allocation — a normal storage buffer as far as a
     /// compute pass is concerned.
-    pub buffer: wgpu::Buffer,
+    ///
+    /// `Arc` because `wgpu::Buffer` is not `Clone`, and the zero-copy export path
+    /// has two threads that both need this allocation to outlive them: the thread
+    /// writing NV12 into it and the worker handing it to NVENC. D3D12 owns the
+    /// memory (CUDA only imports it), so the clone that matters is the wgpu handle
+    /// — whoever holds the last one releases the resource, and `Drop` below runs
+    /// exactly once, in the same order, on whichever thread that turns out to be.
+    /// See `crate::export::engine`'s NVENC worker for why neither side may assume
+    /// it finishes first.
+    pub buffer: std::sync::Arc<wgpu::Buffer>,
     /// The CUDA view of the same allocation.  Carries its own
     /// `Arc<CudaContext>`, so this struct needs no ordering discipline of its own.
     pub external: ExternalBuffer,
@@ -160,7 +169,7 @@ impl SharedBuffer {
                 };
 
                 Ok(Self {
-                    buffer,
+                    buffer: std::sync::Arc::new(buffer),
                     external,
                     shared_handle,
                 })
