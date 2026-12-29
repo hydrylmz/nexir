@@ -1,22 +1,29 @@
 // src/tests/mod.rs
 //
 // Each file here wraps its tests in a `mod <same name as the file>` block, so
-// clippy's `module_inception` fires seven times (`tests::av_sync::av_sync`, and
-// so on).  That nesting is deliberate: it is what lets a single test be named
+// clippy's `module_inception` fires once per file in this directory (every one of
+// them: the inner module is named after its file by convention).  That nesting is
+// deliberate: it is what lets a single test be named
 // unambiguously on the command line, e.g.
 //
 //     cargo test -p nexir --lib tests::export_validation::export_validation::nvenc_export_matches_pattern
 //
 // Renaming the inner modules to satisfy the lint would change every test path
 // for no benefit, so it is allowed for this module tree only.
+//
+// Every file in this directory has to be declared below or it does not compile, and
+// `export_integration` was missing from this list for as long as it existed - its
+// tests never ran, and the file had rotted to a compile error. If you add a file
+// here, add the line, and run `cargo test -p nexir --lib` once without a filter: a
+// module that is absent fails nothing.
 #![allow(clippy::module_inception)]
 
-pub mod render_integration;
 // pub mod delta_e_tests;
 // pub mod lut_tests;
 pub mod abgr10_repack;
 pub mod av_sync;
 pub mod colour_plumbing;
+pub mod export_integration;
 pub mod export_validation;
 /// P2.3 — the fused colour-correction/LUT/chroma-key pass against the three nodes it
 /// replaces. Needs a GPU and nothing else: no CUDA, no NVENC, no files.
@@ -27,6 +34,7 @@ pub mod media_compat;
 pub mod nv12_encode;
 pub mod playback_smoke;
 pub mod project_persistence;
+pub mod render_integration;
 pub mod shared_buffer;
 pub mod yuv_upload;
 
