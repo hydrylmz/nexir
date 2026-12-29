@@ -1499,7 +1499,8 @@ impl EncodeInterop {
     ///
     /// The NV12 buffer for `slot` must already have been written by
     /// `Nv12EncodeNode` at [`Self::pitch`] and its GPU submission must have
-    /// completed (the caller does `poll(WaitForSubmissionIndex)` first), and the
+    /// completed (the caller waits for that submission's completion callback first,
+    /// `crate::export::gpu_wait`), and the
     /// slot must have been freed with [`Self::reclaim_slot`] before that GPU work
     /// was recorded.
     ///

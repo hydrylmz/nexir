@@ -50,9 +50,11 @@
 // torn frame with the pool reporting ordinary hits, exactly like gotchas 14, 16 and
 // 18. So [`InteropDecodeTargets::mark_submitted`] stamps each target with the
 // submission that last read it, and [`InteropDecodeTargets::decode_into_target`]
-// waits for that submission before issuing the copy — the same
-// `WaitForSubmissionIndex` guard `ExportRenderer` uses before handing a slot to
-// NVENC, and for the same reason. **A caller that renders from these planes and
+// waits for that submission before issuing the copy — the same guard
+// `ExportRenderer` applied before handing a slot to NVENC, and for the same reason.
+// That site now waits on the submission's completion callback instead
+// (`src/export/gpu_wait.rs`); this one still waits on the index, and is named there as
+// remaining scope. **A caller that renders from these planes and
 // never calls `mark_submitted` gets the torn frame**, which is why the two live
 // callers do it one line after their `submit`.
 //

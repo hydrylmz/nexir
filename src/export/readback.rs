@@ -1,3 +1,4 @@
+use crate::export::gpu_wait::{self, GPU_WAIT};
 use crate::render::device::GpuDevice;
 
 /// Two ping-pong staging buffers for GPU→CPU frame readback.
@@ -93,35 +94,21 @@ impl FrameReadback {
         );
     }
 
-    /// Map the readback buffer for slot `slot` and block until the GPU copy
-    /// identified by `sid` completes.  Using `WaitForSubmissionIndex` rather
-    /// than the blanket `Maintain::Wait` means we only stall on the specific
-    /// command buffer that wrote into this slot, not on any later renders.
+    /// Map the read buffer for `slot` and wait, with a bound, for the copy that wrote
+    /// it.
+    ///
+    /// The wait ends when this buffer's map callback fires — `wgpu`'s own statement that
+    /// no submission still using it is in flight — or when
+    /// [`GPU_WAIT`] elapses. On any error the slot is
+    /// left as it is and the caller fails the export, rather than reading bytes of
+    /// unknown provenance. See `src/export/gpu_wait.rs` for both halves.
     pub fn map_read<'a>(
         &'a self,
         slot: usize,
         device: &GpuDevice,
-        sid: wgpu::SubmissionIndex,
     ) -> Result<wgpu::BufferView<'a>, String> {
         let slice = self.buffers[slot].slice(..);
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |v| {
-            if tx.send(v).is_err() {
-                log::warn!("[readback] map_async channel closed before result was delivered");
-            }
-        });
-
-        // Only wait for the specific submission that wrote this buffer, not all
-        // pending work (which would include the *next* frame's render commands).
-        device
-            .device
-            .poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
-
-        if rx.recv().map_err(|e| e.to_string())?.is_err() {
-            return Err("Failed to map buffer".to_string());
-        }
-
+        gpu_wait::map_slice_and_wait(device, &slice, GPU_WAIT).map_err(|e| e.to_string())?;
         Ok(slice.get_mapped_range())
     }
 
@@ -152,29 +139,13 @@ impl FrameReadback {
     /// This eliminates 2 of the 3 full-frame copies that the old path performed:
     ///   OLD: map → to_vec() [COPY 1] → strip_padding [COPY 2] → to_owned() [COPY 3]
     ///   NEW: map → strip directly from view [COPY 1] → to_vec() [COPY 2 — unavoidable for queue ownership]
-    pub fn map_strip_unmap(
-        &mut self,
-        slot: usize,
-        device: &GpuDevice,
-        sid: wgpu::SubmissionIndex,
-    ) -> Result<Vec<u8>, String> {
+    pub fn map_strip_unmap(&mut self, slot: usize, device: &GpuDevice) -> Result<Vec<u8>, String> {
         let raw_bpr = (self.width * 8) as usize;
         let pad_bpr = self.bytes_per_row as usize;
 
-        // Map the readback buffer.
+        // Bounded map: see src/export/gpu_wait.rs.
         let slice = self.buffers[slot].slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |v| {
-            if tx.send(v).is_err() {
-                log::warn!("[readback] map_strip_unmap channel closed before result was delivered");
-            }
-        });
-        device
-            .device
-            .poll(wgpu::Maintain::WaitForSubmissionIndex(sid));
-        if rx.recv().map_err(|e| e.to_string())?.is_err() {
-            return Err("Failed to map buffer".to_string());
-        }
+        gpu_wait::map_slice_and_wait(device, &slice, GPU_WAIT).map_err(|e| e.to_string())?;
         let view = slice.get_mapped_range();
 
         // Strip padding directly from the mapped GPU buffer into strip_buf.

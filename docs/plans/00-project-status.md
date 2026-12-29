@@ -2584,3 +2584,202 @@ exclusions are per-test facts rather than filters in a workflow file. Does not c
 unbounded `poll(WaitForSubmissionIndex)` wait in `src/export/renderer.rs`, and the unbounded
 muxer lock in `src/export/engine.rs`. Those are the next two items, and neither is fixed by
 anything in this PR.
+
+## Checkpoint - 2026-12-29 (the export's GPU waits are bounded, and they no longer report a frame as finished when it is not)
+
+Branch `fix/bounded-gpu-wait`, off `main` at `8cde2fa`. Not merged: the owner's manual export
+runs are listed at the end and this file does not pre-empt them.
+
+### What the code actually did
+
+Four places waited on the GPU in the export, all with
+`Device::poll(Maintain::WaitForSubmissionIndex)`: the two frame-readback entries in
+`src/export/readback.rs` (`map_read`, `map_strip_unmap`, the software-encoder path), and the
+two hand-off points in `src/export/renderer.rs` where a finished texture is passed to NVENC.
+`readback.rs` additionally parked on `Receiver::recv()` with no timeout behind that poll.
+
+The wait was not merely unbounded. It lied, and the lie came out as success:
+
+- `wgpu-core-0.19.4/src/device/resource.rs:331-338` calls `Device::wait(fence, index,
+  CLEANUP_WAIT_MS)` — 5 000 ms, `device/mod.rs:36` — **discards the `bool` it returns**, and
+  then sets `last_done_index = index_to_wait_for` regardless. On dx12 (`wgpu-hal-0.19.5/
+  src/dx12/device.rs:1557-1638`) that `bool` is `Ok(false)` on `WAIT_TIMEOUT`.
+- So after 5 s the submission counted as complete. `triage_mapped` released the buffer, the
+  `map_async` callback fired `Ok`, and `map_strip_unmap` handed the encoder the contents of a
+  staging buffer the GPU was still writing. At the NVENC sites the same lie handed the
+  encoder a texture mid-write.
+- Neither case was an error path. A GPU that fell more than 5 s behind produced a video with
+  a torn frame in it and an export that reported success. The `recv()` behind the poll was
+  the genuinely unbounded part: `Device::poll` errors do not return to the caller in 0.19
+  (`wgpu-0.19.4/src/backend/wgpu_core.rs:1420` routes them to `handle_error_fatal`), so a
+  poll that died left the thread waiting on a channel whose producer had already run.
+
+### The mechanism now
+
+`src/export/gpu_wait.rs` holds one loop and two signals. `bounded_wait` drives a
+non-blocking `Maintain::Poll`, checks the channel, compares against its own deadline, and
+pauses 250 µs. The signal is the callback `wgpu` was always going to call:
+
+- a buffer's `map_async` callback for a readback — per buffer rather than per submission;
+- `Queue::on_submitted_work_done` for a submission, registered immediately after `submit` and
+  carried in `inflight` in place of the `SubmissionIndex`.
+
+That second one is the part worth writing down. `wgpu-core-0.19.4/src/device/life.rs:407-411`
+attaches the closure to the newest live submission, and `triage_submissions` (`life.rs:346-373`)
+fires it only when that submission retires, decided from the value handed in — which under
+`Maintain::Poll` is `get_fence_value`, a read, not a wait. `device_poll` runs the collected
+closures before returning (`device/global.rs:2118`), so the loop's own poll is enough to
+deliver them.
+
+The blocking wait could not be kept as a fast path in front of the callback. Calling
+`poll(WaitForSubmissionIndex)` is what corrupts `last_done_index`, and through `triage_mapped`
+that is exactly how a false `Ok` reaches the map callback: a hybrid would have kept the bug it
+was meant to detect. So no blocking poll call remains in `src/export/` — `git grep -n
+"Maintain::Wait" -- src/export` returns two lines, both of them prose: a comment in
+`renderer.rs` describing what was removed, and a doc line in `gpu_wait.rs`.
+
+Failure text is preserved on purpose. `RenderError::GpuTimeout` became `GpuTimeout(String)`
+carrying the reason, because `engine.rs:587` formats the render error with `{:?}` and
+`describe_failure` classifies it with `is_device_lost_text`; a recorded device loss seen during
+a wait therefore still reaches the user as "the driver reset it" rather than as a mystery
+failure, and a wait that ran out still does not.
+
+`GPU_WAIT` is 30 s. A healthy frame through the export's GPU path is about 15 ms — 66.9 FPS
+at 4K30 under `bench --export`, the reading already cited in `src/export/readback.rs` — and the
+readback itself measured 1.4 ms (1080p) and 5.3 ms (4K) here, so the bound is 2 000× the frame,
+5 600× the readback, and 6× the timeout it replaces: a slow-but-healthy frame is not what fails
+an export here.
+
+### Measured
+
+RTX 3050, driver 32.0.16.1088, `C:/ffmpeg` LGPL build.
+
+**NVENC export throughput, `examples/nvenc_export_probe.exe`** (empty timeline, so a pipeline
+overlap measurement; one export per process, base and candidate alternating in the same loop,
+as that example's own header requires). Both binaries built from the committed tree, run against
+each other on this machine:
+
+| Canvas | Frames | main (`WaitForSubmissionIndex`) | branch (bounded work token) | Δ |
+| --- | --- | --- | --- | --- |
+| 1920×1080 | 600 | 460.0 fps (457.2–460.6), n=5 | 459.2 fps (454.9–461.7), n=5 | −0.2% |
+| 3840×2160 | 240 | 121.2 fps (120.9–121.4), n=5 | 121.4 fps (119.8–121.7), n=5 | +0.2% |
+
+An earlier draft of the branch, at 2 ms pacing, had also measured parity: +0.13% at 1080p
+(n=7) and +0.2% at 4K (n=5), and a re-run of that draft at 4K came back at exactly 0.0%. The
+spread between two runs of the *same* binary is of the same size as every difference in these
+tables, so what they show is parity and not the sign of any of them. That is enough to keep the
+token hand-off, which was never claimed to be faster; it is there because the submission index
+could not be trusted.
+
+**What the pacing costs, measured rather than argued.** The first draft paused 2 ms between
+polls. A throwaway harness (built, run, deleted; not committed) timed the bounded wait against
+the old `poll(WaitForSubmissionIndex)` + `recv()` on the same device, same copies, same process,
+300 rounds each, alternating which style went first so that neither owned the round's first
+wait:
+
+| Canvas | old poll + recv | bounded at 2 ms | bounded at 250 µs (final) |
+| --- | --- | --- | --- |
+| 1920×1080 | 1.37 ms mean / 1.31 median | 2.36 / 2.39 (**+1.00 ms**) | 1.65 / 1.58 (**+0.28 ms**) |
+| 3840×2160 | 5.32 ms mean / 5.36 median | 7.04 / 7.19 (**+1.70 ms**) | 5.63 / 5.68 (**+0.31 ms**) |
+
+A pause is also the granularity at which a finished frame is noticed, so 2 ms was a real cost:
+a third of a 4K readback, spent waiting to be told it had ended. That is why the constant is
+250 µs and why its doc comment carries these numbers. At 1080p the final figure is +20% on a
+1.4 ms wait, in an export that spends 15 ms a frame, on the encoder path that does not use
+readback at all.
+
+**Tests.** 12 new: 6 beside the code in `src/export/gpu_wait.rs`, and 6 in `src/tests/gpu_wait.rs`
+— 5 of those against a real device, the sixth being the one that only records what the other
+five cannot show. `cargo test --workspace --locked`: **570 passed / 0 failed** (lib 521, `ui` 41,
+bench 4, `handler_as_hal_probe` 1, `audio_dsp_bench` 3), zero ignored, and no encoder-guard `SKIP`
+report at all — this machine has NVENC, so nothing was skipped. The only occurrence of "skip" in
+the log is the test name `which_widths_can_skip_the_repack`. `cargo fmt --all -- --check` exit 0
+under rustfmt 1.9.0 and 1.12.0; `cargo clippy --workspace --all-targets -- -D warnings` exit 0
+under clippy 0.1.98 and 0.1.101.
+
+**The tests were shown to bite, by mutation.** Each mutant was applied, run, and reverted, with
+the restored file's hash compared against the pre-mutation snapshot. The only edits to
+`gpu_wait.rs` after these runs were the pacing constant and doc text, neither of which changes
+what a mutant breaks:
+
+- `bounded_wait` reporting a timeout unconditionally: 8 of the 12 fail.
+- the deadline comparison removed: `a_wait_that_never_gets_a_result_stops_at_its_limit` does
+  not return; killed after 60 s. A test that would have passed nothing.
+- the drive step removed, so the device is never polled: the negative control and both device
+  waits each return at the bound — 30.03 s, 30.50 s, 30.52 s in the log. This is the proof
+  that the poll, and not the bound, is what delivers a healthy frame: with no poll a real GPU's
+  completed work is never noticed at all.
+
+The mutation runs initially disagreed with themselves — a "pristine" re-run failed after a
+revert — because `Copy-Item` preserves the snapshot's older mtime and cargo reused the mutated
+binary. Touching the restored file fixed the harness, and every number above is from a run
+whose source was verified afterwards.
+
+### Reasoned, not measured
+
+- **No wedged GPU has ever been produced here**, so "an export that cannot get its frame now
+  fails instead of shipping a torn one" rests on the `wgpu-core` source above and on the drive
+  mutation, not on an observed wedge. The 30 s bound has therefore never fired in anger.
+- **A callback firing early cannot be observed by a test**, and `src/tests/gpu_wait.rs` says so
+  in its own `what_these_tests_cannot_show_is_on_the_record`: every instrument that reads the
+  result of a submission has to wait for it. The early-false-`Ok` this change removes came from
+  a >5 s operation, which no test here runs.
+- **TDR interaction.** Windows resets a wedged GPU after roughly 2 s, so a real hang usually
+  arrives as a device loss or a `handle_error_fatal` panic — paths this change leaves alone —
+  rather than as our bound. The bound is for a fence that neither signals nor resets.
+- **`GPU_WAIT = 30 s` is a policy choice**, not a measurement. Its anchors are in its doc
+  comment; nothing here proves 30 s is the right number, only that it is far above a healthy
+  frame and above the value being replaced.
+
+### Found and not changed
+
+- `ui/src/app.rs:796,801,2533,2537` — the eyedropper and chroma-key colour picks call
+  `poll(Maintain::Wait)` on the same `GpuDevice` the export runs on (`ui/src/app.rs:2165` passes
+  `Arc::clone(&self.device)` to `ExportEngine::new`). This matters more than it looks.
+  `Device::maintain` (`wgpu-core-0.19.4/src/device/resource.rs:322-338`) applies the same
+  `CLEANUP_WAIT_MS`-and-discard-the-`bool` behaviour to `Maintain::Wait` as it did to
+  `WaitForSubmissionIndex`, and `Maintain::Wait` waits for *everything*: a colour pick that
+  times out retires every submission on the device, including the export's, and fires this
+  branch's callbacks with a completion the GPU never produced. So the branch makes the
+  export's own waits honest and bounded; it does not make the device honest, and a ≥5 s GPU
+  stall plus a colour pick is still a route to a false `Ok`. Not fixed here because a colour
+  pick has no file to corrupt, and because making one able to fail is a UI behaviour change of
+  its own. Named in `src/export/gpu_wait.rs` and asked about as manual check 5 below.
+- `src/io/interop_decode.rs:761` waits with `WaitForSubmissionIndex` on the import decode path.
+  Same mechanism, different thread and different hot loop; changing it needs an import
+  throughput measurement of its own. Its comment now says the export site moved and this one
+  did not.
+- `src/render/gpu_timer.rs:347,406` (profiling) and the eleven sites in `src/bin/bench.rs`,
+  where the blocking poll is the thing being measured, not a correctness hazard.
+- The `WaitForSubmissionIndex` uses in `src/tests/*` are tests reading their own results.
+
+### Manual checks asked of the owner
+
+Nothing here was run through the UI, and none of it is a substitute for the two exports:
+
+1. A normal 4K and a 1080p NVENC export from the Export window, with the log open: expect no
+   `never completed` line, and the same output file as before the change.
+2. Cancel mid-export, twice: once at the start and once while the GPU is behind (a long
+   timeline, several effects). Cancellation was previously unreachable for up to 5 s inside the
+   hand-off wait; it should now feel immediate and still report `Cancelled`, naming the staged
+   `.incomplete` file.
+3. A forced driver reset during an export (the TDR trick used for the 2026-12-26/27 checkpoints)
+   and a look at the failure text: it should still read as a lost device, which is what
+   `a_loss_still_reads_as_a_loss_after_the_engine_wraps_it` pins in code but cannot show on
+   hardware.
+4. A software-encoder export, i.e. a job whose encoder is not NVENC, so `ExportBackend::Cpu`
+   and the readback path run for real. No automated figure exists for that path's end-to-end
+   throughput on this machine — the probe table above is the NVENC path, and the pacing table is
+   the wait in isolation.
+5. The colour pick on the shared device, because of the limit described above: start a long
+   export, then use the eyedropper in the Inspector a handful of times, and pick a chroma-key
+   colour. Nothing should change about the export, and the picks should still return the right
+   colour. If an export ever reports a strange frame around a colour pick, that is the
+   `Maintain::Wait` in `ui/src/app.rs`, not this change.
+
+### What this closes and what it does not
+
+Closes the first of the two items the 2026-12-29 PR #34 checkpoint named as unfixed: "the
+unbounded `poll(WaitForSubmissionIndex)` wait in `src/export/renderer.rs`", including its two
+readback siblings. Does not close: the unbounded muxer lock and write in
+`src/export/engine.rs`, which is the next item, and the import-path wait named above.
