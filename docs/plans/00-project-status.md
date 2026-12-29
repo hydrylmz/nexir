@@ -2300,3 +2300,64 @@ a **wedged GPU** (the render thread's unbounded `poll(WaitForSubmissionIndex)`),
 muxer lock, and the 5 ms `push` retry interval. A genuinely hung driver has still never been
 reproduced, so the detach behaviour on the NVENC path is still an ownership argument rather than an
 observation.
+
+## Checkpoint - 2026-12-29 (the profiling timing flake: wall time is injected, not slept)
+
+`profiling::tests::a_consistent_latency_series_is_not_flagged` had been failing in the full parallel
+suite on every machine tried, including in the two entries above, where it is recorded as
+environmental and left alone. It is fixed, by removing the thing it depended on rather than by
+loosening anything.
+
+**The cause, stated exactly.** The report's own self-check compares mean latency with throughput and
+warns above a 10 % disagreement. The fixture needed those two numbers to *agree*, and the only way it
+had to produce wall time was `sleep(10 ms)` twenty times. Windows' default timer resolution is 15.6 ms
+and a parallel suite makes the overshoot worse, so the run took ~230 ms rather than ~200 ms:
+throughput 88.0 FPS against a latency-implied 100.0 FPS, 12 % apart, flagged, assertion failed. The
+test was not measuring the report at all; it was measuring sleep granularity, which is why it failed
+identically on `d27ca95` and on this branch and passed 5/5 in isolation, where nothing else was
+contending for the timer.
+
+**The fix.** `ProfileReport`'s only self-generated quantity was the run's wall time — stage durations,
+GPU spans and the latency intervals are all `Duration`s the caller already passes in — so
+`ProfilingSessionInner::report(wall_time)` is now the computation, `generate_report()` calls it with
+`start_time.elapsed()` exactly as before, and a private `#[cfg(test)] generate_report_at(wall_time)`
+calls it with a supplied value. Four tests stopped sleeping:
+
+| Test | Was | Now |
+|---|---|---|
+| `reported_fps_is_throughput_not_the_inverse_of_cpu_work` | `sleep(120ms)`, band `100 < fps < 600` | 120 ms supplied, `fps == 500.0` and `cpu_bound_fps == 1000.0` |
+| `realtime_factor_is_measured_against_wall_time` | `sleep(500ms)`, band `1.0 < x < 4.0` | 500 ms supplied, `realtime_factor == 2.0` |
+| `a_latency_series_that_disagrees_with_throughput_is_flagged` | `sleep(200ms)`, ratio `> 1.5` | 200 ms supplied, 1000 FPS implied vs 200 FPS measured |
+| `a_consistent_latency_series_is_not_flagged` | 20 × `sleep(10ms)` | 200 ms supplied, both series exactly 100 FPS |
+
+Removing the timing turned three of them from bands into exact equalities, which is the part worth
+the change: a band exists only because the fixture could not say what number it expected.
+
+**`#[cfg(test)]` and not a `Clock` trait, on purpose.** A trait with a system and a fixed
+implementation was the other option and is the wrong size here: `Instant` cannot be fabricated, so it
+would have meant re-plumbing `start_time`, `StageTimer` and every `Instant::now()` in the file to make
+a quantity that was never the problem go away. The seam is one private function, invisible outside the
+module, and `generate_report` has no path to it.
+
+**Measured.** `cargo test -p nexir --lib` three consecutive times in the full parallel suite: **500
+passed / 0 failed each time** — the run that previously failed 2/2. Full workspace suite **549 passed /
+0 failed** (500 lib + 3 + 4 + 1 + 41), the first clean full-suite run on this machine; `cargo
+fmt --check` clean; `cargo clippy --workspace --all-targets` unchanged at 19 lib / 41 lib-test
+warnings, none of them new. Four mutations, each caught by the test that owns the behaviour:
+warning tolerance 0.1 → 100 caught by the disagreeing-series test; throughput computed from the CPU sum
+(the original bug) caught by three tests including the consistent-series one; `generate_report`
+returning a fabricated 50 ms caught by the new control test; `realtime_factor` dropping its
+`/ target_fps` caught by the realtime test.
+
+**The control that keeps the seam honest.** `generate_report_reads_the_real_clock_and_supplying_one_does
+_not_stick` — a test that *can* name the wall time is also a test that could assert anything, so this
+one asserts the real report sees a clock advancing between two calls, that the reported time covers
+time the session was actually alive, and that `generate_report_at` is an argument rather than a
+mutation of session state. Its bound is taken by spinning, not sleeping, so it does not reintroduce the
+dependency it removes. The threshold in the report's self-check is untouched at 10 %, and the
+disagreeing-series test is the negative control proving the warning still fires; that pair is the
+reason this is a fix and not a suppression.
+
+**Still recorded elsewhere and now stale.** `.github/workflows/ci.yml`'s long comment counts this test
+among the 16 reasons it refuses to run the full suite. That claim is out of date; the comment is
+rewritten by the CI change rather than patched twice here.

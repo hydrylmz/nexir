@@ -1056,10 +1056,51 @@ pub fn format_frame_dump(frames: &[FrameProfile], worst: usize) -> String {
 
 impl ProfilingSession {
     /// Compute summary report over all accumulated frame profiles.
+    ///
+    /// The wall time is read here, off the clock the run actually happened against.
+    /// [`Self::generate_report_at`] is the same computation with that one quantity
+    /// supplied, and is what this module's tests use — its comment says why only this
+    /// quantity needed a seam.
     pub fn generate_report(&self) -> ProfileReport {
         let inner = self.inner.lock().unwrap();
-        let frame_count = inner.frames.len();
         let wall_time = inner.start_time.elapsed();
+        inner.report(wall_time)
+    }
+
+    /// [`Self::generate_report`] with the run's wall time supplied instead of read from
+    /// the clock.
+    ///
+    /// Every other number in a [`ProfileReport`] comes from data the caller pushed: stage
+    /// durations, GPU spans and the frame-latency intervals are all explicit `Duration`s
+    /// handed to `FrameProfile::record_*`. Wall time was the one quantity this module
+    /// manufactured for itself, and therefore the one a test could only obtain with
+    /// `thread::sleep`. That is how `a_consistent_latency_series_is_not_flagged` became a
+    /// flake: it slept 10 ms twenty times so that measured throughput would agree with a
+    /// 10 ms latency series, while the report's own self-check tolerates only a 10 %
+    /// disagreement — so on a host whose timer tick is coarser than the requested sleep
+    /// (Windows' default is 15.6 ms, and far worse under a parallel test suite) the run
+    /// took ~230 ms instead of ~200 ms and flagged a fixture that was internally
+    /// consistent. The assertion had become a measurement of sleep granularity.
+    ///
+    /// This is not a fault hook and not a knob: it changes nothing about what the report
+    /// computes, only which `Duration` it is computed from, and `generate_report` reads the
+    /// clock exactly as before. `#[cfg(test)]` for that reason — the production path has no
+    /// use for a supplied clock, and an unused private method would be a `dead_code` warning
+    /// in every normal build. The computation it shares with `generate_report` is one
+    /// function (`ProfilingSessionInner::report`), so the seam cannot drift from the real
+    /// path: a change to how a report is computed applies to both, and
+    /// `generate_report_reads_the_real_clock` pins that the real path still reads a clock.
+    #[cfg(test)]
+    fn generate_report_at(&self, wall_time: Duration) -> ProfileReport {
+        let inner = self.inner.lock().unwrap();
+        inner.report(wall_time)
+    }
+}
+
+impl ProfilingSessionInner {
+    /// The report proper: the frames recorded so far, measured across `wall_time`.
+    fn report(&self, wall_time: Duration) -> ProfileReport {
+        let frame_count = self.frames.len();
 
         if frame_count == 0 {
             return ProfileReport {
@@ -1071,19 +1112,16 @@ impl ProfilingSession {
         }
 
         // Collect total frame times
-        let mut total_times_ms: Vec<f64> = inner.frames.iter().map(|f| f.total_time_ms()).collect();
+        let mut total_times_ms: Vec<f64> = self.frames.iter().map(|f| f.total_time_ms()).collect();
         let total_frame_stats = compute_distribution_stats(&mut total_times_ms);
 
-        let sum_total_ms: f64 = inner.frames.iter().map(|f| f.total_time_ms()).sum();
+        let sum_total_ms: f64 = self.frames.iter().map(|f| f.total_time_ms()).sum();
 
         // Collect per-stage statistics
         let mut stage_stats = BTreeMap::new();
         for &stage in PipelineStage::all() {
-            let mut stage_durations: Vec<f64> = inner
-                .frames
-                .iter()
-                .map(|f| f.stage_time_ms(stage))
-                .collect();
+            let mut stage_durations: Vec<f64> =
+                self.frames.iter().map(|f| f.stage_time_ms(stage)).collect();
             let mut stats = compute_distribution_stats(&mut stage_durations);
             if sum_total_ms > 0.0 {
                 stats.percentage_of_total = (stats.total_ms / sum_total_ms) * 100.0;
@@ -1093,7 +1131,7 @@ impl ProfilingSession {
             // reading for this stage. Defaulting a missing frame to 0.0 the way
             // the CPU series does would drag the average toward zero and report
             // a fast GPU where there was simply no measurement.
-            let mut gpu_samples: Vec<f64> = inner
+            let mut gpu_samples: Vec<f64> = self
                 .frames
                 .iter()
                 .filter_map(|f| f.gpu_time_ms(stage))
@@ -1141,7 +1179,7 @@ impl ProfilingSession {
         // Realtime multiplier against throughput, for the same reason: "we export
         // 4x faster than realtime" is a claim about elapsed time.
         let realtime_factor = if wall_time.as_secs_f64() > 0.0 {
-            (frame_count as f64 / inner.target_fps) / wall_time.as_secs_f64()
+            (frame_count as f64 / self.target_fps) / wall_time.as_secs_f64()
         } else {
             0.0
         };
@@ -1155,7 +1193,7 @@ impl ProfilingSession {
         // `ProfileReport::pipeline_fill_ms`. Sorting happens inside
         // `compute_distribution_stats`, on copies.
         let ordered_latencies: Vec<f64> =
-            inner.frames.iter().filter_map(|f| f.latency_ms()).collect();
+            self.frames.iter().filter_map(|f| f.latency_ms()).collect();
         let mut latency_samples = ordered_latencies.clone();
         let frame_latency_stats = if latency_samples.is_empty() {
             None
@@ -1218,7 +1256,7 @@ impl ProfilingSession {
             pipeline_fill_ms,
             steady_latency_stats,
             latency_alternation,
-            system_metrics: inner.system_metrics,
+            system_metrics: self.system_metrics,
         }
     }
 }
@@ -1480,37 +1518,41 @@ mod tests {
     #[test]
     fn reported_fps_is_throughput_not_the_inverse_of_cpu_work() {
         let session = ProfilingSession::new(60.0);
-        // 60 frames, each costing the CPU 1 ms — but the loop below takes real
-        // time, so wall-clock throughput is far below 1000 FPS.
+        // 60 frames, each costing the CPU 1 ms, in a run that took 120 ms.
         for i in 0..60 {
             let mut fp = FrameProfile::new(i, 0);
             fp.record_stage(PipelineStage::Upload, Duration::from_millis(1));
             session.push_frame(fp);
         }
-        std::thread::sleep(Duration::from_millis(120));
 
-        let report = session.generate_report();
+        let report = session.generate_report_at(Duration::from_millis(120));
 
-        // 60 frames in >= 120 ms is <= 500 FPS. The CPU-sum formula would say 1000.
-        assert!(
-            report.average_fps < 600.0,
-            "average_fps must be frames/wall-time; got {:.1}, which is the inverse of \
-             the 1 ms CPU sum rather than a throughput",
-            report.average_fps
+        // 60 frames in 120 ms is 500 FPS, exactly. The CPU-sum formula would say 1000,
+        // and that is the whole assertion: no frame arrives twice as fast because the CPU
+        // finished its share early. The two loose bounds this test used to carry
+        // (`< 600`, `> 100`) existed because the wall time was whatever a 120 ms sleep
+        // happened to take; with the time supplied, a band would only hide drift, so the
+        // number is asserted instead.
+        assert_eq!(
+            report.total_wall_time,
+            Duration::from_millis(120),
+            "the report must carry the wall time it was measured across"
         );
         assert!(
-            report.average_fps > 100.0,
-            "sanity: 60 frames in ~0.12 s is a few hundred FPS, got {:.1}",
+            (report.average_fps - 500.0).abs() < 0.001,
+            "60 frames over 120 ms is 500 FPS; got {:.3}, which is the inverse of the 1 ms \
+             CPU sum rather than a throughput",
             report.average_fps
         );
 
-        // The CPU ceiling is still available, and is much higher.
+        // The CPU ceiling is still there, and is exactly twice the throughput here
+        // (1000 / 1 ms), so the two are distinguishable rather than merely different.
         assert!(
-            report.cpu_bound_fps > report.average_fps * 1.5,
-            "the CPU ceiling ({:.1}) should far exceed throughput ({:.1}) here",
-            report.cpu_bound_fps,
-            report.average_fps
+            (report.cpu_bound_fps - 1000.0).abs() < 0.001,
+            "the CPU-bound ceiling is 1000 / mean(CPU sum); got {:.3}",
+            report.cpu_bound_fps
         );
+        assert!(report.cpu_bound_fps > report.average_fps * 1.5);
 
         // And the table must say which is which, so no reader mistakes the ceiling
         // for the result.
@@ -1536,15 +1578,21 @@ mod tests {
             fp.record_stage(PipelineStage::Upload, Duration::from_micros(100));
             session.push_frame(fp);
         }
-        std::thread::sleep(Duration::from_millis(500));
 
-        let report = session.generate_report();
-        // 60 frames at a 60 FPS target is 1.0 s of content, produced in ~0.5 s,
-        // so roughly 2x realtime — NOT the 10x the 0.1 ms CPU sum would imply.
+        // 60 frames at a 60 FPS target is 1.0 s of content, produced in 500 ms: exactly
+        // 2x realtime, NOT the 10x the 0.1 ms CPU sum would imply. A 500 ms sleep made
+        // this a range (1.0x-4.0x) because the sleep overslept by a timer tick; with the
+        // time supplied the range is pointless, and so is the target_fps divisor being
+        // wrong by a factor.
+        let report = session.generate_report_at(Duration::from_millis(500));
         assert!(
-            report.realtime_factor > 1.0 && report.realtime_factor < 4.0,
-            "expected ~2x realtime from 1 s of content in ~0.5 s, got {:.2}x",
+            (report.realtime_factor - 2.0).abs() < 0.001,
+            "1 s of content in 500 ms is 2x realtime; got {:.4}x",
             report.realtime_factor
+        );
+        assert!(
+            report.realtime_factor < 4.0,
+            "the CPU sum (0.1 ms/frame) would imply ~10x; the report must not"
         );
     }
 
@@ -1651,19 +1699,28 @@ mod tests {
         for i in 0..40 {
             let mut fp = FrameProfile::new(i, 0);
             fp.record_stage(PipelineStage::Upload, Duration::from_micros(100));
-            // 1 ms apart, i.e. 1000 FPS — nowhere near what the sleep below allows.
+            // 1 ms apart, i.e. a latency series that says 1000 FPS.
             fp.record_latency(Duration::from_millis(1));
             session.push_frame(fp);
         }
-        std::thread::sleep(Duration::from_millis(200));
 
-        let report = session.generate_report();
+        // ... on a run that took 200 ms, i.e. 200 FPS. Five times the disagreement, on a
+        // self-check that fires at 10 %, so this fixture is nowhere near the boundary and
+        // cannot be made to pass or fail by the host's timer. It is the control for the
+        // test below: same report, same code path, opposite verdict, and the only
+        // difference is whether the two series agree.
+        let report = session.generate_report_at(Duration::from_millis(200));
         let implied = report.latency_implied_fps().expect("latency was recorded");
         assert!(
-            implied > report.average_fps * 1.5,
-            "fixture is wrong: implied {implied:.1} should far exceed throughput {:.1}",
+            (implied - 1000.0).abs() < 0.001,
+            "a 1 ms latency series implies 1000 FPS, got {implied:.3}"
+        );
+        assert!(
+            (report.average_fps - 200.0).abs() < 0.001,
+            "40 frames over 200 ms is 200 FPS, got {:.3}",
             report.average_fps
         );
+        assert!(implied > report.average_fps * 1.5);
         let table = report.format_table();
         assert!(
             table.contains("WARNING") && table.contains("latency series"),
@@ -1672,26 +1729,99 @@ mod tests {
     }
 
     /// ...and a consistent one must NOT be flagged, or the warning is noise.
+    ///
+    /// The flake this replaced. The fixture slept 10 ms between each of its 20 frames to
+    /// make measured throughput agree with its 10 ms latency series, and the self-check
+    /// fires above a 10 % disagreement — so a host that slept longer than asked (Windows'
+    /// default timer resolution is 15.6 ms, and a parallel suite makes it worse) measured
+    /// 20 frames in ~230 ms: 88 FPS against an implied 100 FPS, flagged, and the test
+    /// failed with a message reporting two numbers that had nothing to do with the code
+    /// under test. It was not a test of the report; it was a measurement of sleep
+    /// granularity, and it failed on `main` too, in the full suite, on any loaded machine.
+    ///
+    /// Supplying the wall time makes the agreement the fixture intended exact: 20 frames
+    /// at 10 ms apart over 200 ms is 100 FPS on both sides of the comparison, to within
+    /// floating point. No sleep, no timing allowance, no threshold moved — the 10 %
+    /// tolerance in the report is untouched, and the test above proves it still fires.
     #[test]
     fn a_consistent_latency_series_is_not_flagged() {
         let session = ProfilingSession::new(60.0);
-        // 20 frames × 10 ms of real sleep = 200 ms of wall time, stamped as 10 ms
-        // intervals. Throughput and implied FPS should agree within 10%.
         for i in 0..20 {
             let mut fp = FrameProfile::new(i, 0);
             fp.record_stage(PipelineStage::Upload, Duration::from_micros(100));
             fp.record_latency(Duration::from_millis(10));
             session.push_frame(fp);
-            std::thread::sleep(Duration::from_millis(10));
         }
-        let report = session.generate_report();
+
+        let report = session.generate_report_at(Duration::from_millis(200));
+        let implied = report
+            .latency_implied_fps()
+            .expect("a 10 ms latency series was recorded");
+        assert!(
+            (implied - 100.0).abs() < 0.001,
+            "10 ms intervals imply 100 FPS, got {implied:.3}"
+        );
+        assert!(
+            (report.average_fps - 100.0).abs() < 0.001,
+            "20 frames over 200 ms is 100 FPS, got {:.3}",
+            report.average_fps
+        );
         let table = report.format_table();
         assert!(
             !table.contains("WARNING"),
-            "throughput {:.1} FPS vs latency-implied {:.1} FPS agree; no warning \
+            "throughput {:.3} FPS vs latency-implied {:.3} FPS agree exactly; no warning \
              expected:\n{table}",
             report.average_fps,
-            report.latency_implied_fps().unwrap_or(0.0),
+            implied
+        );
+    }
+
+    /// The seam must not become the path.
+    ///
+    /// `generate_report_at` lets a test name the run's wall time, which is also a way to
+    /// make a report assert anything at all — so the two tests that depend on agreement
+    /// between two series would be worth nothing if `generate_report` itself had quietly
+    /// started reading a fabricated number. Asserted here: the real report sees a clock
+    /// advancing, it covers time the session was actually alive, and handing a wall time
+    /// to `generate_report_at` is an argument rather than a mutation of the session.
+    ///
+    /// The bound is taken by spinning rather than sleeping, deliberately: a spin measured
+    /// on the same clock the report reads is at least as long as the spin's own condition,
+    /// whatever the timer tick is, whereas a sleep is the exact quantity this file stopped
+    /// depending on.
+    #[test]
+    fn generate_report_reads_the_real_clock_and_supplying_one_does_not_stick() {
+        let session = ProfilingSession::new(60.0);
+        for i in 0..5 {
+            session.push_frame(FrameProfile::new(i, 0));
+        }
+
+        let before = session.generate_report().total_wall_time;
+        let spin = Instant::now();
+        while spin.elapsed() < Duration::from_millis(20) {
+            std::hint::spin_loop();
+        }
+        let after = session.generate_report().total_wall_time;
+        assert!(
+            after > before,
+            "two reports from one session must see the clock advancing; got {before:?} then \
+             {after:?}. An identical pair would mean the report reads a stored value rather \
+             than a clock"
+        );
+        assert!(
+            after >= Duration::from_millis(20),
+            "the report must cover the real time the session has been alive, got {after:?}"
+        );
+
+        let injected = session.generate_report_at(Duration::from_millis(50));
+        assert_eq!(injected.total_wall_time, Duration::from_millis(50));
+        assert_eq!(injected.total_frames, 5);
+
+        let again = session.generate_report().total_wall_time;
+        assert!(
+            again >= Duration::from_millis(20) && again != Duration::from_millis(50),
+            "the real report must still come from the clock after an injected one, got \
+             {again:?}"
         );
     }
 
